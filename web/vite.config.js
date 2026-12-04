@@ -2,8 +2,14 @@ import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [svelte(), tailwindcss()],
+  resolve: mode === 'test' ? { conditions: ['browser'] } : undefined,
+  test: {
+    environment: 'jsdom',
+    include: ['test-ui/**/*.test.js'],
+    setupFiles: ['./test-ui/setup.js'],
+  },
   server: {
     port: 5173,
     host: true,
@@ -15,4 +21,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

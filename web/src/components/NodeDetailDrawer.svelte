@@ -32,6 +32,7 @@
   let revealedKeys = $state(new Set());
   // Set of credential keys or JSON currently showing "copied" feedback
   let copiedMap = $state({});
+  let copyFailedKey = $state('');
 
   function toggleReveal(key) {
     const next = new Set(revealedKeys);
@@ -45,12 +46,18 @@
 
   async function handleCopy(key, text) {
     if (!text) return;
-    const ok = await copyTextToClipboard(text);
+    copyFailedKey = '';
+    const ok = await copyTextToClipboard(text, { promptFallback: false });
     if (ok) {
       copiedMap = { ...copiedMap, [key]: true };
       setTimeout(() => {
         copiedMap = { ...copiedMap, [key]: false };
       }, 2000);
+    } else {
+      copyFailedKey = key;
+      setTimeout(() => {
+        if (copyFailedKey === key) copyFailedKey = '';
+      }, 3000);
     }
   }
 </script>
@@ -130,10 +137,10 @@
     <!-- Basic connection -->
     <div class="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2.5">
       <div class="flex items-center justify-between">
-        <h4 class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+        <h3 class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
           <Cable size={13} class="text-slate-400" />
           <span>基础连接参数</span>
-        </h4>
+        </h3>
         <span
           class="px-1.5 py-0.5 rounded text-[10px] font-mono font-medium uppercase bg-slate-800 text-slate-300 border border-slate-700"
         >
@@ -181,10 +188,10 @@
     {#if details.credentials.length > 0}
       <div class="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2.5">
         <div class="flex items-center justify-between">
-          <h4 class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+          <h3 class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
             <KeyRound size={13} class="text-amber-400" />
             <span>认证凭据（默认掩码保护）</span>
-          </h4>
+          </h3>
         </div>
 
         <div class="space-y-2">
@@ -234,6 +241,11 @@
                   <span class="text-slate-400 tracking-wider">{cred.maskedValue}</span>
                 {/if}
               </div>
+              {#if copyFailedKey === cred.key}
+                <p class="text-[11px] text-amber-400">
+                  当前环境不支持剪贴板写入，请展开明文后手动选中复制。
+                </p>
+              {/if}
             </div>
           {/each}
         </div>
@@ -244,10 +256,10 @@
     {#if details.tls}
       <div class="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2.5">
         <div class="flex items-center justify-between">
-          <h4 class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+          <h3 class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
             <Shield size={13} class="text-emerald-400" />
             <span>TLS / Reality / uTLS 传输加密</span>
-          </h4>
+          </h3>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-mono">
@@ -302,9 +314,9 @@
     {#if details.transport}
       <div class="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2.5">
         <div class="flex items-center justify-between">
-          <h4 class="text-xs font-semibold text-slate-200">
+          <h3 class="text-xs font-semibold text-slate-200">
             传输层细节 ({details.transport.type || '标准'})
-          </h4>
+          </h3>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-mono">
           {#if details.transport.path}
@@ -340,7 +352,7 @@
     <!-- Multiplex -->
     {#if details.multiplex}
       <div class="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2.5">
-        <h4 class="text-xs font-semibold text-slate-200">多路复用 (Multiplex)</h4>
+        <h3 class="text-xs font-semibold text-slate-200">多路复用 (Multiplex)</h3>
         <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs font-mono">
           <div class="bg-slate-900/70 p-2 rounded border border-slate-800/60">
             <span class="text-[10px] text-slate-400 font-sans block">复用协议</span>
@@ -370,7 +382,7 @@
     <div class="flex items-center justify-between">
       <div class="flex items-center gap-1.5">
         <FileJson size={13} class="text-slate-400" />
-        <h4 class="text-xs font-semibold text-slate-200">sing-box 出站 JSON</h4>
+        <h3 class="text-xs font-semibold text-slate-200">sing-box 出站 JSON</h3>
       </div>
       <button
         type="button"
@@ -396,6 +408,9 @@
         ? '生效节点展示最终标签'
         : '已过滤节点展示原始标签'}）。
     </span>
+    {#if copyFailedKey === 'outbound_json'}
+      <p class="text-[11px] text-amber-400">当前环境不支持剪贴板写入，请选中下方 JSON 手动复制。</p>
+    {/if}
     <pre
       class="bg-slate-900/90 p-3 rounded border border-slate-800/80 text-[11px] font-mono text-slate-200 overflow-x-auto max-h-64 leading-relaxed select-all">{outboundJson}</pre>
   </section>

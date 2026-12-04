@@ -5,9 +5,6 @@
   import {
     collidingRuleTags,
     definedRuleTags,
-    displayPattern,
-    finalRuleTag,
-    matchNodeTags,
     migrateLegacyRuleSets,
     normalizeTemplateContent,
     referencedRuleTags,
@@ -18,34 +15,22 @@
     findPolicyGroupsUsingNodeGroup,
     findRulesUsingPolicyGroup,
   } from '../data/templateDocument.js';
-  import MultiSelect from '../components/MultiSelect.svelte';
   import TemplateCardGrid from '../components/TemplateCardGrid.svelte';
-  import NodeGroupCard from '../components/NodeGroupCard.svelte';
-  import ArrowLeft from 'lucide-svelte/icons/arrow-left';
-  import ArrowUp from 'lucide-svelte/icons/arrow-up';
-  import ArrowDown from 'lucide-svelte/icons/arrow-down';
+  import NodeGroupsEditor from './NodeGroupsEditor.svelte';
+  import PolicyGroupsEditor from './PolicyGroupsEditor.svelte';
   import RouteRules from './RouteRules.svelte';
   import RuleSetsEditor from './RuleSetsEditor.svelte';
   import DnsEditor from './DnsEditor.svelte';
   import InboundEditor from './InboundEditor.svelte';
   import ExperimentalEditor from './ExperimentalEditor.svelte';
-  import Lock from 'lucide-svelte/icons/lock';
-  import Shield from 'lucide-svelte/icons/shield';
+  import ArrowLeft from 'lucide-svelte/icons/arrow-left';
   import FileCode2 from 'lucide-svelte/icons/file-code-2';
-  import Plus from 'lucide-svelte/icons/plus';
-  import Trash2 from 'lucide-svelte/icons/trash-2';
   import Layers from 'lucide-svelte/icons/layers';
   import Check from 'lucide-svelte/icons/check';
   import Radio from 'lucide-svelte/icons/radio';
   import AlertCircle from 'lucide-svelte/icons/alert-circle';
   import Sparkles from 'lucide-svelte/icons/sparkles';
   import Bookmark from 'lucide-svelte/icons/bookmark';
-  import Search from 'lucide-svelte/icons/search';
-  import RefreshCw from 'lucide-svelte/icons/refresh-cw';
-  import ExternalLink from 'lucide-svelte/icons/external-link';
-  import ChevronDown from 'lucide-svelte/icons/chevron-down';
-  import ChevronRight from 'lucide-svelte/icons/chevron-right';
-  import X from 'lucide-svelte/icons/x';
   import Cable from 'lucide-svelte/icons/cable';
   import SlidersHorizontal from 'lucide-svelte/icons/sliders-horizontal';
 
@@ -58,6 +43,9 @@
 
   function selectTemplate(id) {
     if (id === store.selectedTemplateId) return;
+    store.templateSaveError = '';
+    saveError = '';
+    savedNotice = false;
     if (!id) {
       store.navigate('templates', {});
       return;
@@ -97,26 +85,35 @@
     }
   });
 
+  function showSavedNotice() {
+    savedNotice = true;
+    setTimeout(() => {
+      savedNotice = false;
+    }, 2000);
+  }
+
   function triggerUpdate() {
+    savedNotice = false;
     if (store.isAuthenticated) {
       store.noteUserEdit(store.selectedTemplateId);
       return;
     }
     store.touchTemplate(store.selectedTemplateId);
-    savedNotice = true;
-    setTimeout(() => (savedNotice = false), 1500);
+    showSavedNotice();
   }
 
   async function handleSaveTemplate() {
     saving = true;
     saveError = '';
-    await store.saveTemplate(store.selectedTemplateId);
+    const ok = await store.saveTemplate(store.selectedTemplateId);
     saving = false;
+    if (ok) showSavedNotice();
   }
 
   async function handleDiscardTemplate() {
     discarding = true;
     saveError = '';
+    savedNotice = false;
     await store.discardTemplate(store.selectedTemplateId);
     discarding = false;
   }
@@ -131,8 +128,9 @@
     if (!ok) return;
     saving = true;
     saveError = '';
-    await store.saveTemplate(store.selectedTemplateId, { force: true });
+    const saved = await store.saveTemplate(store.selectedTemplateId, { force: true });
     saving = false;
+    if (saved) showSavedNotice();
   }
 
   // Collect all available node tags from all sources for live regex matching preview
@@ -140,37 +138,27 @@
     store.sources.flatMap((s) => getEffectiveNodes(s).map((n) => n.tag)),
   );
 
-  // Collect node group tags
   let availableNodeGroupTags = $derived(
     (store.selectedTemplate?.content?.node_groups || []).map((g) => g.tag).filter(Boolean),
   );
 
-  // User-configurable policy groups (excluding built-in direct)
   let userPolicyGroups = $derived(
     (store.selectedTemplate?.content?.policy_groups || []).filter((p) => p?.type !== 'direct'),
   );
 
-  // Collect policy group tags
   let availablePolicyGroupTags = $derived(
     (store.selectedTemplate?.content?.policy_groups || []).map((p) => p.tag).filter(Boolean),
   );
 
-  // Built-in base outbounds in policy_groups
   let directOutbound = $derived(
     store.selectedTemplate?.content?.policy_groups?.find((o) => o?.type === 'direct'),
   );
 
-  // Collect base outbound tags from policy_groups
   let availableBaseOutboundTags = $derived(
     (store.selectedTemplate?.content?.policy_groups || [])
       .filter((o) => o?.type === 'direct')
       .map((o) => o.tag)
       .filter(Boolean),
-  );
-
-  // Candidates that a policy group can select from (node groups + base outbounds)
-  let availablePolicyCandidates = $derived(
-    Array.from(new Set([...availableNodeGroupTags, ...availableBaseOutboundTags])),
   );
 
   let policyCandidateOptions = $derived([
@@ -180,12 +168,10 @@
     ...availableNodeGroupTags.map((tag) => ({ value: tag, label: tag, type: 'node_group' })),
   ]);
 
-  // Outbounds available for route rules and DNS detour
   let availableRouteOutboundTags = $derived(
     Array.from(new Set([...availablePolicyGroupTags, ...availableBaseOutboundTags])),
   );
 
-  // All outbounds (including node groups) for rule_set download_detour
   let allOutboundTags = $derived(
     Array.from(
       new Set([
@@ -215,7 +201,6 @@
         description: '新建的自定义配置模板',
         select: true,
       });
-      lastSyncedTplId = null;
       if (created?.id) {
         selectTemplate(created.id);
       }
@@ -237,7 +222,6 @@
         content: tpl.content ? JSON.parse(JSON.stringify(tpl.content)) : undefined,
         select: false,
       });
-      lastSyncedTplId = null;
     } catch (err) {
       saveError = err.message || String(err);
     } finally {
@@ -266,13 +250,11 @@
     saveError = '';
     try {
       await store.removeTemplate(id);
-      lastSyncedTplId = null;
     } catch (err) {
       saveError = err.message || String(err);
     }
   }
 
-  // Rule Sets state & presets
   function applyLegacyRuleSetMigration() {
     const tpl = store.selectedTemplate;
     if (!tpl?.content) return;
@@ -286,7 +268,6 @@
   let referencedRuleTagSet = $derived(new Set(referencedRuleTags(store.selectedTemplate?.content)));
   let collidingRuleTagSet = $derived(new Set(collidingRuleTags(store.selectedTemplate?.content)));
 
-  // --- Policy Groups operations ---
   function addPolicyGroup() {
     const tpl = store.selectedTemplate;
     if (!tpl.content.policy_groups) tpl.content.policy_groups = [];
@@ -342,99 +323,25 @@
     triggerUpdate();
   }
 
-  let nodeGroupSearch = $state('');
-  let expandedMap = $state({});
-  let allExpanded = $state(false);
-
-  function toggleAllExpand() {
-    allExpanded = !allExpanded;
-    const groups = store.selectedTemplate?.content?.node_groups || [];
-    const nextMap = {};
-    groups.forEach((_, i) => {
-      nextMap[i] = allExpanded;
-    });
-    expandedMap = nextMap;
-  }
-
-  function toggleSingleExpand(idx) {
-    const current = expandedMap[idx] ?? allExpanded;
-    expandedMap = {
-      ...expandedMap,
-      [idx]: !current,
-    };
-  }
-
   function moveNodeGroupItem(fromIdx, toIdx) {
     const tpl = store.selectedTemplate;
     if (!tpl?.content) return;
     tpl.content = moveNodeGroup(tpl.content, fromIdx, toIdx);
-    const fromState = expandedMap[fromIdx] ?? allExpanded;
-    const toState = expandedMap[toIdx] ?? allExpanded;
-    expandedMap = {
-      ...expandedMap,
-      [fromIdx]: toState,
-      [toIdx]: fromState,
-    };
     triggerUpdate();
   }
 
-  let nodeGroupStats = $derived.by(() => {
-    const groups = store.selectedTemplate?.content?.node_groups || [];
-    let urltestCount = 0;
-    let selectorCount = 0;
-    let zeroMatchCount = 0;
-    const matchedTagSet = new Set();
-
-    for (const g of groups) {
-      if (g.type === 'urltest') urltestCount++;
-      else if (g.type === 'selector') selectorCount++;
-
-      const pattern = displayPattern(g.outbounds);
-      const matched = matchNodeTags(pattern, allAvailableTags);
-      if (matched.ok) {
-        if (matched.tags.length === 0) zeroMatchCount++;
-        matched.tags.forEach((t) => matchedTagSet.add(t));
-      }
-    }
-
-    return {
-      total: groups.length,
-      urltestCount,
-      selectorCount,
-      zeroMatchCount,
-      uniqueMatchedCount: matchedTagSet.size,
-      totalAvailableCount: allAvailableTags.length,
-    };
-  });
-
-  let filteredNodeGroupsWithIndex = $derived.by(() => {
-    const groups = store.selectedTemplate?.content?.node_groups || [];
-    return groups
-      .map((group, originalIndex) => ({ group, originalIndex }))
-      .filter(({ group }) => {
-        if (!nodeGroupSearch.trim()) return true;
-        const q = nodeGroupSearch.trim().toLowerCase();
-        const tag = (group.tag || '').toLowerCase();
-        const pattern = displayPattern(group.outbounds).toLowerCase();
-        return tag.includes(q) || pattern.includes(q);
-      });
-  });
-
-  // --- Node Groups operations ---
   function addNodeGroup() {
     const tpl = store.selectedTemplate;
     if (!tpl.content.node_groups) tpl.content.node_groups = [];
     const newIdx = tpl.content.node_groups.length;
-    tpl.content.node_groups.push({
+    const item = {
       tag: '新节点分组 ' + (newIdx + 1),
       type: 'urltest',
       outbounds: ['{.*}'],
-    });
-    expandedMap = {
-      ...expandedMap,
-      [newIdx]: true,
     };
+    tpl.content.node_groups.push(item);
     triggerUpdate();
+    return tpl.content.node_groups[newIdx];
   }
 
   async function removeNodeGroup(idx) {
@@ -537,19 +444,27 @@
 
   {#if !store.selectedTemplate}
     {#if store.selectedTemplateId}
-      <div class="bg-slate-900/90 border border-slate-800 rounded-lg p-8 text-center space-y-3">
-        <FileCode2 size={28} class="mx-auto text-slate-400" />
-        <h2 class="text-sm font-semibold text-slate-100">未找到对应的配置模板</h2>
-        <p class="text-xs text-slate-400">该模板可能已被删除或链接无效。</p>
-        <button
-          type="button"
-          onclick={() => selectTemplate(null)}
-          class="btn btn-secondary inline-flex items-center gap-1.5"
+      {#if store.isAuthenticated && !store.templatesLoaded}
+        <div
+          class="bg-slate-900/90 border border-slate-800 rounded-lg p-8 text-center text-xs text-slate-400 font-mono"
         >
-          <ArrowLeft size={13} />
-          <span>返回模板列表</span>
-        </button>
-      </div>
+          正在加载配置模板...
+        </div>
+      {:else}
+        <div class="bg-slate-900/90 border border-slate-800 rounded-lg p-8 text-center space-y-3">
+          <FileCode2 size={28} class="mx-auto text-slate-400" />
+          <h2 class="text-sm font-semibold text-slate-100">未找到对应的配置模板</h2>
+          <p class="text-xs text-slate-400">该模板可能已被删除或链接无效。</p>
+          <button
+            type="button"
+            onclick={() => selectTemplate(null)}
+            class="btn btn-secondary inline-flex items-center gap-1.5"
+          >
+            <ArrowLeft size={13} />
+            <span>返回模板列表</span>
+          </button>
+        </div>
+      {/if}
     {:else}
       <TemplateCardGrid
         templates={store.templates}
@@ -601,6 +516,10 @@
           <div class="flex flex-wrap items-center gap-2 shrink-0 md:self-center">
             {#if currentDraft.dirty}
               <span class="text-xs text-amber-300 font-mono">● 未保存</span>
+            {:else if savedNotice}
+              <span class="text-xs text-emerald-400 flex items-center gap-1 font-mono">
+                <Check size={13} /> 已保存
+              </span>
             {/if}
             {#if currentDraft.stale}
               <span class="text-xs text-amber-200">服务器上的模板已更新</span>
@@ -613,9 +532,7 @@
                 type="button"
                 onclick={handleSaveTemplate}
                 disabled={!currentDraft.dirty || currentDraft.stale || saving || discarding}
-                class="btn {currentDraft.dirty && !currentDraft.stale
-                  ? 'btn-primary'
-                  : 'btn-ghost'}"
+                class="btn btn-primary"
               >
                 {saving ? '保存中' : '保存'}
               </button>
@@ -634,15 +551,11 @@
                   type="button"
                   onclick={handleForceSave}
                   disabled={saving || discarding}
-                  class="btn btn-warning"
+                  class="btn btn-secondary btn-warning"
                 >
                   强制保存
                 </button>
               {/if}
-            {:else if savedNotice}
-              <span class="text-xs text-emerald-400 flex items-center gap-1 font-mono">
-                <Check size={13} /> 已同步更新
-              </span>
             {/if}
           </div>
         </div>
@@ -662,7 +575,7 @@
             onclick={() => switchSubTab('node_groups')}
             class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-all {currentSubTab ===
             'node_groups'
-              ? 'bg-slate-800 text-slate-200 shadow-sm border border-slate-700/60'
+              ? 'bg-slate-800 text-slate-200 border border-slate-700/60'
               : 'text-slate-400 hover:text-slate-200'}"
           >
             <Layers size={13} />
@@ -680,7 +593,7 @@
             onclick={() => switchSubTab('policy_groups')}
             class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-all {currentSubTab ===
             'policy_groups'
-              ? 'bg-slate-800 text-slate-200 shadow-sm border border-slate-700/60'
+              ? 'bg-slate-800 text-slate-200 border border-slate-700/60'
               : 'text-slate-400 hover:text-slate-200'}"
           >
             <Sparkles size={13} />
@@ -698,7 +611,7 @@
             onclick={() => switchSubTab('rule_sets')}
             class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-all {currentSubTab ===
             'rule_sets'
-              ? 'bg-slate-800 text-slate-200 shadow-sm border border-slate-700/60'
+              ? 'bg-slate-800 text-slate-200 border border-slate-700/60'
               : 'text-slate-400 hover:text-slate-200'}"
           >
             <Bookmark size={13} />
@@ -717,7 +630,7 @@
             onclick={() => switchSubTab('dns')}
             class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-all {currentSubTab ===
             'dns'
-              ? 'bg-slate-800 text-slate-200 shadow-sm border border-slate-700/60'
+              ? 'bg-slate-800 text-slate-200 border border-slate-700/60'
               : 'text-slate-400 hover:text-slate-200'}"
           >
             <Radio size={13} />
@@ -736,7 +649,7 @@
             onclick={() => switchSubTab('route')}
             class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-all {currentSubTab ===
             'route'
-              ? 'bg-slate-800 text-slate-200 shadow-sm border border-slate-700/60'
+              ? 'bg-slate-800 text-slate-200 border border-slate-700/60'
               : 'text-slate-400 hover:text-slate-200'}"
           >
             <Layers size={13} />
@@ -755,7 +668,7 @@
             onclick={() => switchSubTab('inbounds')}
             class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-all {currentSubTab ===
             'inbounds'
-              ? 'bg-slate-800 text-slate-200 shadow-sm border border-slate-700/60'
+              ? 'bg-slate-800 text-slate-200 border border-slate-700/60'
               : 'text-slate-400 hover:text-slate-200'}"
           >
             <Cable size={13} />
@@ -774,7 +687,7 @@
             onclick={() => switchSubTab('experimental')}
             class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-all {currentSubTab ===
             'experimental'
-              ? 'bg-slate-800 text-slate-200 shadow-sm border border-slate-700/60'
+              ? 'bg-slate-800 text-slate-200 border border-slate-700/60'
               : 'text-slate-400 hover:text-slate-200'}"
           >
             <SlidersHorizontal size={13} />
@@ -782,290 +695,31 @@
           </button>
         </div>
 
-        <!-- 1. Node Groups View -->
         {#if currentSubTab === 'node_groups'}
-          <div class="space-y-3.5">
-            <!-- Header bar with description & Add button -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-1">
-              <div class="text-xs text-slate-400">
-                节点分组用于从节点源中通过正则表达式筛选并聚合代理节点，支持自动测速优选与手动选择。
-              </div>
-              <button
-                type="button"
-                onclick={addNodeGroup}
-                class="btn btn-secondary shrink-0 self-start sm:self-auto"
-              >
-                <Plus size={13} />
-                <span>添加节点分组</span>
-              </button>
-            </div>
-
-            <!-- Stats & Search Toolbar -->
-            <div
-              class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 rounded-lg border border-slate-800/80 bg-slate-900/60 p-2.5 text-xs"
-            >
-              <!-- Metrics Badges -->
-              <div class="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-                <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-medium">
-                  全部 {nodeGroupStats.total}
-                </span>
-                <span
-                  class="px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-600"
-                >
-                  ⚡ 测速 {nodeGroupStats.urltestCount}
-                </span>
-                <span
-                  class="px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-600"
-                >
-                  👆 手动 {nodeGroupStats.selectorCount}
-                </span>
-                <span
-                  class="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300"
-                >
-                  覆盖 {nodeGroupStats.uniqueMatchedCount} / {nodeGroupStats.totalAvailableCount} 节点
-                </span>
-                {#if nodeGroupStats.zeroMatchCount > 0}
-                  <span
-                    class="px-2 py-0.5 rounded bg-amber-950/60 text-amber-300 border border-amber-800/40"
-                  >
-                    ⚠️ {nodeGroupStats.zeroMatchCount} 个空命中
-                  </span>
-                {/if}
-              </div>
-
-              <!-- Filter Search & Mobile Accordion Toggle -->
-              <div class="flex items-center gap-2">
-                <div class="relative flex-1 sm:w-48">
-                  <Search
-                    size={12}
-                    class="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500"
-                  />
-                  <input
-                    type="text"
-                    bind:value={nodeGroupSearch}
-                    placeholder="搜索分组或正则..."
-                    class="field w-full pl-7 pr-6 py-1 text-xs"
-                  />
-                  {#if nodeGroupSearch}
-                    <button
-                      type="button"
-                      onclick={() => (nodeGroupSearch = '')}
-                      class="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
-                      aria-label="清空搜索"
-                    >
-                      <X size={11} />
-                    </button>
-                  {/if}
-                </div>
-
-                <button
-                  type="button"
-                  onclick={toggleAllExpand}
-                  class="btn btn-secondary text-xs px-2.5 py-1 shrink-0 flex items-center gap-1"
-                >
-                  <span>{allExpanded ? '全部折叠' : '全部展开'}</span>
-                </button>
-              </div>
-            </div>
-
-            <!-- Cards Grid -->
-            {#if filteredNodeGroupsWithIndex.length === 0}
-              <div
-                class="rounded-xl border border-dashed border-slate-800 p-8 text-center text-xs text-slate-500"
-              >
-                {nodeGroupSearch ? '未找到符合条件的分组' : '暂无节点分组，点击上方按钮添加'}
-              </div>
-            {:else}
-              <div class="space-y-2">
-                {#each filteredNodeGroupsWithIndex as { group, originalIndex } (originalIndex)}
-                  <NodeGroupCard
-                    {group}
-                    index={originalIndex}
-                    total={store.selectedTemplate.content?.node_groups?.length || 0}
-                    {allAvailableTags}
-                    isExpanded={expandedMap[originalIndex] ?? allExpanded}
-                    onToggleExpand={() => toggleSingleExpand(originalIndex)}
-                    onUpdate={triggerUpdate}
-                    onRemove={() => removeNodeGroup(originalIndex)}
-                    onMoveUp={() => moveNodeGroupItem(originalIndex, originalIndex - 1)}
-                    onMoveDown={() => moveNodeGroupItem(originalIndex, originalIndex + 1)}
-                    onUpdatePattern={(pattern) => updateNodeGroupPattern(originalIndex, pattern)}
-                  />
-                {/each}
-              </div>
-            {/if}
-          </div>
+          <NodeGroupsEditor
+            nodeGroups={store.selectedTemplate.content?.node_groups || []}
+            {allAvailableTags}
+            onAdd={addNodeGroup}
+            onUpdate={triggerUpdate}
+            onRemove={removeNodeGroup}
+            onMove={moveNodeGroupItem}
+            onUpdatePattern={updateNodeGroupPattern}
+          />
         {/if}
 
-        <!-- 2. Policy Groups View -->
         {#if currentSubTab === 'policy_groups'}
-          <div class="space-y-4">
-            <!-- Subtab Header & Action -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-1">
-              <div class="text-xs text-slate-400">
-                管理业务分流策略组与系统基础出站。策略组均为 <strong
-                  class="text-slate-200 font-mono">Selector</strong
-                > 类型，候选目标由节点分组和直连组成。
-              </div>
-              <button
-                type="button"
-                onclick={addPolicyGroup}
-                class="btn btn-secondary shrink-0 self-start sm:self-auto"
-              >
-                <Plus size={13} />
-                <span>添加出站策略组</span>
-              </button>
-            </div>
-
-            <!-- Section 1: System Built-in Base Outbounds -->
-            <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-3.5 space-y-2.5">
-              <div class="flex items-center justify-between">
-                <div class="flex items-center gap-1.5 text-xs text-slate-200 font-semibold">
-                  <Shield size={14} class="text-slate-400" />
-                  <span>系统内置基础出站 (Base Outbounds)</span>
-                </div>
-                <span class="text-[11px] text-slate-500"
-                  >内置出站不可删除；支持编辑标签名称以对接路由规则</span
-                >
-              </div>
-
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                <!-- Direct outbound -->
-                {#if directOutbound}
-                  <div
-                    class="flex items-center gap-2.5 bg-slate-950/70 border border-slate-800/90 rounded-lg p-2.5"
-                  >
-                    <span
-                      class="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-emerald-950/80 border border-emerald-800/60 text-emerald-400 shrink-0"
-                    >
-                      direct
-                    </span>
-                    <div class="flex items-center gap-1.5 flex-1 min-w-0">
-                      <span class="text-slate-400 text-xs shrink-0">标签:</span>
-                      <input
-                        type="text"
-                        bind:value={directOutbound.tag}
-                        oninput={triggerUpdate}
-                        placeholder="直连"
-                        title="编辑直连出站标签"
-                        class="field flex-1 px-2 py-1 text-xs font-mono font-medium"
-                      />
-                    </div>
-                    <div
-                      class="flex items-center gap-1 text-[11px] text-slate-500 shrink-0 font-mono"
-                      title="系统核心直连出站，不可删除"
-                    >
-                      <Lock size={12} class="text-slate-500" />
-                      <span>内置不可删</span>
-                    </div>
-                  </div>
-                {/if}
-              </div>
-            </div>
-
-            <!-- Section 2: Policy Groups List (Table) -->
-            <div class="bg-slate-900/80 border border-slate-800 rounded-lg overflow-visible">
-              <div class="overflow-x-auto md:overflow-visible">
-                <table class="w-full text-xs text-left text-slate-300">
-                  <thead
-                    class="bg-slate-950/90 text-slate-400 font-mono border-b border-slate-800 text-[11px]"
-                  >
-                    <tr>
-                      <th class="py-2.5 px-3.5 w-[200px]">策略组标签 (Tag)</th>
-                      <th class="py-2.5 px-3 min-w-[340px]">包含节点分组 (多选下拉)</th>
-                      <th class="py-2.5 px-3 w-[180px]">默认选中 (Default)</th>
-                      <th class="py-2.5 px-3 w-[100px] text-center">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-slate-800/60 font-mono">
-                    {#each userPolicyGroups as pg, pgIdx}
-                      <tr class="hover:bg-slate-950/30 transition-colors align-middle">
-                        <!-- Tag Name -->
-                        <td class="py-2.5 px-3.5">
-                          <input
-                            type="text"
-                            bind:value={pg.tag}
-                            oninput={triggerUpdate}
-                            placeholder="策略组标签"
-                            class="field w-full px-2.5 py-1 text-xs font-semibold font-mono"
-                          />
-                        </td>
-
-                        <!-- MultiSelect Node Groups -->
-                        <td class="py-2.5 px-3">
-                          <MultiSelect
-                            options={policyCandidateOptions}
-                            bind:selected={pg.outbounds}
-                            placeholder="选择包含的节点分组..."
-                            onChange={() => handlePolicyGroupOutboundsChange(pg)}
-                          />
-                        </td>
-
-                        <!-- Default selection (Under/Next to node groups) -->
-                        <td class="py-2.5 px-3">
-                          <select
-                            bind:value={pg.default}
-                            onchange={triggerUpdate}
-                            class="field w-full px-2 py-1 text-xs font-mono"
-                          >
-                            <option value="">(首项: {pg.outbounds?.[0] || '空'})</option>
-                            {#each pg.outbounds || [] as cand}
-                              <option value={cand}>{cand}</option>
-                            {/each}
-                          </select>
-                        </td>
-
-                        <!-- Actions: Reorder & Delete -->
-                        <td class="py-2.5 px-3 text-center">
-                          <div class="flex items-center justify-center gap-0.5">
-                            <button
-                              type="button"
-                              onclick={() => movePolicyGroupItem(pgIdx, pgIdx - 1)}
-                              disabled={pgIdx === 0}
-                              class="btn btn-ghost btn-icon p-1 text-slate-400 hover:text-slate-100 disabled:opacity-30"
-                              title="上移"
-                              aria-label="上移"
-                            >
-                              <ArrowUp size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              onclick={() => movePolicyGroupItem(pgIdx, pgIdx + 1)}
-                              disabled={pgIdx === userPolicyGroups.length - 1}
-                              class="btn btn-ghost btn-icon p-1 text-slate-400 hover:text-slate-100 disabled:opacity-30"
-                              title="下移"
-                              aria-label="下移"
-                            >
-                              <ArrowDown size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              onclick={() => removePolicyGroup(pg)}
-                              class="btn btn-ghost btn-icon btn-danger p-1"
-                              title="删除此策略组"
-                              aria-label="删除此策略组"
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    {/each}
-                    {#if userPolicyGroups.length === 0}
-                      <tr>
-                        <td colspan="4" class="py-8 text-center text-slate-500 text-xs font-mono">
-                          暂无出站策略组，点击右上角「添加出站策略组」进行创建
-                        </td>
-                      </tr>
-                    {/if}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
+          <PolicyGroupsEditor
+            {directOutbound}
+            {userPolicyGroups}
+            {policyCandidateOptions}
+            onAdd={addPolicyGroup}
+            onMove={movePolicyGroupItem}
+            onRemove={removePolicyGroup}
+            onOutboundsChange={handlePolicyGroupOutboundsChange}
+            onUpdate={triggerUpdate}
+          />
         {/if}
 
-        <!-- 2.5 Rule Sets Module View -->
         {#if currentSubTab === 'rule_sets'}
           <RuleSetsEditor
             bind:content={store.selectedTemplate.content}
@@ -1076,7 +730,6 @@
           />
         {/if}
 
-        <!-- 3. Route Rules Module View -->
         {#if currentSubTab === 'route'}
           <RouteRules
             route={store.selectedTemplate.content?.route}

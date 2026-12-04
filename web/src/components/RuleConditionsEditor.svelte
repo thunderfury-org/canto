@@ -43,9 +43,10 @@
   <div class="flex items-center justify-between gap-2">
     <h5 class="text-xs font-medium text-slate-300">条件</h5>
     <select
+      aria-label="选择匹配条件字段"
       class="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-xs text-slate-300 font-mono"
       bind:value={conditionPicker}
-      onchange={(event) => handleAdd(event.target.value)}
+      onchange={(event) => handleAdd(event.currentTarget.value)}
     >
       <option value="">添加条件</option>
       {#each availableFields as field}
@@ -72,7 +73,7 @@
               type="checkbox"
               checked={cond.bool === true}
               onchange={(event) => {
-                cond.bool = event.target.checked;
+                cond.bool = event.currentTarget.checked;
               }}
             />
             <span>{cond.bool ? '是' : '否'}</span>
@@ -101,6 +102,8 @@
             {/each}
             <input
               type="text"
+              aria-label="{cond.field} 匹配值"
+              placeholder="输入后回车添加"
               class="flex-1 min-w-24 bg-transparent outline-none text-xs font-mono text-slate-200 py-0.5"
               onkeydown={(event) => {
                 if (event.key === 'Enter' || event.key === ',' || event.key === '、') {

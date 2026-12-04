@@ -21,11 +21,16 @@
   } from '../data/inbounds.js';
   import { store } from '../data/store.svelte.js';
   import { findRulesUsingInbound } from '../data/templateDocument.js';
+  import { createStableKeyResolver } from '../data/listUtils.js';
   import Cable from 'lucide-svelte/icons/cable';
   import Waypoints from 'lucide-svelte/icons/waypoints';
   import Plus from 'lucide-svelte/icons/plus';
   import Trash2 from 'lucide-svelte/icons/trash-2';
+  import Pencil from 'lucide-svelte/icons/pencil';
   import Drawer from '../components/Drawer.svelte';
+
+  const getInboundKey = createStableKeyResolver('inbound');
+  const getEndpointKey = createStableKeyResolver('endpoint');
 
   let {
     inbounds = [],
@@ -235,7 +240,7 @@
         <div class="py-8 text-center text-xs text-slate-500">还没有入站</div>
       {/if}
       <div class="divide-y divide-slate-800/50">
-        {#each inboundItems as inbound, index}
+        {#each inboundItems as inbound, index (getInboundKey(inbound, index))}
           {@const summary = summarizeInbound(inbound)}
           <div class="flex items-center gap-3 px-3 py-2">
             <button
@@ -258,15 +263,26 @@
                 >{summary.summary}</span
               >
             </button>
-            <button
-              type="button"
-              title="删除此入站"
-              aria-label="删除此入站"
-              onclick={() => removeInbound(index)}
-              class="btn btn-ghost btn-icon btn-danger shrink-0"
-            >
-              <Trash2 size={13} />
-            </button>
+            <div class="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                title="编辑此入站"
+                aria-label="编辑此入站"
+                onclick={() => openInboundEdit(index)}
+                class="btn btn-ghost btn-icon"
+              >
+                <Pencil size={13} />
+              </button>
+              <button
+                type="button"
+                title="删除此入站"
+                aria-label="删除此入站"
+                onclick={() => removeInbound(index)}
+                class="btn btn-ghost btn-icon btn-danger"
+              >
+                <Trash2 size={13} />
+              </button>
+            </div>
           </div>
         {/each}
       </div>
@@ -300,7 +316,7 @@
         <div class="py-8 text-center text-xs text-slate-500">还没有端点</div>
       {/if}
       <div class="divide-y divide-slate-800/50">
-        {#each endpointItems as endpoint, index}
+        {#each endpointItems as endpoint, index (getEndpointKey(endpoint, index))}
           {@const summary = summarizeEndpoint(endpoint)}
           <div class="flex items-center gap-3 px-3 py-2">
             <button
@@ -323,15 +339,26 @@
                 >{summary.summary}</span
               >
             </button>
-            <button
-              type="button"
-              title="删除此端点"
-              aria-label="删除此端点"
-              onclick={() => removeEndpoint(index)}
-              class="btn btn-ghost btn-icon btn-danger shrink-0"
-            >
-              <Trash2 size={13} />
-            </button>
+            <div class="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                title="编辑此端点"
+                aria-label="编辑此端点"
+                onclick={() => openEndpointEdit(index)}
+                class="btn btn-ghost btn-icon"
+              >
+                <Pencil size={13} />
+              </button>
+              <button
+                type="button"
+                title="删除此端点"
+                aria-label="删除此端点"
+                onclick={() => removeEndpoint(index)}
+                class="btn btn-ghost btn-icon btn-danger"
+              >
+                <Trash2 size={13} />
+              </button>
+            </div>
           </div>
         {/each}
       </div>
@@ -343,7 +370,7 @@
   <Drawer
     title={drawerTitle}
     problem={drawerProblem}
-    hint={drawerHint}
+    hint={drawerHint || '确定后将写入当前模板草稿，请点击页头「保存」持久化'}
     dirty={drawer ? initialDraftJson !== JSON.stringify(drawer.draft) : false}
     onclose={cancelDrawer}
     onconfirm={finishDrawer}

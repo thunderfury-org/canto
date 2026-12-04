@@ -10,7 +10,7 @@
   import Copy from 'lucide-svelte/icons/copy';
   import Check from 'lucide-svelte/icons/check';
   import Boxes from 'lucide-svelte/icons/boxes';
-  import X from 'lucide-svelte/icons/x';
+  import Drawer from '../components/Drawer.svelte';
 
   let saving = $state(false);
   let copiedId = $state('');
@@ -23,11 +23,6 @@
   let savable = $derived(canSave(draft, store.creatingProfile ? null : published));
   let ready = $derived(store.templates.length > 0 && store.sources.length > 0);
   let missing = $derived(!!store.selectedProfileId && !published && !store.creatingProfile);
-
-  function formatTime(value) {
-    if (!value) return '-';
-    return String(value).replace('T', ' ').replace('Z', '').substring(0, 19);
-  }
 
   function templateName(id) {
     return store.templates.find((item) => item.id === id)?.name || '未找到配置模板';
@@ -135,11 +130,6 @@
     }
   }
 
-  function onKeydown(event) {
-    if (event.key === 'Escape' && drawerOpen && !store.leaveOpen && !store.confirmState.open)
-      closeDrawer();
-  }
-
   $effect(() => {
     store.selectedProfileId;
     store.creatingProfile;
@@ -148,8 +138,6 @@
     store.beginProfileDraft();
   });
 </script>
-
-<svelte:window onkeydown={onKeydown} />
 
 <div class="space-y-4">
   <div
@@ -166,7 +154,27 @@
   </div>
 
   {#if !ready}
-    <p class="text-xs text-slate-400">先准备一份配置模板和一个节点源。</p>
+    <div
+      class="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800 bg-slate-900/70 px-3.5 py-2.5 text-xs text-slate-300"
+    >
+      <span>先准备至少一份配置模板和一个节点源，才能创建订阅链接。</span>
+      <div class="flex items-center gap-2">
+        {#if store.templates.length === 0}
+          <button
+            type="button"
+            onclick={() => store.navigate('templates')}
+            class="btn btn-secondary"
+          >
+            前往配置模板
+          </button>
+        {/if}
+        {#if store.sources.length === 0}
+          <button type="button" onclick={() => store.navigate('sources')} class="btn btn-secondary">
+            前往节点源
+          </button>
+        {/if}
+      </div>
+    </div>
   {/if}
 
   {#if store.profiles.length === 0}
@@ -261,167 +269,156 @@
 </div>
 
 {#if drawerOpen}
-  <div class="fixed inset-0 z-40 bg-black/60" role="presentation" onclick={closeDrawer}></div>
-  <aside
-    class="fixed inset-y-0 right-0 z-50 flex w-full flex-col border-l border-slate-800 bg-slate-950 md:w-[28rem]"
-    aria-label={published ? '编辑订阅' : '新建订阅'}
-  >
-    <div
-      class="flex shrink-0 items-center justify-between gap-3 border-b border-slate-800 px-4 py-3"
-    >
-      <h2 class="text-sm font-semibold text-slate-100">{published ? '编辑订阅' : '新建订阅'}</h2>
-      <button type="button" onclick={closeDrawer} class="btn btn-ghost btn-icon" aria-label="关闭">
-        <X size={14} />
-      </button>
-    </div>
-
+  <Drawer title={published ? '编辑订阅' : '新建订阅'} bodyClass="space-y-6" onclose={closeDrawer}>
     {#if missing}
-      <p class="p-4 text-sm text-slate-200">未找到这条订阅</p>
+      <p class="text-sm text-slate-200">未找到这条订阅</p>
     {:else if draft}
-      <div class="min-h-0 flex-1 space-y-6 overflow-y-auto p-4">
-        <section class="space-y-3">
-          <h3 class="text-sm font-semibold text-slate-200">订阅</h3>
-          <label class="block space-y-1">
-            <span class="text-xs text-slate-400">名称</span>
-            <input
-              type="text"
-              value={draft.name}
-              oninput={(event) => patch({ name: event.currentTarget.value })}
-              aria-label="订阅名称"
-              class="field w-full px-2.5 py-1.5 text-sm"
-            />
-          </label>
-          <label class="block space-y-1">
-            <span class="text-xs text-slate-400">说明</span>
-            <input
-              type="text"
-              value={draft.description}
-              oninput={(event) => patch({ description: event.currentTarget.value })}
-              aria-label="用途说明"
-              class="field w-full px-2.5 py-1.5 text-sm"
-            />
-          </label>
-          {#if published}
-            <div class="flex items-center gap-2">
-              <p class="min-w-0 flex-1 truncate font-mono text-xs text-slate-400">
-                {published.publicUrl}
-              </p>
-              <button
-                type="button"
-                onclick={() => copyPublished(published)}
-                class="btn btn-secondary shrink-0"
-              >
-                {#if copiedId === published.id}
-                  <Check size={13} />
-                  <span>已复制</span>
-                {:else}
-                  <Copy size={13} />
-                  <span>复制链接</span>
-                {/if}
-              </button>
-            </div>
-          {:else}
-            <p class="text-xs text-slate-500">保存后才会生成链接。</p>
-          {/if}
-        </section>
-
-        <section class="space-y-3">
-          <h3 class="text-sm font-semibold text-slate-200">绑定</h3>
-          <div class="space-y-2">
-            <p class="text-xs text-slate-400">配置模板</p>
-            {#each store.templates as item (item.id)}
-              <label
-                class="flex items-center gap-2.5 rounded-lg border p-3 cursor-pointer transition-colors {draft.templateId ===
-                item.id
-                  ? 'border-slate-600 bg-slate-800'
-                  : 'border-slate-800 hover:border-slate-700/80 hover:bg-slate-900/40'}"
-              >
-                <input
-                  type="radio"
-                  name="subscription-template"
-                  checked={draft.templateId === item.id}
-                  onchange={() => setTemplate(item.id)}
-                  class="cursor-pointer shrink-0"
-                />
-                <span class="min-w-0 flex-1">
-                  <span class="block text-sm text-slate-100">{item.name}</span>
-                  {#if item.description}
-                    <span class="block text-xs text-slate-400 mt-0.5">{item.description}</span>
-                  {/if}
-                </span>
-              </label>
-            {/each}
-          </div>
-          <div class="space-y-2">
-            <p class="text-xs text-slate-400">节点源</p>
-            {#each store.sources as item (item.id)}
-              <label
-                class="flex items-center justify-between gap-3 rounded-lg border p-3 cursor-pointer transition-colors {draft.sourceIds.includes(
-                  item.id,
-                )
-                  ? 'border-slate-600 bg-slate-800'
-                  : 'border-slate-800 hover:border-slate-700/80 hover:bg-slate-900/40'}"
-              >
-                <span class="flex items-center gap-2.5 min-w-0">
-                  <input
-                    type="checkbox"
-                    checked={draft.sourceIds.includes(item.id)}
-                    onchange={() => toggleSource(item.id)}
-                    class="cursor-pointer shrink-0"
-                  />
-                  <span class="min-w-0">
-                    <span class="block text-sm text-slate-100">{item.name}</span>
-                    <span class="block text-xs text-slate-400 mt-0.5"
-                      >{formatNodeCount(
-                        getEffectiveNodes(item).length,
-                        item.nodes?.length || 0,
-                      )}</span
-                    >
-                  </span>
-                </span>
-                <span class="text-xs text-slate-400 shrink-0">
-                  {item.type === 'subscription' ? '外部节点源' : '自建节点'}
-                </span>
-              </label>
-            {/each}
-          </div>
-        </section>
-      </div>
-
-      <div
-        class="flex shrink-0 items-center justify-between gap-3 border-t border-slate-800 px-4 py-3"
-      >
-        <div class="flex items-center gap-2">
-          {#if published}
+      <section class="space-y-3">
+        <h3 class="text-sm font-semibold text-slate-200">订阅</h3>
+        <label class="block space-y-1">
+          <span class="text-xs text-slate-400">名称</span>
+          <input
+            type="text"
+            value={draft.name}
+            oninput={(event) => patch({ name: event.currentTarget.value })}
+            aria-label="订阅名称"
+            class="field w-full px-2.5 py-1.5 text-sm"
+          />
+        </label>
+        <label class="block space-y-1">
+          <span class="text-xs text-slate-400">说明</span>
+          <input
+            type="text"
+            value={draft.description}
+            oninput={(event) => patch({ description: event.currentTarget.value })}
+            aria-label="用途说明"
+            class="field w-full px-2.5 py-1.5 text-sm"
+          />
+        </label>
+        {#if published}
+          <div class="flex items-center gap-2">
+            <p class="min-w-0 flex-1 truncate font-mono text-xs text-slate-400">
+              {published.publicUrl}
+            </p>
             <button
               type="button"
-              onclick={resetLink}
-              disabled={dirty}
-              class="btn btn-secondary text-xs px-2.5 py-1 flex items-center gap-1.5"
-              title={dirty ? '先保存或放弃修改' : '重新生成 Token，旧链接立刻失效'}
+              onclick={() => copyPublished(published)}
+              class="btn btn-secondary shrink-0"
             >
-              <RefreshCw size={13} />
-              <span>重置链接</span>
+              {#if copiedId === published.id}
+                <Check size={13} />
+                <span>已复制</span>
+              {:else}
+                <Copy size={13} />
+                <span>复制链接</span>
+              {/if}
             </button>
-          {/if}
+          </div>
+        {:else}
+          <p class="text-xs text-slate-500">保存后才会生成链接。</p>
+        {/if}
+      </section>
+
+      <section class="space-y-3">
+        <h3 class="text-sm font-semibold text-slate-200">绑定</h3>
+        <div class="space-y-2">
+          <p class="text-xs text-slate-400">配置模板</p>
+          {#each store.templates as item (item.id)}
+            <label
+              class="flex items-center gap-2.5 rounded border p-3 cursor-pointer transition-colors {draft.templateId ===
+              item.id
+                ? 'border-slate-600 bg-slate-800'
+                : 'border-slate-800 hover:border-slate-700/80 hover:bg-slate-900/40'}"
+            >
+              <input
+                type="radio"
+                name="subscription-template"
+                checked={draft.templateId === item.id}
+                onchange={() => setTemplate(item.id)}
+                class="cursor-pointer shrink-0"
+              />
+              <span class="min-w-0 flex-1">
+                <span class="block text-sm text-slate-100">{item.name}</span>
+                {#if item.description}
+                  <span class="block text-xs text-slate-400 mt-0.5">{item.description}</span>
+                {/if}
+              </span>
+            </label>
+          {/each}
         </div>
-        <div class="flex items-center gap-2">
-          {#if blocker && dirty}
-            <p class="text-xs text-slate-400">{blocker}</p>
-          {/if}
-          {#if store.profileSaveError}
-            <p class="text-xs text-rose-300">{store.profileSaveError}</p>
-          {/if}
-          {#if dirty}
-            <button type="button" onclick={discard} class="btn btn-secondary">放弃</button>
-          {/if}
-          {#if savable}
-            <button type="button" onclick={save} disabled={saving} class="btn btn-primary">
-              {saving ? '保存中' : '保存'}
-            </button>
-          {/if}
+        <div class="space-y-2">
+          <p class="text-xs text-slate-400">节点源</p>
+          {#each store.sources as item (item.id)}
+            <label
+              class="flex items-center justify-between gap-3 rounded border p-3 cursor-pointer transition-colors {draft.sourceIds.includes(
+                item.id,
+              )
+                ? 'border-slate-600 bg-slate-800'
+                : 'border-slate-800 hover:border-slate-700/80 hover:bg-slate-900/40'}"
+            >
+              <span class="flex items-center gap-2.5 min-w-0">
+                <input
+                  type="checkbox"
+                  checked={draft.sourceIds.includes(item.id)}
+                  onchange={() => toggleSource(item.id)}
+                  class="cursor-pointer shrink-0"
+                />
+                <span class="min-w-0">
+                  <span class="block text-sm text-slate-100">{item.name}</span>
+                  <span class="block text-xs text-slate-400 mt-0.5"
+                    >{formatNodeCount(
+                      getEffectiveNodes(item).length,
+                      item.nodes?.length || 0,
+                    )}</span
+                  >
+                </span>
+              </span>
+              <span class="text-xs text-slate-400 shrink-0">
+                {item.type === 'subscription' ? '外部节点源' : '自建节点'}
+              </span>
+            </label>
+          {/each}
         </div>
-      </div>
+      </section>
     {/if}
-  </aside>
+
+    {#snippet footer()}
+      {#if draft && !missing}
+        <div
+          class="flex shrink-0 items-center justify-between gap-3 border-t border-slate-800 px-4 py-3"
+        >
+          <div class="flex items-center gap-2">
+            {#if published}
+              <button
+                type="button"
+                onclick={resetLink}
+                disabled={dirty}
+                class="btn btn-secondary text-xs px-2.5 py-1 flex items-center gap-1.5"
+                title={dirty ? '先保存或放弃修改' : '重新生成 Token，旧链接立刻失效'}
+              >
+                <RefreshCw size={13} />
+                <span>重置链接</span>
+              </button>
+            {/if}
+          </div>
+          <div class="flex items-center gap-2">
+            {#if blocker && dirty}
+              <p class="text-xs text-slate-400">{blocker}</p>
+            {/if}
+            {#if store.profileSaveError}
+              <p class="text-xs text-rose-300">{store.profileSaveError}</p>
+            {/if}
+            {#if dirty}
+              <button type="button" onclick={discard} class="btn btn-secondary">放弃</button>
+            {/if}
+            {#if savable}
+              <button type="button" onclick={save} disabled={saving} class="btn btn-primary">
+                {saving ? '保存中' : '保存'}
+              </button>
+            {/if}
+          </div>
+        </div>
+      {/if}
+    {/snippet}
+  </Drawer>
 {/if}

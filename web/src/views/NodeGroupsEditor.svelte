@@ -1,0 +1,193 @@
+<script>
+  import { createStableKeyResolver } from '../data/listUtils.js';
+  import { displayPattern, matchNodeTags } from '../data/templateDocument.js';
+  import NodeGroupCard from '../components/NodeGroupCard.svelte';
+  import Plus from 'lucide-svelte/icons/plus';
+  import Search from 'lucide-svelte/icons/search';
+  import X from 'lucide-svelte/icons/x';
+
+  let {
+    nodeGroups = [],
+    allAvailableTags = [],
+    onAdd = () => {},
+    onUpdate = () => {},
+    onRemove = () => {},
+    onMove = () => {},
+    onUpdatePattern = () => {},
+  } = $props();
+
+  const getNodeGroupKey = createStableKeyResolver('node_group');
+
+  let nodeGroupSearch = $state('');
+  let expandedKeys = $state({});
+  let allExpanded = $state(false);
+
+  function toggleAllExpand() {
+    allExpanded = !allExpanded;
+    const nextMap = {};
+    nodeGroups.forEach((group, i) => {
+      nextMap[getNodeGroupKey(group, i)] = allExpanded;
+    });
+    expandedKeys = nextMap;
+  }
+
+  function toggleSingleExpand(key) {
+    const current = expandedKeys[key] ?? allExpanded;
+    expandedKeys = {
+      ...expandedKeys,
+      [key]: !current,
+    };
+  }
+
+  function handleAdd() {
+    const nextIdx = nodeGroups.length;
+    const added = onAdd();
+    if (added && typeof added === 'object') {
+      const key = getNodeGroupKey(added, nextIdx);
+      expandedKeys = { ...expandedKeys, [key]: true };
+    }
+  }
+
+  let nodeGroupStats = $derived.by(() => {
+    let urltestCount = 0;
+    let selectorCount = 0;
+    let zeroMatchCount = 0;
+    const matchedTagSet = new Set();
+
+    for (const g of nodeGroups) {
+      if (g.type === 'urltest') urltestCount++;
+      else if (g.type === 'selector') selectorCount++;
+
+      const pattern = displayPattern(g.outbounds);
+      const matched = matchNodeTags(pattern, allAvailableTags);
+      if (matched.ok) {
+        if (matched.tags.length === 0) zeroMatchCount++;
+        matched.tags.forEach((t) => matchedTagSet.add(t));
+      }
+    }
+
+    return {
+      total: nodeGroups.length,
+      urltestCount,
+      selectorCount,
+      zeroMatchCount,
+      uniqueMatchedCount: matchedTagSet.size,
+      totalAvailableCount: allAvailableTags.length,
+    };
+  });
+
+  let filteredNodeGroupsWithIndex = $derived.by(() => {
+    return nodeGroups
+      .map((group, originalIndex) => ({ group, originalIndex }))
+      .filter(({ group }) => {
+        if (!nodeGroupSearch.trim()) return true;
+        const q = nodeGroupSearch.trim().toLowerCase();
+        const tag = (group.tag || '').toLowerCase();
+        const pattern = displayPattern(group.outbounds).toLowerCase();
+        return tag.includes(q) || pattern.includes(q);
+      });
+  });
+</script>
+
+<div class="space-y-3.5">
+  <!-- Header bar with description & Add button -->
+  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-1">
+    <div class="text-xs text-slate-400">
+      节点分组用于从节点源中通过正则表达式筛选并聚合代理节点，支持自动测速优选与手动选择（当前基于全部可用节点源汇总预览）。
+    </div>
+    <button
+      type="button"
+      onclick={handleAdd}
+      class="btn btn-secondary shrink-0 self-start sm:self-auto"
+    >
+      <Plus size={13} />
+      <span>添加节点分组</span>
+    </button>
+  </div>
+
+  <!-- Stats & Search Toolbar -->
+  <div
+    class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 rounded-lg border border-slate-800/80 bg-slate-900/60 p-2.5 text-xs"
+  >
+    <!-- Metrics Badges -->
+    <div class="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+      <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-medium">
+        全部 {nodeGroupStats.total}
+      </span>
+      <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-600">
+        ⚡ 测速 {nodeGroupStats.urltestCount}
+      </span>
+      <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-600">
+        👆 手动 {nodeGroupStats.selectorCount}
+      </span>
+      <span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300">
+        覆盖 {nodeGroupStats.uniqueMatchedCount} / {nodeGroupStats.totalAvailableCount} 节点
+      </span>
+      {#if nodeGroupStats.zeroMatchCount > 0}
+        <span class="px-2 py-0.5 rounded bg-amber-950/60 text-amber-300 border border-amber-800/40">
+          ⚠️ {nodeGroupStats.zeroMatchCount} 个空命中
+        </span>
+      {/if}
+    </div>
+
+    <!-- Filter Search & Accordion Toggle -->
+    <div class="flex items-center gap-2">
+      <div class="relative flex-1 sm:w-48">
+        <Search size={12} class="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
+        <input
+          type="text"
+          bind:value={nodeGroupSearch}
+          aria-label="搜索节点分组或正则"
+          placeholder="搜索分组或正则..."
+          class="field w-full pl-7 pr-6 py-1 text-xs"
+        />
+        {#if nodeGroupSearch}
+          <button
+            type="button"
+            onclick={() => (nodeGroupSearch = '')}
+            class="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+            aria-label="清空搜索"
+          >
+            <X size={11} />
+          </button>
+        {/if}
+      </div>
+
+      <button
+        type="button"
+        onclick={toggleAllExpand}
+        class="btn btn-secondary text-xs px-2.5 py-1 shrink-0 flex items-center gap-1"
+      >
+        <span>{allExpanded ? '全部折叠' : '全部展开'}</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Cards List -->
+  {#if filteredNodeGroupsWithIndex.length === 0}
+    <div
+      class="rounded-lg border border-dashed border-slate-800 p-8 text-center text-xs text-slate-500"
+    >
+      {nodeGroupSearch ? '未找到符合条件的分组' : '暂无节点分组，点击上方按钮添加'}
+    </div>
+  {:else}
+    <div class="space-y-2">
+      {#each filteredNodeGroupsWithIndex as { group, originalIndex } (getNodeGroupKey(group, originalIndex))}
+        {@const groupKey = getNodeGroupKey(group, originalIndex)}
+        <NodeGroupCard
+          {group}
+          index={originalIndex}
+          total={nodeGroups.length}
+          {allAvailableTags}
+          isExpanded={expandedKeys[groupKey] ?? allExpanded}
+          onToggleExpand={() => toggleSingleExpand(groupKey)}
+          onUpdate={() => onUpdate()}
+          onRemove={() => onRemove(originalIndex)}
+          onMoveUp={() => onMove(originalIndex, originalIndex - 1)}
+          onMoveDown={() => onMove(originalIndex, originalIndex + 1)}
+          onUpdatePattern={(pattern) => onUpdatePattern(originalIndex, pattern)}
+        />
+      {/each}
+    </div>
+  {/if}
+</div>

@@ -44,7 +44,7 @@
 
 <div
   class="rounded-lg border transition-all duration-150 {isExpanded
-    ? 'border-slate-500 bg-slate-900/95 shadow-md ring-1 ring-slate-400/30'
+    ? 'border-slate-500 bg-slate-900/95 ring-1 ring-slate-400/30'
     : 'border-slate-800/90 bg-slate-900/70 hover:border-slate-700/80 hover:bg-slate-900/90'}"
 >
   <!-- 1. Master Row (Compact Header / Summary, ~48px) -->
@@ -53,7 +53,7 @@
     <div class="flex items-center gap-0.5 shrink-0" role="group" aria-label="移动排序">
       <button
         type="button"
-        onclick={onMoveUp}
+        onclick={() => onMoveUp()}
         disabled={index === 0}
         class="p-1 rounded text-slate-500 hover:text-slate-200 hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-slate-500 transition-colors"
         title="向上移动"
@@ -63,7 +63,7 @@
       </button>
       <button
         type="button"
-        onclick={onMoveDown}
+        onclick={() => onMoveDown()}
         disabled={index === total - 1}
         class="p-1 rounded text-slate-500 hover:text-slate-200 hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-slate-500 transition-colors"
         title="向下移动"
@@ -76,7 +76,7 @@
     <!-- Clickable Summary Trigger Area -->
     <button
       type="button"
-      onclick={onToggleExpand}
+      onclick={() => onToggleExpand()}
       class="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5 py-1 px-1.5 rounded text-left hover:bg-slate-800/50 transition-colors cursor-pointer"
       aria-expanded={isExpanded}
       aria-label="展开或收起分组详情"
@@ -125,7 +125,7 @@
       <!-- Live Match Badge (Clicking also toggles expand) -->
       <button
         type="button"
-        onclick={onToggleExpand}
+        onclick={() => onToggleExpand()}
         class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono font-medium cursor-pointer transition-colors {isValidRegex
           ? matchedNodes.length > 0
             ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-800/50 hover:bg-emerald-900/60'
@@ -154,7 +154,7 @@
       <!-- Expand / Collapse Chevron Button -->
       <button
         type="button"
-        onclick={onToggleExpand}
+        onclick={() => onToggleExpand()}
         class="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800/80 transition-colors"
         aria-label={isExpanded ? '收起配置' : '展开配置'}
         title={isExpanded ? '收起配置' : '展开配置'}
@@ -169,7 +169,7 @@
       <!-- Delete Button -->
       <button
         type="button"
-        onclick={onRemove}
+        onclick={() => onRemove()}
         class="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 transition-colors"
         title="删除此节点分组"
         aria-label="删除此节点分组"
@@ -193,7 +193,7 @@
             id="node-tag-{index}"
             type="text"
             bind:value={group.tag}
-            oninput={onUpdate}
+            oninput={() => onUpdate()}
             placeholder="分组名称，如：香港节点"
             class="field w-full px-2.5 py-1.5 text-xs font-mono font-semibold"
           />
@@ -207,7 +207,7 @@
           <select
             id="node-type-{index}"
             bind:value={group.type}
-            onchange={onUpdate}
+            onchange={() => onUpdate()}
             class="field w-full px-2.5 py-1.5 text-xs font-mono font-semibold cursor-pointer"
           >
             <option value="urltest">自动测速</option>
@@ -225,7 +225,7 @@
               <input
                 type="number"
                 bind:value={group.tolerance}
-                oninput={onUpdate}
+                oninput={() => onUpdate()}
                 placeholder="50"
                 class="field w-full px-2.5 py-1 font-mono text-xs"
               />
@@ -235,7 +235,7 @@
               <input
                 type="text"
                 bind:value={group.interval}
-                oninput={onUpdate}
+                oninput={() => onUpdate()}
                 placeholder="3m"
                 class="field w-full px-2.5 py-1 font-mono text-xs"
               />
@@ -278,7 +278,7 @@
 
               <!-- Dropdown Menu -->
               <div
-                class="absolute right-0 top-full mt-1 z-30 w-60 rounded-lg border border-slate-700/80 bg-slate-900 shadow-xl py-1 text-xs"
+                class="absolute right-0 top-full mt-1 z-30 w-60 rounded-lg border border-slate-700/80 bg-slate-900 py-1 text-xs"
               >
                 <div
                   class="px-2.5 py-1 text-[11px] font-semibold text-slate-400 border-b border-slate-800"

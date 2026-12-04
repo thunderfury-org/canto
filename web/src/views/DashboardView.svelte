@@ -103,7 +103,7 @@
   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
     <!-- Card 1: Uptime -->
     <div
-      class="bg-slate-900/80 border border-slate-800 rounded-lg p-4 flex items-center justify-between shadow-xs"
+      class="bg-slate-900/80 border border-slate-800 rounded-lg p-4 flex items-center justify-between"
     >
       <div>
         <div class="text-xs font-medium text-slate-400">服务运行时间</div>
@@ -125,7 +125,7 @@
     <button
       type="button"
       onclick={() => store.navigate('profiles')}
-      class="bg-slate-900/80 border border-slate-800 hover:border-slate-700/90 hover:bg-slate-900/95 rounded-lg p-4 flex items-center justify-between text-left transition-all cursor-pointer group shadow-xs w-full"
+      class="bg-slate-900/80 border border-slate-800 hover:border-slate-700/90 hover:bg-slate-900/95 rounded-lg p-4 flex items-center justify-between text-left transition-all cursor-pointer group w-full"
     >
       <div>
         <div
@@ -149,7 +149,7 @@
     <button
       type="button"
       onclick={() => store.navigate('templates')}
-      class="bg-slate-900/80 border border-slate-800 hover:border-slate-700/90 hover:bg-slate-900/95 rounded-lg p-4 flex items-center justify-between text-left transition-all cursor-pointer group shadow-xs w-full"
+      class="bg-slate-900/80 border border-slate-800 hover:border-slate-700/90 hover:bg-slate-900/95 rounded-lg p-4 flex items-center justify-between text-left transition-all cursor-pointer group w-full"
     >
       <div>
         <div
@@ -173,7 +173,7 @@
     <button
       type="button"
       onclick={() => store.navigate('sources')}
-      class="bg-slate-900/80 border border-slate-800 hover:border-slate-700/90 hover:bg-slate-900/95 rounded-lg p-4 flex items-center justify-between text-left transition-all cursor-pointer group shadow-xs w-full"
+      class="bg-slate-900/80 border border-slate-800 hover:border-slate-700/90 hover:bg-slate-900/95 rounded-lg p-4 flex items-center justify-between text-left transition-all cursor-pointer group w-full"
     >
       <div>
         <div
@@ -199,9 +199,7 @@
   <!-- Main Content: 2-Column Responsive Bento (Profiles 7 : Sources 5) -->
   <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
     <!-- Left Column: Active Profiles (Col 7) -->
-    <div
-      class="lg:col-span-7 bg-slate-900/80 border border-slate-800 rounded-lg overflow-hidden shadow-xs"
-    >
+    <div class="lg:col-span-7 bg-slate-900/80 border border-slate-800 rounded-lg overflow-hidden">
       <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
         <div class="flex items-center gap-2">
           <Boxes size={16} class="text-slate-400" />
@@ -236,7 +234,7 @@
         <div class="divide-y divide-slate-800/80">
           {#each store.profiles as prof}
             <div
-              class="p-3.5 sm:p-4 hover:bg-slate-850/40 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              class="p-3.5 sm:p-4 hover:bg-slate-800/40 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
             >
               <div class="space-y-1 min-w-0 flex-1">
                 <div class="flex items-center gap-2">
@@ -284,7 +282,7 @@
                 <button
                   type="button"
                   onclick={() => store.navigate('profiles', { id: prof.id })}
-                  class="btn btn-ghost text-xs px-2 py-1"
+                  class="btn btn-secondary text-xs px-2.5 py-1"
                   title="打开订阅配置抽屉"
                 >
                   <Eye size={12} />
@@ -298,9 +296,7 @@
     </div>
 
     <!-- Right Column: Recent Source Refreshes (Col 5) -->
-    <div
-      class="lg:col-span-5 bg-slate-900/80 border border-slate-800 rounded-lg overflow-hidden shadow-xs"
-    >
+    <div class="lg:col-span-5 bg-slate-900/80 border border-slate-800 rounded-lg overflow-hidden">
       <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
         <div class="flex items-center gap-2">
           <RefreshCw size={16} class="text-slate-400" />
@@ -334,7 +330,7 @@
         <div class="divide-y divide-slate-800/80">
           {#each store.sources as src}
             <div
-              class="px-3.5 py-3 flex items-center justify-between gap-2.5 text-xs hover:bg-slate-850/40 transition-colors"
+              class="px-3.5 py-3 flex items-center justify-between gap-2.5 text-xs hover:bg-slate-800/40 transition-colors"
             >
               <div class="min-w-0 flex-1">
                 <div class="font-medium text-slate-200 truncate">{src.name}</div>

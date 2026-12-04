@@ -92,7 +92,15 @@ test('confirmLeaveSave checks saveBlocker before attempting save', () => {
   assert.match(source, /saveBlocker\(/);
 });
 
-test('ProfileView does not intercept Escape when leave modal is open', () => {
-  const source = readFileSync(new URL('../src/views/ProfileView.svelte', import.meta.url), 'utf8');
-  assert.match(source, /onKeydown[\s\S]*?!store\.leaveOpen/);
+test('ProfileView delegates drawer to Drawer and Drawer guards leave modal Escape', () => {
+  const profileSource = readFileSync(
+    new URL('../src/views/ProfileView.svelte', import.meta.url),
+    'utf8',
+  );
+  const drawerSource = readFileSync(
+    new URL('../src/components/Drawer.svelte', import.meta.url),
+    'utf8',
+  );
+  assert.match(profileSource, /<Drawer/);
+  assert.match(drawerSource, /handleCancel[\s\S]*?store\.leaveOpen/);
 });

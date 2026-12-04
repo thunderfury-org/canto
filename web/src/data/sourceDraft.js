@@ -172,6 +172,7 @@ export function deriveSourceNodes(
       node,
       originalTag,
       currentTag: originalTag,
+      finalTag: originalTag,
       effective: classification.effective,
       reason: classification.reason,
     };
@@ -559,7 +560,7 @@ export function discardSourceLocal(session, sources, id) {
   };
 }
 
-export async function commitSourceSave({ fetchImpl, session, sources, id, sent }) {
+export async function commitSourceSave({ fetchImpl, session, sources, id, sent = undefined }) {
   const currentSource = (sources || []).find((item) => item.id === id);
   const entry = session?.byId?.[id] ?? (currentSource ? cleanEntry(currentSource) : null);
   if (!entry) {
