@@ -26,6 +26,7 @@
   } from '../data/routeRules.js';
   import { flip } from 'svelte/animate';
   import { cubicOut } from 'svelte/easing';
+  import { createStableKeyResolver, prefersReducedMotion } from '../data/listUtils.js';
   import RuleConditionsEditor from '../components/RuleConditionsEditor.svelte';
   import { store } from '../data/store.svelte.js';
   import Drawer from '../components/Drawer.svelte';
@@ -36,6 +37,7 @@
   import ArrowUp from 'lucide-svelte/icons/arrow-up';
   import ArrowDown from 'lucide-svelte/icons/arrow-down';
   import GripVertical from 'lucide-svelte/icons/grip-vertical';
+  import Pencil from 'lucide-svelte/icons/pencil';
 
   let {
     route = null,
@@ -62,22 +64,8 @@
     none: 'text-slate-500 bg-slate-900/80 border-slate-800',
   };
 
-  const ruleKeyMap = new WeakMap();
-  let nextKeyId = 1;
-  function getRuleKey(rule, index) {
-    if (rule && typeof rule === 'object') {
-      let key = ruleKeyMap.get(rule);
-      if (!key) {
-        key = `rule_${nextKeyId++}`;
-        ruleKeyMap.set(rule, key);
-      }
-      return key;
-    }
-    return `idx_${index}`;
-  }
-
-  const prefersReducedMotion =
-    typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const getRuleKey = createStableKeyResolver('route_rule');
+  const reducedMotion = prefersReducedMotion();
 
   let rules = $derived(Array.isArray(route?.rules) ? route.rules : []);
   let resolver = $derived(
@@ -267,7 +255,7 @@
           class="field px-2 py-0.5 text-xs font-mono"
           value={resolver.server || ''}
           onchange={(event) =>
-            onCommit(withDomainResolver(baseRoute(), { server: event.target.value }))}
+            onCommit(withDomainResolver(baseRoute(), { server: event.currentTarget.value }))}
         >
           <option value="">(未设置)</option>
           {#each dnsServerTags as tag}
@@ -286,7 +274,9 @@
           class="field w-36 px-2 py-0.5 text-xs font-mono"
           value={resolver.client_subnet || ''}
           onchange={(event) =>
-            onCommit(withDomainResolver(baseRoute(), { clientSubnet: event.target.value.trim() }))}
+            onCommit(
+              withDomainResolver(baseRoute(), { clientSubnet: event.currentTarget.value.trim() }),
+            )}
         />
       </label>
     </div>
@@ -295,7 +285,7 @@
         type="checkbox"
         class="rounded border-slate-700 bg-slate-900 text-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
         checked={route?.auto_detect_interface === true}
-        onchange={(event) => onCommit(withAutoDetect(baseRoute(), event.target.checked))}
+        onchange={(event) => onCommit(withAutoDetect(baseRoute(), event.currentTarget.checked))}
       />
       <span class="text-xs">自动探测出站接口</span>
     </label>
@@ -327,7 +317,7 @@
         {@const isOver = dragOver === rIdx && dragFrom !== -1 && dragFrom !== rIdx}
         <div
           role="listitem"
-          animate:flip={{ duration: prefersReducedMotion ? 0 : 220, easing: cubicOut }}
+          animate:flip={{ duration: reducedMotion ? 0 : 220, easing: cubicOut }}
           class="group relative flex flex-col md:flex-row md:items-center gap-2 md:gap-3 px-3 py-2.5 md:py-2 transition-colors {isDragging
             ? 'opacity-25 bg-slate-900/90'
             : isOver
@@ -385,13 +375,13 @@
                 <div class="flex flex-wrap items-center gap-2 mt-1 text-[10px] font-sans">
                   {#if summary.unknown}
                     <span
-                      class="text-slate-400 bg-slate-900 border border-slate-800 px-1.5 py-0.2 rounded"
+                      class="text-slate-400 bg-slate-900 border border-slate-800 px-1.5 py-0.5 rounded"
                       >另含未识别字段</span
                     >
                   {/if}
                   {#if missing.length > 0}
                     <span
-                      class="text-amber-300 bg-amber-950/60 border border-amber-800/60 px-1.5 py-0.2 rounded"
+                      class="text-amber-300 bg-amber-950/60 border border-amber-800/60 px-1.5 py-0.5 rounded"
                     >
                       未定义规则集：{missing.join('、')}
                     </span>
@@ -425,10 +415,17 @@
               {/if}
             </button>
 
-            <!-- Col 4: Action Buttons (Mobile compact, Desktop hover-revealed) -->
-            <div
-              class="flex md:w-24 shrink-0 items-center justify-end gap-1 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity"
-            >
+            <!-- Col 4: Action Buttons (Always visible across desktop and touch) -->
+            <div class="flex md:w-28 shrink-0 items-center justify-end gap-1">
+              <button
+                type="button"
+                title="编辑规则"
+                aria-label="编辑规则"
+                onclick={() => openEdit(rIdx)}
+                class="btn btn-ghost btn-icon p-1"
+              >
+                <Pencil size={13} />
+              </button>
               <button
                 type="button"
                 title="上移"
@@ -487,7 +484,7 @@
             ? 'text-slate-400'
             : 'text-slate-200'}"
           value={route?.final || ''}
-          onchange={(event) => onCommit(withFinal(baseRoute(), event.target.value))}
+          onchange={(event) => onCommit(withFinal(baseRoute(), event.currentTarget.value))}
         >
           <option value="">(未设置)</option>
           {#each optionsFor(route?.final || '') as opt}
@@ -495,7 +492,7 @@
           {/each}
         </select>
       </div>
-      <div class="hidden md:block w-24 shrink-0"></div>
+      <div class="hidden md:block w-28 shrink-0"></div>
     </div>
   </div>
 </div>
@@ -503,7 +500,7 @@
   <Drawer
     title={drawerTitle}
     problem={drawerProblem}
-    hint={drawerHint}
+    hint={drawerHint || '确定后将写入当前模板草稿，请点击页头「保存」持久化'}
     dirty={drawer ? initialDraftJson !== JSON.stringify(drawer.draft) : false}
     onclose={cancelDrawer}
     onconfirm={finishDrawer}
@@ -547,7 +544,7 @@
             class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
             value={drawer.draft.outbound}
             onchange={(event) => {
-              drawer.draft.outbound = event.target.value;
+              drawer.draft.outbound = event.currentTarget.value;
             }}
           >
             <option value="">未指定</option>

@@ -203,7 +203,13 @@ export function applyRemoteDiscard(session, templates, id, { status, template })
   };
 }
 
-export async function commitTemplateSave({ fetchImpl, session, template, force = false, sent }) {
+export async function commitTemplateSave({
+  fetchImpl,
+  session,
+  template,
+  force = false,
+  sent = undefined,
+}) {
   const payload = sent ?? buildSaveBody(session, template, { force });
   let res;
   try {

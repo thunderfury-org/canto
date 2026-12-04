@@ -9,6 +9,21 @@
 
   let logoutBusy = $state(false);
   let exitError = $state('');
+  let leaveDialogEl = $state(null);
+  let cancelLeaveBtn = $state(null);
+
+  $effect(() => {
+    if (store.leaveOpen) {
+      if (leaveDialogEl && typeof leaveDialogEl.showModal === 'function' && !leaveDialogEl.open) {
+        leaveDialogEl.showModal();
+      }
+      const timer = setTimeout(() => cancelLeaveBtn?.focus(), 0);
+      return () => clearTimeout(timer);
+    }
+    if (leaveDialogEl && typeof leaveDialogEl.close === 'function' && leaveDialogEl.open) {
+      leaveDialogEl.close();
+    }
+  });
 
   async function handleLogout() {
     exitError = '';
@@ -29,12 +44,6 @@
     store.confirmLeaveDiscard();
   }
 </script>
-
-<svelte:window
-  onkeydown={(e) => {
-    if (e.key === 'Escape' && store.leaveOpen && !logoutBusy) store.cancelLeave();
-  }}
-/>
 
 <header
   class="bg-slate-900/90 backdrop-blur border-b border-slate-800 sticky top-0 z-30 px-3 md:px-4 py-2 md:py-2.5"
@@ -86,6 +95,13 @@
       >
         <Network size={14} class="shrink-0" />
         <span>节点源</span>
+        {#if store.hasDirtySources}
+          <span
+            class="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0"
+            title="有未保存的节点源草稿"
+            aria-label="有未保存修改"
+          ></span>
+        {/if}
         <span
           class="text-[10px] sm:text-xs bg-slate-900 text-slate-400 px-1.5 rounded-full border border-slate-800 font-mono whitespace-nowrap"
         >
@@ -106,6 +122,13 @@
       >
         <FileCode2 size={14} class="shrink-0" />
         <span>配置模板</span>
+        {#if store.hasDirtyTemplates}
+          <span
+            class="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0"
+            title="有未保存的配置模板草稿"
+            aria-label="有未保存修改"
+          ></span>
+        {/if}
         <span
           class="text-[10px] sm:text-xs bg-slate-900 text-slate-400 px-1.5 rounded-full border border-slate-800 font-mono whitespace-nowrap"
         >
@@ -149,13 +172,22 @@
   <p class="max-w-7xl mx-auto px-4 pt-2 text-xs text-rose-400">{exitError}</p>
 {/if}
 
-<!-- Logout with unsaved template drafts -->
-{#if store.leaveOpen}
-  <div class="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4">
-    <div
-      class="bg-slate-900 border border-slate-700 rounded-lg shadow-2xl max-w-md w-full p-5 text-slate-100"
-    >
-      <h3 class="text-sm font-semibold text-slate-100">
+<!-- Logout / Navigation with unsaved drafts -->
+<dialog
+  bind:this={leaveDialogEl}
+  oncancel={(e) => {
+    e.preventDefault();
+    if (!logoutBusy) store.cancelLeave();
+  }}
+  onclick={(e) => {
+    if (e.target === leaveDialogEl && !logoutBusy) store.cancelLeave();
+  }}
+  aria-labelledby="leave-modal-title"
+  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none border-0 bg-transparent p-4 text-slate-100 backdrop:bg-black/70 open:flex open:items-center open:justify-center"
+>
+  {#if store.leaveOpen}
+    <div class="bg-slate-900 border border-slate-700 rounded max-w-md w-full p-5 text-slate-100">
+      <h3 id="leave-modal-title" class="text-sm font-semibold text-slate-100">
         {leavePrompt(store.pendingKind())?.title || ''}
       </h3>
       <p class="mt-2 text-xs text-slate-400">{leavePrompt(store.pendingKind())?.body || ''}</p>
@@ -167,9 +199,10 @@
       <div class="mt-4 flex flex-wrap justify-end gap-2">
         <button
           type="button"
+          bind:this={cancelLeaveBtn}
           onclick={() => store.cancelLeave()}
           disabled={logoutBusy}
-          class="btn btn-ghost"
+          class="btn btn-secondary"
         >
           取消
         </button>
@@ -177,7 +210,7 @@
           type="button"
           onclick={confirmLogoutDiscard}
           disabled={logoutBusy}
-          class="btn btn-secondary"
+          class="btn btn-secondary btn-warning"
         >
           放弃
         </button>
@@ -191,5 +224,5 @@
         </button>
       </div>
     </div>
-  </div>
-{/if}
+  {/if}
+</dialog>

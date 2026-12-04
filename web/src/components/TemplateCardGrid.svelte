@@ -5,9 +5,6 @@
   import Pencil from 'lucide-svelte/icons/pencil';
   import Trash2 from 'lucide-svelte/icons/trash-2';
   import Boxes from 'lucide-svelte/icons/boxes';
-  import Layers from 'lucide-svelte/icons/layers';
-  import Sparkles from 'lucide-svelte/icons/sparkles';
-  import Radio from 'lucide-svelte/icons/radio';
 
   let {
     templates = [],
@@ -61,7 +58,7 @@
 
     <button
       type="button"
-      onclick={onCreateTemplate}
+      onclick={() => onCreateTemplate()}
       disabled={creating}
       class="btn btn-secondary shrink-0"
     >
@@ -82,7 +79,7 @@
       </p>
       <button
         type="button"
-        onclick={onCreateTemplate}
+        onclick={() => onCreateTemplate()}
         disabled={creating}
         class="btn btn-secondary mt-2"
       >
@@ -103,7 +100,7 @@
         {@const dnsN = dnsServersCount(tpl)}
 
         <div
-          class="bg-slate-900/80 border border-slate-800 hover:border-slate-700/80 rounded-lg p-3.5 sm:p-4 transition-all shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4 group"
+          class="bg-slate-900/80 border border-slate-800 hover:border-slate-700/80 rounded-lg p-3.5 sm:p-4 transition-all flex flex-col md:flex-row md:items-center justify-between gap-4 group"
         >
           <!-- Left: Summary, Metadata & Metrics -->
           <div class="space-y-1.5 min-w-0 flex-1">
@@ -145,40 +142,16 @@
               </p>
             {/if}
 
-            <!-- Metrics Capsules & Bound Profiles -->
-            <div class="flex flex-wrap items-center gap-2 pt-1 text-xs">
+            <!-- Metrics Summary & Bound Profiles -->
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-1 text-xs">
               <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-400">
-                <span
-                  class="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 flex items-center gap-1"
-                  title="路由分流规则"
-                >
-                  <Layers size={11} class="text-slate-500" />
-                  <span class="text-slate-200 font-semibold">{rulesN}</span>
-                  <span class="text-slate-500">规则</span>
-                </span>
-                <span
-                  class="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 flex items-center gap-1"
-                  title="出站策略组"
-                >
-                  <Sparkles size={11} class="text-slate-500" />
-                  <span class="text-slate-200 font-semibold">{pgN}</span>
-                  <span class="text-slate-500">策略</span>
-                </span>
-                <span
-                  class="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 flex items-center gap-1"
-                  title="节点分组"
-                >
-                  <span class="text-slate-200 font-semibold">{ngN}</span>
-                  <span class="text-slate-500">节点组</span>
-                </span>
-                <span
-                  class="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 flex items-center gap-1"
-                  title="DNS 服务器"
-                >
-                  <Radio size={11} class="text-slate-500" />
-                  <span class="text-slate-200 font-semibold">{dnsN}</span>
-                  <span class="text-slate-500">DNS</span>
-                </span>
+                <span><strong class="text-slate-200 font-semibold">{rulesN}</strong> 规则</span>
+                <span class="text-slate-600" aria-hidden="true">·</span>
+                <span><strong class="text-slate-200 font-semibold">{pgN}</strong> 策略</span>
+                <span class="text-slate-600" aria-hidden="true">·</span>
+                <span><strong class="text-slate-200 font-semibold">{ngN}</strong> 节点组</span>
+                <span class="text-slate-600" aria-hidden="true">·</span>
+                <span><strong class="text-slate-200 font-semibold">{dnsN}</strong> DNS</span>
               </div>
 
               {#if prows.length > 0}

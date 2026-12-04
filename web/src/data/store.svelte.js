@@ -1,4 +1,3 @@
-import { initialTemplates, initialSources, initialProfiles } from './mock.js';
 import defaultTemplateRaw from './defaultTemplate.json';
 import { getInitialRoute, navigate } from './router.js';
 import {
@@ -58,9 +57,9 @@ const initialRoute = getInitialRoute();
 
 class StudioStore {
   currentTab = $state(initialRoute.tab);
-  templates = $state(JSON.parse(JSON.stringify(initialTemplates)));
-  sources = $state(JSON.parse(JSON.stringify(initialSources)));
-  profiles = $state(JSON.parse(JSON.stringify(initialProfiles)));
+  templates = $state([]);
+  sources = $state([]);
+  profiles = $state([]);
   selectedTemplateId = $state(
     initialRoute.tab === 'templates' && initialRoute.id ? initialRoute.id : null,
   );
@@ -257,7 +256,11 @@ class StudioStore {
     navigate(tab, params, options);
     this.currentTab = tab;
     if (tab === 'templates') {
-      this.selectedTemplateId = params.id || null;
+      const nextTemplateId = params.id || null;
+      if (nextTemplateId !== this.selectedTemplateId) {
+        this.templateSaveError = '';
+      }
+      this.selectedTemplateId = nextTemplateId;
       if (params.subtab) {
         this.templateSubTab = params.subtab;
       } else if (!params.id) {
@@ -286,6 +289,9 @@ class StudioStore {
     this.isAuthenticated = false;
     this.authPhase = AUTH_REQUIRED;
     this.authStatusMessage = message;
+    this.templates = [];
+    this.sources = [];
+    this.profiles = [];
     this.templatesLoaded = false;
     this.sourcesLoaded = false;
     this.studioStatus = null;
@@ -312,10 +318,12 @@ class StudioStore {
         this.isAuthenticated = true;
         this.authPhase = AUTH_ENTERED;
         this.authStatusMessage = '';
-        await this.loadSources();
-        await this.loadTemplates();
-        await this.loadProfiles();
-        await this.loadStatus();
+        await Promise.all([
+          this.loadSources(),
+          this.loadTemplates(),
+          this.loadProfiles(),
+          this.loadStatus(),
+        ]);
         return true;
       }
       const message = submitting
@@ -354,19 +362,17 @@ class StudioStore {
   }
 
   resetData() {
-    this.profiles = JSON.parse(JSON.stringify(initialProfiles));
+    this.profiles = [];
     this.selectedProfileId = null;
     this.creatingProfile = false;
     this.profileDraft = null;
     this.templateSubTab = 'node_groups';
     if (this.isAuthenticated) {
-      this.loadSources();
-      this.loadTemplates();
-      this.loadProfiles();
+      void Promise.all([this.loadSources(), this.loadTemplates(), this.loadProfiles()]);
       return;
     }
-    this.templates = JSON.parse(JSON.stringify(initialTemplates));
-    this.sources = JSON.parse(JSON.stringify(initialSources));
+    this.templates = [];
+    this.sources = [];
     this.selectedTemplateId = null;
     this.selectedSourceId = null;
   }

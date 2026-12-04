@@ -2,6 +2,7 @@
   import { store } from '../data/store.svelte.js';
   import AlertTriangle from 'lucide-svelte/icons/alert-triangle';
 
+  let dialogEl = $state(null);
   let cancelBtn = $state(null);
   let confirmBtn = $state(null);
   let previousActiveElement = null;
@@ -9,26 +10,43 @@
   $effect(() => {
     if (store.confirmState.open) {
       previousActiveElement = document.activeElement;
+      if (dialogEl && typeof dialogEl.showModal === 'function' && !dialogEl.open) {
+        dialogEl.showModal();
+      }
       // Focus cancel button on next tick for safety against accidental Enter keypresses
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         cancelBtn?.focus();
       }, 0);
-    } else if (previousActiveElement && typeof previousActiveElement.focus === 'function') {
+      return () => clearTimeout(timer);
+    }
+    if (dialogEl && typeof dialogEl.close === 'function' && dialogEl.open) {
+      dialogEl.close();
+    }
+    if (
+      previousActiveElement &&
+      'focus' in previousActiveElement &&
+      typeof previousActiveElement.focus === 'function'
+    ) {
       try {
         previousActiveElement.focus();
-      } catch (_) {}
+      } catch {}
       previousActiveElement = null;
     }
   });
 
+  function handleCancel(event) {
+    event.preventDefault();
+    store.resolveConfirm(false);
+  }
+
+  function handleBackdropClick(event) {
+    if (event.target === dialogEl) {
+      store.resolveConfirm(false);
+    }
+  }
+
   function handleKeydown(event) {
     if (!store.confirmState.open) return;
-
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      store.resolveConfirm(false);
-      return;
-    }
 
     if (event.key === 'Tab') {
       const focusables = [cancelBtn, confirmBtn].filter(Boolean);
@@ -39,39 +57,27 @@
       if (event.shiftKey) {
         if (document.activeElement === first) {
           event.preventDefault();
-          last.focus();
+          last?.focus();
         }
-      } else {
-        if (document.activeElement === last) {
-          event.preventDefault();
-          first.focus();
-        }
+      } else if (document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
       }
     }
   }
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
-
-{#if store.confirmState.open}
-  <div
-    class="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-4"
-    role="presentation"
-  >
-    <!-- Backdrop click dismisses -->
-    <button
-      type="button"
-      class="absolute inset-0 cursor-default"
-      aria-label="取消"
-      onclick={() => store.resolveConfirm(false)}
-    ></button>
-
+<dialog
+  bind:this={dialogEl}
+  oncancel={handleCancel}
+  onclick={handleBackdropClick}
+  onkeydown={handleKeydown}
+  aria-labelledby="confirm-modal-title"
+  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none border-0 bg-transparent p-4 text-slate-100 backdrop:bg-black/70 open:flex open:items-center open:justify-center"
+>
+  {#if store.confirmState.open}
     <div
-      class="bg-slate-900 border border-slate-700 rounded shadow-2xl max-w-md w-full p-5 text-slate-100 relative z-10 flex flex-col gap-3.5"
-      role="dialog"
-      tabindex="-1"
-      aria-modal="true"
-      aria-labelledby="confirm-modal-title"
+      class="bg-slate-900 border border-slate-700 rounded max-w-md w-full p-5 text-slate-100 flex flex-col gap-3.5"
     >
       <!-- Title & Icon -->
       <div class="flex items-center gap-2">
@@ -98,21 +104,22 @@
 
       <!-- Structured Impacts -->
       {#if store.confirmState.impacts}
+        {@const impacts = store.confirmState.impacts}
         <div class="bg-slate-950/80 border border-slate-800 rounded p-2.5 space-y-1.5">
           <div class="text-[11px] font-medium text-slate-400 font-sans">
-            {store.confirmState.impacts.title}
+            {impacts.title}
           </div>
           <div class="max-h-36 overflow-y-auto space-y-1 text-xs font-mono text-slate-300">
-            {#each store.confirmState.impacts.items as item}
+            {#each impacts.items as item}
               <div class="flex items-start gap-1.5 break-all">
                 <span class="text-slate-500 shrink-0 select-none">·</span>
                 <span>{item}</span>
               </div>
             {/each}
           </div>
-          {#if store.confirmState.impacts.warning}
+          {#if impacts.warning}
             <div class="text-[11px] text-amber-400 font-sans pt-1 border-t border-slate-800/80">
-              {store.confirmState.impacts.warning}
+              {impacts.warning}
             </div>
           {/if}
         </div>
@@ -142,5 +149,5 @@
         </button>
       </div>
     </div>
-  </div>
-{/if}
+  {/if}
+</dialog>

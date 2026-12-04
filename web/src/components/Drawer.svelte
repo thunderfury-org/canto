@@ -1,4 +1,5 @@
 <script>
+  import { onMount } from 'svelte';
   import { store } from '../data/store.svelte.js';
   import X from 'lucide-svelte/icons/x';
 
@@ -16,9 +17,13 @@
     discardMessage = '当前抽屉有未保存的修改，确定放弃吗？',
     onclose = () => {},
     onconfirm = null,
-    children,
-    footer,
+    children = null,
+    footer = null,
   } = $props();
+
+  let dialogEl = $state(null);
+  let panelEl = $state(null);
+  let previousActiveElement = null;
 
   async function requestClose() {
     if (dirty) {
@@ -34,35 +39,55 @@
     onclose();
   }
 
-  $effect(() => {
-    const onKey = (event) => {
-      if (event.key === 'Escape') {
-        if (store.confirmState.open) return;
-        event.preventDefault();
-        void requestClose();
+  function handleCancel(event) {
+    event.preventDefault();
+    if (store.confirmState.open || store.leaveOpen) return;
+    void requestClose();
+  }
+
+  function handleBackdropClick(event) {
+    if (event.target === dialogEl) {
+      void requestClose();
+    }
+  }
+
+  onMount(() => {
+    previousActiveElement = document.activeElement;
+    if (dialogEl && typeof dialogEl.showModal === 'function' && !dialogEl.open) {
+      dialogEl.showModal();
+    }
+    panelEl?.focus();
+    return () => {
+      if (dialogEl && typeof dialogEl.close === 'function' && dialogEl.open) {
+        dialogEl.close();
+      }
+      if (
+        previousActiveElement &&
+        'focus' in previousActiveElement &&
+        typeof previousActiveElement.focus === 'function'
+      ) {
+        try {
+          previousActiveElement.focus();
+        } catch {}
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
   });
 </script>
 
-<div class="fixed inset-0 z-50">
-  <button
-    type="button"
-    class="absolute inset-0 bg-slate-950/70 cursor-default"
-    aria-label="取消"
-    onclick={requestClose}
-  ></button>
+<dialog
+  bind:this={dialogEl}
+  oncancel={handleCancel}
+  onclick={handleBackdropClick}
+  aria-label={title}
+  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none border-0 bg-transparent p-0 text-slate-100 backdrop:bg-slate-950/70 open:flex open:justify-end"
+>
   <div
-    class="absolute inset-y-0 right-0 z-10 {widthClass} bg-slate-900 border-l border-slate-800 shadow-xl flex flex-col"
-    role="dialog"
+    bind:this={panelEl}
     tabindex="-1"
-    aria-modal="true"
-    aria-label={title}
+    class="{widthClass} h-full bg-slate-900 border-l border-slate-800 flex flex-col outline-none"
   >
-    <div class="flex items-center justify-between px-4 py-3 border-b border-slate-800">
-      <h4 class="text-sm font-semibold text-slate-100">{title}</h4>
+    <div class="flex items-center justify-between px-4 py-3 border-b border-slate-800 shrink-0">
+      <h2 class="text-sm font-semibold text-slate-100">{title}</h2>
       <button
         type="button"
         title="取消"
@@ -81,7 +106,9 @@
     {#if footer}
       {@render footer()}
     {:else if onconfirm}
-      <div class="px-4 py-3 border-t border-slate-800 flex items-center justify-between gap-3">
+      <div
+        class="px-4 py-3 border-t border-slate-800 flex items-center justify-between gap-3 shrink-0"
+      >
         <div class="text-[11px] min-w-0">
           {#if problem}
             <span class="text-rose-300">{problem}</span>
@@ -105,4 +132,4 @@
       </div>
     {/if}
   </div>
-</div>
+</dialog>

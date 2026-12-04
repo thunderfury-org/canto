@@ -20,10 +20,12 @@
     "types": ["vite/client"],
     "skipLibCheck": true,
     /**
-     * Typecheck JS in `.svelte` and `.js` files by default.
-     * Disable this if you'd like to use dynamic types.
+     * Typecheck JS in `.svelte` and `.js` files with relaxed inference for plain JS.
      */
-    "checkJs": true
+    "checkJs": true,
+    "strict": false,
+    "noImplicitAny": false,
+    "strictNullChecks": false
   },
   /**
    * Use global.d.ts instead of compilerOptions.types

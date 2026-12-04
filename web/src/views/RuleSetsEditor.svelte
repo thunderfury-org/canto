@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { store } from '../data/store.svelte.js';
+  import { createStableKeyResolver } from '../data/listUtils.js';
   import {
     clearRuleSourceTags,
     finalRuleTag,
@@ -125,8 +126,15 @@
   ];
 
   let presets = $state(fallbackPresets);
-  let expandedProviderIndices = $state(new Set([0]));
+  let presetsLoadError = $state('');
+  let expandedProviderKeys = $state(new Set());
   let providerInspectStates = $state({});
+  const getProviderKey = createStableKeyResolver('rule_source');
+  let inspectSeqMap = new Map();
+  let initializedDefaultExpand = false;
+
+  let browseDialogEl = $state(null);
+  let previousFocusEl = null;
 
   let browseModal = $state({
     open: false,
@@ -136,11 +144,47 @@
   });
   let modalDisplayLimit = $state(240);
 
+  $effect(() => {
+    const sets = content?.rule_sets;
+    if (!initializedDefaultExpand && Array.isArray(sets) && sets.length > 0) {
+      initializedDefaultExpand = true;
+      expandedProviderKeys = new Set([getProviderKey(sets[0], 0)]);
+    }
+  });
+
+  $effect(() => {
+    if (browseModal.open) {
+      previousFocusEl = document.activeElement;
+      if (
+        browseDialogEl &&
+        typeof browseDialogEl.showModal === 'function' &&
+        !browseDialogEl.open
+      ) {
+        browseDialogEl.showModal();
+      }
+    } else {
+      if (browseDialogEl && typeof browseDialogEl.close === 'function' && browseDialogEl.open) {
+        browseDialogEl.close();
+      }
+      if (
+        previousFocusEl &&
+        'focus' in previousFocusEl &&
+        typeof previousFocusEl.focus === 'function'
+      ) {
+        try {
+          previousFocusEl.focus();
+        } catch {}
+        previousFocusEl = null;
+      }
+    }
+  });
+
   onMount(() => {
-    loadPresets();
+    void loadPresets();
   });
 
   async function loadPresets() {
+    presetsLoadError = '';
     try {
       const res = await fetch('/api/rulesets/presets', {
         credentials: 'same-origin',
@@ -151,8 +195,12 @@
         if (Array.isArray(data) && data.length > 0) {
           presets = data;
         }
+      } else {
+        presetsLoadError = `内置规则源预设加载失败 (HTTP ${res.status})，当前使用本地默认列表。`;
       }
-    } catch (_) {}
+    } catch {
+      presetsLoadError = '内置规则源预设拉取失败，当前使用本地默认列表。';
+    }
   }
 
   function applyLegacyRuleSetMigration() {
@@ -169,21 +217,27 @@
     applyLegacyRuleSetMigration();
     const p = content?.rule_sets?.[pIdx];
     if (!p) return;
+    const key = getProviderKey(p, pIdx);
     const url = (p.source_url || p.url || '').trim();
     if (!url) return;
 
-    if (!providerInspectStates[pIdx]) {
-      providerInspectStates[pIdx] = {
-        rules: [],
-        inspecting: false,
-        error: '',
-        searchQuery: '',
-        searchDropdownOpen: false,
-      };
-    }
-    providerInspectStates[pIdx].inspecting = true;
-    providerInspectStates[pIdx].error = '';
+    const seq = (inspectSeqMap.get(key) || 0) + 1;
+    inspectSeqMap.set(key, seq);
+
+    const current = providerInspectStates[key] || {
+      rules: [],
+      inspecting: false,
+      error: '',
+      searchQuery: '',
+      searchDropdownOpen: false,
+    };
+    providerInspectStates = {
+      ...providerInspectStates,
+      [key]: { ...current, inspecting: true, error: '' },
+    };
+
     try {
+      let nextRules = [];
       if (store.isAuthenticated) {
         const res = await fetch('/api/rulesets/inspect-release', {
           method: 'POST',
@@ -195,7 +249,11 @@
           throw new Error(await store.apiError(res));
         }
         const data = await res.json();
-        providerInspectStates[pIdx].rules = data.rules || [];
+        // Drop stale response if provider was removed or superseded by a newer request
+        if (inspectSeqMap.get(key) !== seq || !(content?.rule_sets || []).includes(p)) {
+          return;
+        }
+        nextRules = data.rules || [];
         const before = JSON.stringify({
           url: p.url,
           tag_prefix: p.tag_prefix,
@@ -217,14 +275,20 @@
           category: p.category,
         });
         if (before !== after) onChange();
-      } else {
-        providerInspectStates[pIdx].rules = [];
       }
+      if (inspectSeqMap.get(key) !== seq) return;
+      const latest = providerInspectStates[key] || current;
+      providerInspectStates = {
+        ...providerInspectStates,
+        [key]: { ...latest, rules: nextRules, inspecting: false, error: '' },
+      };
     } catch (err) {
-      providerInspectStates[pIdx].error = err.message || String(err);
-    } finally {
-      providerInspectStates[pIdx].inspecting = false;
-      providerInspectStates = { ...providerInspectStates };
+      if (inspectSeqMap.get(key) !== seq) return;
+      const latest = providerInspectStates[key] || current;
+      providerInspectStates = {
+        ...providerInspectStates,
+        [key]: { ...latest, inspecting: false, error: err.message || String(err) },
+      };
     }
   }
 
@@ -255,7 +319,7 @@
     const existingPresetIds = content.rule_sets.map((rs) => rs.preset_id);
     const nextPreset = presets.find((p) => !existingPresetIds.includes(p.id)) || presets[0];
     const newIdx = content.rule_sets.length;
-    content.rule_sets.push({
+    const newItem = {
       name: nextPreset.name,
       type: 'remote',
       tag_prefix: nextPreset.defaultPrefix || '',
@@ -269,9 +333,12 @@
           : `${nextPreset.repo}#${nextPreset.tag}`,
       category: nextPreset.category || 'general',
       preset_id: nextPreset.id,
-    });
-    expandedProviderIndices.add(newIdx);
-    expandedProviderIndices = new Set(expandedProviderIndices);
+    };
+    content.rule_sets.push(newItem);
+    const key = getProviderKey(newItem, newIdx);
+    const nextExpanded = new Set(expandedProviderKeys);
+    nextExpanded.add(key);
+    expandedProviderKeys = nextExpanded;
     onChange();
     inspectProvider(newIdx);
   }
@@ -279,7 +346,8 @@
   async function removeProvider(pIdx) {
     applyLegacyRuleSetMigration();
     if (!content?.rule_sets) return;
-    const providerName = content.rule_sets[pIdx]?.name || '此规则源';
+    const provider = content.rule_sets[pIdx];
+    const providerName = provider?.name || '此规则源';
     const ok = await store.confirm({
       title: '删除规则源',
       message: `确定删除规则源「${providerName}」吗？`,
@@ -287,19 +355,25 @@
       confirmText: '删除',
     });
     if (!ok) return;
+    const key = getProviderKey(provider, pIdx);
     content.rule_sets.splice(pIdx, 1);
-    expandedProviderIndices.delete(pIdx);
-    expandedProviderIndices = new Set(expandedProviderIndices);
+    const nextExpanded = new Set(expandedProviderKeys);
+    nextExpanded.delete(key);
+    expandedProviderKeys = nextExpanded;
+    if (browseModal.open && browseModal.providerIdx === pIdx) {
+      closeBrowseModal();
+    }
     onChange();
   }
 
-  function toggleProviderExpanded(pIdx) {
-    if (expandedProviderIndices.has(pIdx)) {
-      expandedProviderIndices.delete(pIdx);
+  function toggleProviderExpanded(key) {
+    const next = new Set(expandedProviderKeys);
+    if (next.has(key)) {
+      next.delete(key);
     } else {
-      expandedProviderIndices.add(pIdx);
+      next.add(key);
     }
-    expandedProviderIndices = new Set(expandedProviderIndices);
+    expandedProviderKeys = next;
   }
 
   function commitRuleSourceEdit(next) {
@@ -378,10 +452,19 @@
   </div>
 
   <!-- Provider Cards List -->
+  {#if presetsLoadError}
+    <div
+      class="px-3 py-2 rounded border border-amber-800/60 bg-amber-950/30 text-[11px] text-amber-300"
+    >
+      {presetsLoadError}
+    </div>
+  {/if}
+
   <div class="space-y-3.5">
-    {#each content?.rule_sets || [] as p, pIdx}
-      {@const isExpanded = expandedProviderIndices.has(pIdx)}
-      {@const inspectState = providerInspectStates[pIdx] || {
+    {#each content?.rule_sets || [] as p, pIdx (getProviderKey(p, pIdx))}
+      {@const providerKey = getProviderKey(p, pIdx)}
+      {@const isExpanded = expandedProviderKeys.has(providerKey)}
+      {@const inspectState = providerInspectStates[providerKey] || {
         rules: [],
         inspecting: false,
         error: '',
@@ -395,7 +478,7 @@
       <div
         class="bg-slate-900/90 border {providerCollisions.length > 0
           ? 'border-amber-600/70'
-          : 'border-slate-800'} rounded-lg overflow-hidden transition-all shadow-sm"
+          : 'border-slate-800'} rounded-lg overflow-hidden transition-all"
       >
         <!-- Card Header -->
         <div
@@ -404,8 +487,9 @@
           <div class="flex items-center gap-2 flex-1 min-w-[280px]">
             <button
               type="button"
-              onclick={() => toggleProviderExpanded(pIdx)}
+              onclick={() => toggleProviderExpanded(providerKey)}
               class="btn btn-ghost btn-icon"
+              aria-expanded={isExpanded}
               aria-label={isExpanded ? '折叠此源' : '展开此源'}
             >
               {#if isExpanded}
@@ -419,7 +503,8 @@
             <input
               type="text"
               bind:value={p.name}
-              oninput={onChange}
+              oninput={() => onChange()}
+              aria-label="规则源名称"
               placeholder="规则源名称 (如 SagerNet GeoSite)"
               class="field w-48 px-2.5 py-1 text-xs font-semibold sm:w-56"
             />
@@ -427,7 +512,8 @@
             <!-- Quick Preset Switcher -->
             <select
               value={p.preset_id || ''}
-              onchange={(e) => handleProviderPresetChange(pIdx, e.target.value)}
+              aria-label="选择规则源预设"
+              onchange={(e) => handleProviderPresetChange(pIdx, e.currentTarget.value)}
               class="bg-slate-900 border border-slate-800 rounded px-2 py-1 text-xs text-emerald-300 font-mono"
             >
               <option value="">(选择或套用预设...)</option>
@@ -484,7 +570,7 @@
                 <input
                   type="text"
                   bind:value={p.source_url}
-                  oninput={onChange}
+                  oninput={() => onChange()}
                   placeholder="例如: SagerNet/sing-geosite#rule-set 或 MetaCubeX/meta-rules-dat#sing/geo/geosite"
                   class="field w-full px-2.5 py-1 text-xs font-mono"
                 />
@@ -500,7 +586,7 @@
                 <input
                   type="text"
                   bind:value={p.tag_prefix}
-                  oninput={onChange}
+                  oninput={() => onChange()}
                   placeholder="例如: geosite- 或 geoip-"
                   class="field w-full px-2 py-1 text-xs font-mono text-amber-200"
                 />
@@ -510,7 +596,7 @@
                 <span class="text-[11px] text-slate-400 font-sans block">资产格式</span>
                 <select
                   bind:value={p.format}
-                  onchange={onChange}
+                  onchange={() => onChange()}
                   class="field w-full px-2 py-1 text-xs text-slate-200 font-mono"
                 >
                   <option value="binary">.srs (二进制, 推荐)</option>
@@ -586,15 +672,29 @@
                 <Search size={13} class="absolute left-2.5 top-2.5 text-slate-500" />
                 <input
                   type="text"
-                  bind:value={inspectState.searchQuery}
+                  value={inspectState.searchQuery}
+                  oninput={(e) => {
+                    const current = providerInspectStates[providerKey] || inspectState;
+                    providerInspectStates = {
+                      ...providerInspectStates,
+                      [providerKey]: { ...current, searchQuery: e.currentTarget.value },
+                    };
+                  }}
                   onfocus={() => {
-                    inspectState.searchDropdownOpen = true;
-                    providerInspectStates = { ...providerInspectStates };
+                    const current = providerInspectStates[providerKey] || inspectState;
+                    providerInspectStates = {
+                      ...providerInspectStates,
+                      [providerKey]: { ...current, searchDropdownOpen: true },
+                    };
                   }}
                   onblur={() => {
                     setTimeout(() => {
-                      inspectState.searchDropdownOpen = false;
-                      providerInspectStates = { ...providerInspectStates };
+                      const current = providerInspectStates[providerKey];
+                      if (!current) return;
+                      providerInspectStates = {
+                        ...providerInspectStates,
+                        [providerKey]: { ...current, searchDropdownOpen: false },
+                      };
                     }, 200);
                   }}
                   onkeydown={(e) => {
@@ -605,13 +705,17 @@
                       );
                       if (matched) {
                         toggleProviderTag(pIdx, matched.tag);
-                        inspectState.searchQuery = '';
                       } else {
                         toggleProviderTag(pIdx, inspectState.searchQuery.trim());
-                        inspectState.searchQuery = '';
                       }
+                      const current = providerInspectStates[providerKey] || inspectState;
+                      providerInspectStates = {
+                        ...providerInspectStates,
+                        [providerKey]: { ...current, searchQuery: '' },
+                      };
                     }
                   }}
+                  aria-label="搜索并快速添加规则"
                   placeholder="智能搜索并快速添加规则 (如 bilibili, openai, steam, apple)... 回车添加"
                   class="field w-full rounded py-1.5 pl-8 pr-3 text-xs font-mono"
                 />
@@ -732,26 +836,36 @@
 </div>
 
 <!-- Full Rules Modal Dialog (全库查阅与多选弹窗) -->
-{#if browseModal.open && browseModal.providerIdx !== -1}
-  {@const pIdx = browseModal.providerIdx}
-  {@const p = content?.rule_sets[pIdx]}
-  {@const state = providerInspectStates[pIdx]}
-  {@const allRules = state?.rules || []}
-  {@const searchQ = browseModal.search.toLowerCase().trim()}
-  {@const filteredByLetter = allRules.filter((r) => {
-    if (browseModal.letterFilter === 'ALL') return true;
-    if (browseModal.letterFilter === '#') return !/^[A-Za-z]/.test(r.tag);
-    return r.tag.toUpperCase().startsWith(browseModal.letterFilter);
-  })}
-  {@const modalFilteredRules = filteredByLetter.filter(
-    (r) => !searchQ || r.tag.toLowerCase().includes(searchQ),
-  )}
+<dialog
+  bind:this={browseDialogEl}
+  oncancel={(e) => {
+    e.preventDefault();
+    closeBrowseModal();
+  }}
+  onclick={(e) => {
+    if (e.target === browseDialogEl) closeBrowseModal();
+  }}
+  aria-labelledby="ruleset-browse-title"
+  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none border-0 bg-transparent p-3 sm:p-5 text-slate-100 backdrop:bg-black/80 open:flex open:items-center open:justify-center"
+>
+  {#if browseModal.open && browseModal.providerIdx !== -1}
+    {@const pIdx = browseModal.providerIdx}
+    {@const p = content?.rule_sets[pIdx]}
+    {@const modalProviderKey = p ? getProviderKey(p, pIdx) : ''}
+    {@const modalState = modalProviderKey ? providerInspectStates[modalProviderKey] : null}
+    {@const allRules = modalState?.rules || []}
+    {@const searchQ = browseModal.search.toLowerCase().trim()}
+    {@const filteredByLetter = allRules.filter((r) => {
+      if (browseModal.letterFilter === 'ALL') return true;
+      if (browseModal.letterFilter === '#') return !/^[A-Za-z]/.test(r.tag);
+      return r.tag.toUpperCase().startsWith(browseModal.letterFilter);
+    })}
+    {@const modalFilteredRules = filteredByLetter.filter(
+      (r) => !searchQ || r.tag.toLowerCase().includes(searchQ),
+    )}
 
-  <div
-    class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
-  >
     <div
-      class="bg-slate-900 border border-slate-700 rounded-xl shadow-2xl max-w-4xl w-full max-h-[85vh] flex flex-col overflow-hidden text-xs"
+      class="bg-slate-900 border border-slate-700 rounded-lg max-w-4xl w-full max-h-[85vh] flex flex-col overflow-hidden text-xs"
     >
       <!-- Modal Header -->
       <div
@@ -760,7 +874,7 @@
         <div class="flex items-center gap-2">
           <Bookmark size={16} class="text-slate-400" />
           <div>
-            <h4 class="text-sm font-bold text-slate-100 font-sans">
+            <h4 id="ruleset-browse-title" class="text-sm font-bold text-slate-100 font-sans">
               规则全库 — {p?.name || '规则源'} (共 {allRules.length} 条)
             </h4>
             <p class="text-[11px] text-slate-400 font-sans">
@@ -774,7 +888,8 @@
         <button
           type="button"
           onclick={closeBrowseModal}
-          class="p-1 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
+          class="btn btn-ghost btn-icon"
+          aria-label="关闭"
           title="关闭"
         >
           <X size={16} />
@@ -789,6 +904,7 @@
             <input
               type="text"
               bind:value={browseModal.search}
+              aria-label="按规则名模糊检索"
               oninput={() => {
                 modalDisplayLimit = 240;
               }}
@@ -844,7 +960,7 @@
         {:else}
           {@const visibleModalRules = modalFilteredRules.slice(0, modalDisplayLimit)}
           <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-            {#each visibleModalRules as r}
+            {#each visibleModalRules as r (r.tag)}
               {@const isChecked = isTagSelected(p, r.tag)}
               {@const isRef = referencedRuleTagSet.has(finalRuleTag(p?.tag_prefix, r.tag))}
               <button
@@ -864,7 +980,7 @@
                 <div class="flex items-center gap-1.5 shrink-0">
                   {#if isRef}
                     <span
-                      class="px-1 py-0.2 rounded bg-slate-800 text-slate-200 border border-slate-600 text-[10px]"
+                      class="px-1 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-600 text-[10px]"
                       title="已在当前模板路由或 DNS 中被引用">已引用</span
                     >
                   {/if}
@@ -885,7 +1001,7 @@
                 onclick={() => {
                   modalDisplayLimit += 240;
                 }}
-                class="px-3.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-mono text-xs cursor-pointer"
+                class="btn btn-secondary font-mono"
               >
                 加载更多 (+240 条，已显示 {visibleModalRules.length} / {modalFilteredRules.length})
               </button>
@@ -894,7 +1010,7 @@
                 onclick={() => {
                   modalDisplayLimit = modalFilteredRules.length;
                 }}
-                class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 text-xs cursor-pointer"
+                class="btn btn-ghost"
               >
                 全部显示
               </button>
@@ -913,5 +1029,5 @@
         <button type="button" onclick={closeBrowseModal} class="btn btn-secondary"> 完成 </button>
       </div>
     </div>
-  </div>
-{/if}
+  {/if}
+</dialog>

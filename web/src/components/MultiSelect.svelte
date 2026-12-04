@@ -61,6 +61,14 @@
     }
   }
 
+  function handleDocumentKeydown(e) {
+    if (e.key === 'Escape' && isOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      isOpen = false;
+    }
+  }
+
   $effect(() => {
     const handleCloseOthers = (e) => {
       if (e.detail?.id !== instanceId) {
@@ -71,10 +79,12 @@
 
     if (isOpen) {
       document.addEventListener('click', handleDocumentClick);
+      document.addEventListener('keydown', handleDocumentKeydown, true);
     }
     return () => {
       window.removeEventListener('close-multiselect', handleCloseOthers);
       document.removeEventListener('click', handleDocumentClick);
+      document.removeEventListener('keydown', handleDocumentKeydown, true);
     };
   });
 
@@ -117,23 +127,23 @@
 </script>
 
 <div class="relative w-full" bind:this={containerRef}>
-  <!-- Trigger Box -->
+  <!-- Trigger Box (separate from nested tag remove buttons to avoid nested interactive elements) -->
   <div
-    role="button"
-    tabindex="0"
-    onclick={toggleOpen}
-    onkeydown={(e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        toggleOpen(e);
-      }
-    }}
-    class="field flex w-full min-h-[38px] cursor-pointer items-start justify-between gap-2 px-2.5 py-1.5 text-left transition-colors hover:border-slate-700"
+    class="field flex w-full min-h-[38px] items-start justify-between gap-2 px-2.5 py-1.5 text-left transition-colors hover:border-slate-700"
   >
     <div class="flex flex-wrap items-center gap-1.5 overflow-hidden flex-1 py-0.5">
       {#if !selected || selected.length === 0}
-        <span class="text-xs text-slate-500 select-none py-0.5">{placeholder}</span>
+        <button
+          type="button"
+          onclick={toggleOpen}
+          aria-expanded={isOpen}
+          aria-haspopup="listbox"
+          class="w-full text-left text-xs text-slate-500 select-none py-0.5 bg-transparent border-0 cursor-pointer"
+        >
+          {placeholder}
+        </button>
       {:else}
-        {#each selected as item}
+        {#each selected as item (item)}
           <span
             class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono bg-slate-900 border border-slate-800 text-slate-200 hover:border-slate-700 transition-colors"
           >
@@ -147,6 +157,7 @@
               onclick={(e) => removeSingleTag(item, e)}
               class="text-slate-500 hover:text-rose-400 font-bold leading-none cursor-pointer bg-transparent border-0 p-0 ml-0.5"
               title="移除此分组"
+              aria-label="移除 {item}"
             >
               &times;
             </button>
@@ -155,7 +166,14 @@
       {/if}
     </div>
 
-    <div class="flex items-center gap-1.5 shrink-0 ml-1 mt-1 text-slate-500">
+    <button
+      type="button"
+      onclick={toggleOpen}
+      aria-expanded={isOpen}
+      aria-haspopup="listbox"
+      aria-label={isOpen ? '收起选项列表' : '展开选项列表'}
+      class="flex items-center gap-1.5 shrink-0 ml-1 mt-0.5 text-slate-500 hover:text-slate-300 bg-transparent border-0 p-0.5 rounded cursor-pointer"
+    >
       {#if selected && selected.length > 0}
         <span
           class="text-[10px] font-mono text-slate-400 bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800"
@@ -166,14 +184,14 @@
         size={13}
         class="transition-transform duration-150 {isOpen ? 'rotate-180 text-slate-300' : ''}"
       />
-    </div>
+    </button>
   </div>
 
   <!-- Popover Dropdown -->
   {#if isOpen}
     <div
       tabindex="-1"
-      class="absolute left-0 z-50 w-full min-w-[340px] max-w-lg bg-slate-900 border border-slate-700/90 rounded-lg shadow-2xl p-2.5 space-y-2 {openUpward
+      class="absolute left-0 z-50 w-full min-w-0 max-w-lg bg-slate-900 border border-slate-700/90 rounded-lg p-2.5 space-y-2 {openUpward
         ? 'bottom-full mb-1.5'
         : 'top-full mt-1.5'}"
     >
@@ -183,6 +201,7 @@
         <input
           type="text"
           bind:value={searchTerm}
+          aria-label="搜索分组或出站"
           placeholder="搜索分组或出站..."
           class="field w-full rounded py-1 pl-8 pr-2.5 text-xs font-mono"
         />
@@ -214,16 +233,21 @@
 
       <!-- Options List -->
       <div
-        class="max-h-[420px] overflow-y-auto space-y-0.5 pr-1 [scrollbar-width:thin] [scrollbar-color:#475569_transparent]"
+        class="max-h-[420px] overflow-y-auto space-y-0.5 pr-1 [scrollbar-width:thin] [scrollbar-color:var(--color-slate-600)_transparent]"
       >
-        {#each filteredOptions as opt}
+        {#each filteredOptions as opt (opt.value)}
           {@const isChecked = selected.includes(opt.value)}
           <div
             role="checkbox"
             aria-checked={isChecked}
             tabindex="0"
             onclick={(e) => toggleOption(opt.value, e)}
-            onkeydown={(e) => e.key === ' ' && toggleOption(opt.value, e)}
+            onkeydown={(e) => {
+              if (e.key === ' ' || e.key === 'Enter') {
+                e.preventDefault();
+                toggleOption(opt.value, e);
+              }
+            }}
             class="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-slate-800/80 cursor-pointer text-xs transition-colors select-none {isChecked
               ? 'bg-slate-800/50 text-slate-100'
               : 'text-slate-400'}"
@@ -232,8 +256,8 @@
               type="checkbox"
               checked={isChecked}
               tabindex="-1"
-              onchange={(e) => toggleOption(opt.value, e)}
-              class="rounded border-slate-700 bg-slate-950 text-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
+              aria-hidden="true"
+              class="pointer-events-none rounded border-slate-700 bg-slate-950 text-slate-300 focus:ring-0 focus:ring-offset-0"
             />
             <span
               class="font-mono flex-1 truncate text-xs {isChecked
@@ -244,12 +268,12 @@
             </span>
             {#if opt.type === 'direct'}
               <span
-                class="text-[10px] px-1 py-0.2 rounded font-mono bg-emerald-950/80 border border-emerald-800/60 text-emerald-400"
+                class="text-[10px] px-1 py-0.5 rounded font-mono bg-emerald-950/80 border border-emerald-800/60 text-emerald-400"
                 >直连</span
               >
             {:else}
               <span
-                class="text-[10px] px-1 py-0.2 rounded font-mono bg-slate-800 border border-slate-600 text-slate-300"
+                class="text-[10px] px-1 py-0.5 rounded font-mono bg-slate-800 border border-slate-600 text-slate-300"
                 >分组</span
               >
             {/if}

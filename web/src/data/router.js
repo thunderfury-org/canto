@@ -48,13 +48,14 @@ export function parseRoute(
   const rawSubtab = searchParams.get('subtab') || null;
   let subtab = null;
   if (tab === 'templates' && id) {
-    subtab = VALID_SUBTABS.includes(rawSubtab) ? rawSubtab : 'node_groups';
+    subtab = rawSubtab && VALID_SUBTABS.includes(rawSubtab) ? rawSubtab : 'node_groups';
   }
 
   return { tab, id, subtab, creating };
 }
 
-export function buildHash({ tab, id, subtab }) {
+/** @param {{ tab: string, id?: string | null, subtab?: string | null }} route */
+export function buildHash({ tab, id = null, subtab = null }) {
   const targetTab = VALID_TABS.includes(tab) ? tab : 'dashboard';
   const params = new URLSearchParams();
 
@@ -85,7 +86,8 @@ export function getInitialRoute() {
   return parseRoute(window.location.hash, window.location.pathname);
 }
 
-export function syncHash({ tab, id, subtab }) {
+/** @param {{ tab: string, id?: string | null, subtab?: string | null }} route */
+export function syncHash({ tab, id = null, subtab = null }) {
   if (typeof window === 'undefined') return;
   const targetHash = buildHash({ tab, id, subtab });
   if (window.location.hash !== targetHash) {
@@ -95,7 +97,11 @@ export function syncHash({ tab, id, subtab }) {
 
 export function navigate(tab, params = {}, { replace = false } = {}) {
   if (typeof window === 'undefined') return;
-  const targetHash = buildHash({ tab, ...params });
+  const targetHash = buildHash({
+    tab,
+    id: params.id ?? null,
+    subtab: params.subtab ?? null,
+  });
   if (replace) {
     if (window.location.hash !== targetHash) {
       window.history.replaceState(null, '', targetHash);
@@ -129,11 +135,11 @@ export function initRouter(store) {
   }
 
   function routeParams(route) {
-    if (route.tab === 'templates') return { id: route.id, subtab: route.subtab };
-    if (route.tab === 'profiles' && route.creating) return { subtab: 'new' };
-    if (route.tab === 'profiles') return { id: route.id };
-    if (route.tab === 'sources') return { id: route.id };
-    return {};
+    if (route.tab === 'templates') return { id: route.id ?? null, subtab: route.subtab ?? null };
+    if (route.tab === 'profiles' && route.creating) return { id: null, subtab: 'new' };
+    if (route.tab === 'profiles') return { id: route.id ?? null, subtab: null };
+    if (route.tab === 'sources') return { id: route.id ?? null, subtab: null };
+    return { id: null, subtab: null };
   }
 
   function hashFromStore() {
@@ -141,15 +147,15 @@ export function initRouter(store) {
       return { tab: 'templates', id: store.selectedTemplateId, subtab: store.templateSubTab };
     }
     if (store.currentTab === 'profiles' && store.creatingProfile) {
-      return { tab: 'profiles', subtab: 'new' };
+      return { tab: 'profiles', id: null, subtab: 'new' };
     }
     if (store.currentTab === 'profiles') {
-      return { tab: 'profiles', id: store.selectedProfileId };
+      return { tab: 'profiles', id: store.selectedProfileId, subtab: null };
     }
     if (store.currentTab === 'sources') {
-      return { tab: 'sources', id: store.selectedSourceId };
+      return { tab: 'sources', id: store.selectedSourceId, subtab: null };
     }
-    return { tab: store.currentTab };
+    return { tab: store.currentTab, id: null, subtab: null };
   }
 
   const initial = parseRoute();

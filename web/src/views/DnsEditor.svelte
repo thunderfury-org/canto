@@ -43,6 +43,7 @@
   import { findRulesUsingDnsServer } from '../data/templateDocument.js';
   import { flip } from 'svelte/animate';
   import { cubicOut } from 'svelte/easing';
+  import { createStableKeyResolver, prefersReducedMotion } from '../data/listUtils.js';
   import RuleConditionsEditor from '../components/RuleConditionsEditor.svelte';
   import { store } from '../data/store.svelte.js';
   import Drawer from '../components/Drawer.svelte';
@@ -52,6 +53,7 @@
   import ArrowUp from 'lucide-svelte/icons/arrow-up';
   import ArrowDown from 'lucide-svelte/icons/arrow-down';
   import GripVertical from 'lucide-svelte/icons/grip-vertical';
+  import Pencil from 'lucide-svelte/icons/pencil';
 
   let { dns = null, outboundTags = [], ruleTags = [], onCommit = () => {} } = $props();
 
@@ -77,22 +79,9 @@
     quic: 'quic (DoQ)',
   };
 
-  const ruleKeyMap = new WeakMap();
-  let nextKeyId = 1;
-  function getRuleKey(rule, index) {
-    if (rule && typeof rule === 'object') {
-      let key = ruleKeyMap.get(rule);
-      if (!key) {
-        key = `rule_${nextKeyId++}`;
-        ruleKeyMap.set(rule, key);
-      }
-      return key;
-    }
-    return `idx_${index}`;
-  }
-
-  const prefersReducedMotion =
-    typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const getServerKey = createStableKeyResolver('dns_server');
+  const getRuleKey = createStableKeyResolver('dns_rule');
+  const reducedMotion = prefersReducedMotion();
 
   let servers = $derived(Array.isArray(dns?.servers) ? dns.servers : []);
   let rules = $derived(Array.isArray(dns?.rules) ? dns.rules : []);
@@ -320,18 +309,6 @@
   function typeLabel(type) {
     return TYPE_LABEL[type] || type || 'https';
   }
-
-  $effect(() => {
-    if (!drawer) return;
-    const onKey = (event) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        cancelDrawer();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  });
 </script>
 
 <div class="space-y-4">
@@ -365,7 +342,7 @@
         <div class="py-8 text-center text-xs text-slate-500">还没有 DNS 服务器</div>
       {/if}
       <div class="divide-y divide-slate-800/50">
-        {#each servers as server, index}
+        {#each servers as server, index (getServerKey(server, index))}
           {@const resolverState = resolverIssue(server, namedServerTags)}
           {@const detourMissing = missingTag(server?.detour, outboundTags)}
           <div class="flex items-center gap-3 px-3 py-2 hover:bg-slate-800/40">
@@ -408,15 +385,26 @@
                 {/if}
               </span>
             </button>
-            <button
-              type="button"
-              title="删除此 DNS 服务器"
-              aria-label="删除此 DNS 服务器"
-              onclick={() => removeServer(index)}
-              class="btn btn-ghost btn-icon btn-danger w-10 shrink-0"
-            >
-              <Trash2 size={13} />
-            </button>
+            <div class="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                title="编辑此 DNS 服务器"
+                aria-label="编辑此 DNS 服务器"
+                onclick={() => openServerEdit(index)}
+                class="btn btn-ghost btn-icon"
+              >
+                <Pencil size={13} />
+              </button>
+              <button
+                type="button"
+                title="删除此 DNS 服务器"
+                aria-label="删除此 DNS 服务器"
+                onclick={() => removeServer(index)}
+                class="btn btn-ghost btn-icon btn-danger"
+              >
+                <Trash2 size={13} />
+              </button>
+            </div>
           </div>
         {/each}
       </div>
@@ -445,7 +433,7 @@
         <select
           class="bg-slate-900 border border-slate-800 rounded px-2 py-0.5 text-xs font-mono text-slate-200 cursor-pointer"
           value={dns?.strategy || ''}
-          onchange={(event) => onCommit(withDnsStrategy(baseDns(), event.target.value))}
+          onchange={(event) => onCommit(withDnsStrategy(baseDns(), event.currentTarget.value))}
         >
           <option value="">(未设置)</option>
           {#each strategies as option}
@@ -461,7 +449,8 @@
             type="checkbox"
             class="rounded border-slate-700 bg-slate-900 text-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
             checked={dns?.[flag.key] === true}
-            onchange={(event) => onCommit(withDnsFlag(baseDns(), flag.key, event.target.checked))}
+            onchange={(event) =>
+              onCommit(withDnsFlag(baseDns(), flag.key, event.currentTarget.checked))}
           />
           <span>{flag.label}</span>
         </label>
@@ -490,7 +479,7 @@
           {@const isOver = dragOver === rIdx && dragFrom !== -1 && dragFrom !== rIdx}
           <div
             role="listitem"
-            animate:flip={{ duration: prefersReducedMotion ? 0 : 220, easing: cubicOut }}
+            animate:flip={{ duration: reducedMotion ? 0 : 220, easing: cubicOut }}
             class="group relative flex items-center gap-3 px-3 py-2 {isDragging
               ? 'opacity-25 bg-slate-900/90'
               : isOver
@@ -565,7 +554,16 @@
                 <span class="text-slate-600 text-xs">未指定</span>
               {/if}
             </button>
-            <div class="w-24 shrink-0 flex items-center justify-end gap-1">
+            <div class="w-28 shrink-0 flex items-center justify-end gap-1">
+              <button
+                type="button"
+                title="编辑此规则"
+                aria-label="编辑此规则"
+                onclick={() => openRuleEdit(rIdx)}
+                class="btn btn-ghost btn-icon"
+              >
+                <Pencil size={13} />
+              </button>
               <button
                 type="button"
                 title="上移"
@@ -619,7 +617,7 @@
               ? 'text-rose-300'
               : 'text-slate-200'}"
             value={dns?.final || ''}
-            onchange={(event) => onCommit(withDnsFinal(baseDns(), event.target.value))}
+            onchange={(event) => onCommit(withDnsFinal(baseDns(), event.currentTarget.value))}
           >
             <option value="">(未设置)</option>
             {#each tagOptions(namedServerTags, dns?.final || '') as option}
@@ -639,7 +637,7 @@
   <Drawer
     title={drawerTitle}
     problem={drawerProblem}
-    hint={drawerHint}
+    hint={drawerHint || '完成后将写入当前模板草稿，请点击页头「保存」持久化'}
     confirmText="完成"
     dirty={drawer ? initialDraftJson !== JSON.stringify(drawer.draft) : false}
     onclose={cancelDrawer}
@@ -746,7 +744,7 @@
             class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
             value={drawer.draft.server}
             onchange={(event) => {
-              drawer.draft.server = event.target.value;
+              drawer.draft.server = event.currentTarget.value;
             }}
           >
             <option value="">未指定</option>
@@ -761,7 +759,7 @@
             class="field w-full px-2 py-1.5 text-xs font-mono text-amber-200"
             value={drawer.draft.rcode}
             onchange={(event) => {
-              drawer.draft.rcode = event.target.value;
+              drawer.draft.rcode = event.currentTarget.value;
             }}
           >
             <option value="">选择 rcode</option>

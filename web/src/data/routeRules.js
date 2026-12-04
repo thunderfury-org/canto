@@ -450,7 +450,7 @@ export function outboundOptions({
   policyTags = [],
   nodeGroupTags = [],
   endpointTags = [],
-  current,
+  current = '',
 } = {}) {
   const options = [];
   const seen = new Set();

@@ -38,6 +38,11 @@ body {
 
 a:focus-visible,
 button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[role='button']:focus-visible,
+[role='checkbox']:focus-visible,
 [role='tab']:focus-visible,
 summary:focus-visible {
   outline: 2px solid #e08a2c;
@@ -77,7 +82,7 @@ summary:focus-visible {
 
   .btn.btn-ghost:disabled {
     opacity: 1;
-    color: #64748b;
+    color: var(--color-slate-500);
   }
 
   .btn-primary {
@@ -91,25 +96,25 @@ summary:focus-visible {
 
   .btn-secondary {
     background: transparent;
-    border-color: #475569;
-    color: #e2e8f0;
+    border-color: var(--color-slate-600);
+    color: var(--color-slate-100);
   }
 
   .btn-secondary:hover:not(:disabled) {
-    background: rgb(30 41 59 / 0.7);
-    border-color: #64748b;
-    color: #f8fafc;
+    background: var(--color-slate-800);
+    border-color: var(--color-slate-500);
+    color: var(--color-slate-50);
   }
 
   .btn-ghost {
     background: transparent;
     border-color: transparent;
-    color: #94a3b8;
+    color: var(--color-slate-400);
   }
 
   .btn-ghost:hover:not(:disabled) {
-    background: rgb(30 41 59 / 0.7);
-    color: #e2e8f0;
+    background: var(--color-slate-800);
+    color: var(--color-slate-100);
   }
 
   .btn-icon {
@@ -149,18 +154,18 @@ summary:focus-visible {
   }
 
   .field::placeholder {
-    color: #64748b;
+    color: var(--color-slate-500);
   }
 
   .field:focus,
   .field:focus-visible {
     outline: 2px solid #e08a2c;
     outline-offset: 2px;
-    border-color: #475569;
+    border-color: var(--color-slate-600);
   }
 
   .field:disabled {
-    color: #64748b;
+    color: var(--color-slate-500);
     cursor: not-allowed;
   }
 

@@ -7,18 +7,26 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "check": "svelte-check --fail-on-warnings",
     "test": "node --test test/*.test.js",
+    "test:ui": "vitest run",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.0",
     "@tailwindcss/vite": "^4.3.3",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/svelte": "^5.4.2",
+    "jsdom": "^31.0.1",
     "lucide-svelte": "^1.0.1",
     "prettier": "^3.9.9",
     "prettier-plugin-svelte": "^3.5.2",
     "svelte": "^5.57.0",
+    "svelte-check": "^4.7.9",
     "tailwindcss": "^4.3.3",
-    "vite": "^8.3.0"
+    "typescript": "^6.0.3",
+    "vite": "^8.3.0",
+    "vitest": "^5.1.2"
   }
 }
