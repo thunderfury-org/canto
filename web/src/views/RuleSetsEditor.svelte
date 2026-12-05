@@ -3,13 +3,20 @@
   import { store } from '../data/store.svelte.js';
   import { createStableKeyResolver } from '../data/listUtils.js';
   import {
+    allRemoteRuleSetsOmitHttpClient,
     clearRuleSourceTags,
+    collectRuleSourceImpacts,
+    defaultRuleSourceDetour,
     finalRuleTag,
+    findRulesUsingRuleTag,
     isRuleTagSelected,
-    migrateLegacyRuleSets,
+    parseInlineRuleSetJson,
     removeRuleSourceTag,
     ruleSourceDetour,
+    ruleTagList,
+    setRuleSourceType,
     toggleRuleSourceTag,
+    updateRuleSourceField,
     writeRuleSourceDetour,
   } from '../data/templateDocument.js';
   import Plus from 'lucide-svelte/icons/plus';
@@ -31,6 +38,7 @@
     referencedRuleTagSet = new Set(),
     collidingRuleTagSet = new Set(),
     onChange = () => {},
+    onInlineErrorsChange = () => {},
   } = $props();
 
   const fallbackPresets = [
@@ -203,20 +211,70 @@
     }
   }
 
-  function applyLegacyRuleSetMigration() {
-    if (!content) return;
-    const migrated = migrateLegacyRuleSets(content);
-    if (JSON.stringify(migrated) === JSON.stringify(content)) return;
-    content = migrated;
-    if (store.isAuthenticated && store.templatesLoaded && store.selectedTemplateId) {
-      store.noteProgrammaticRewrite(store.selectedTemplateId);
+  let inlineRulesDrafts = $state({});
+  let lastSeenTemplateId = null;
+
+  $effect(() => {
+    const curId = store.selectedTemplateId;
+    const ruleSets = content?.rule_sets;
+    if (curId !== lastSeenTemplateId) {
+      lastSeenTemplateId = curId;
+      inlineRulesDrafts = {};
+      onInlineErrorsChange([]);
+      return;
     }
+    const nextDrafts = {};
+    for (const [idx, rs] of (ruleSets || []).entries()) {
+      const key = getProviderKey(rs, idx);
+      if (key in inlineRulesDrafts) {
+        const storedText = JSON.stringify(Array.isArray(rs?.rules) ? rs.rules : [], null, 2);
+        if (storedText !== inlineRulesDrafts[key].canonicalBeforeEdit) {
+          continue;
+        }
+        nextDrafts[key] = inlineRulesDrafts[key];
+      }
+    }
+    if (Object.keys(nextDrafts).length !== Object.keys(inlineRulesDrafts).length) {
+      inlineRulesDrafts = nextDrafts;
+    }
+  });
+
+  $effect(() => {
+    const errors = Object.values(inlineRulesDrafts)
+      .map((item) => item?.error)
+      .filter(Boolean);
+    onInlineErrorsChange(errors);
+  });
+
+  function getInlineRulesText(p, key) {
+    if (key in inlineRulesDrafts) return inlineRulesDrafts[key].text;
+    return JSON.stringify(Array.isArray(p.rules) ? p.rules : [], null, 2);
   }
 
+  function updateInlineRulesText(pIdx, p, key, text) {
+    const canonicalBeforeEdit = JSON.stringify(Array.isArray(p.rules) ? p.rules : [], null, 2);
+    const res = parseInlineRuleSetJson(text);
+    if (!res.ok) {
+      inlineRulesDrafts = {
+        ...inlineRulesDrafts,
+        [key]: { text, error: res.error, canonicalBeforeEdit },
+      };
+      return;
+    }
+    content = updateRuleSourceField(content, pIdx, { rules: res.rules });
+    const nextCanonical = JSON.stringify(res.rules, null, 2);
+    inlineRulesDrafts = {
+      ...inlineRulesDrafts,
+      [key]: { text, error: '', canonicalBeforeEdit: nextCanonical },
+    };
+    onChange();
+  }
+
+  let allRemoteWithoutDetour = $derived(allRemoteRuleSetsOmitHttpClient(content));
+
   async function inspectProvider(pIdx) {
-    applyLegacyRuleSetMigration();
     const p = content?.rule_sets?.[pIdx];
-    if (!p) return;
+    if (!p || (p.type && p.type !== 'remote')) return;
     const key = getProviderKey(p, pIdx);
     const url = (p.source_url || p.url || '').trim();
     if (!url) return;
@@ -293,7 +351,6 @@
   }
 
   function handleProviderPresetChange(pIdx, presetId) {
-    applyLegacyRuleSetMigration();
     const p = content?.rule_sets?.[pIdx];
     if (!p) return;
     const preset = presets.find((item) => item.id === presetId);
@@ -312,13 +369,27 @@
     inspectProvider(pIdx);
   }
 
+  function handleProviderTypeChange(pIdx, nextType) {
+    const p = content?.rule_sets?.[pIdx];
+    const key = p ? getProviderKey(p, pIdx) : '';
+    const next = setRuleSourceType(content, pIdx, nextType);
+    if (next === content) return;
+    content = next;
+    if (key && key in inlineRulesDrafts) {
+      const rest = { ...inlineRulesDrafts };
+      delete rest[key];
+      inlineRulesDrafts = rest;
+    }
+    onChange();
+  }
+
   function addProvider() {
-    applyLegacyRuleSetMigration();
     if (!content) return;
     if (!Array.isArray(content.rule_sets)) content.rule_sets = [];
     const existingPresetIds = content.rule_sets.map((rs) => rs.preset_id);
     const nextPreset = presets.find((p) => !existingPresetIds.includes(p.id)) || presets[0];
     const newIdx = content.rule_sets.length;
+    const defaultDetour = defaultRuleSourceDetour(content);
     const newItem = {
       name: nextPreset.name,
       type: 'remote',
@@ -326,7 +397,7 @@
       tag: [],
       format: nextPreset.format || 'binary',
       url: nextPreset.urlPattern,
-      http_client: { detour: 'ALL' },
+      ...(defaultDetour ? { http_client: { detour: defaultDetour } } : {}),
       source_url:
         nextPreset.id === 'dustinwin-ruleset'
           ? `${nextPreset.repo}@${nextPreset.tag}`
@@ -344,13 +415,22 @@
   }
 
   async function removeProvider(pIdx) {
-    applyLegacyRuleSetMigration();
     if (!content?.rule_sets) return;
     const provider = content.rule_sets[pIdx];
     const providerName = provider?.name || '此规则源';
+    const refItems = collectRuleSourceImpacts(ruleTagList(provider?.tag), content);
+    const impacts =
+      refItems.length > 0
+        ? {
+            title: '以下路由/DNS 规则引用了此规则源的 Tag',
+            items: refItems,
+            warning: '删除后这些规则的 rule_set 引用将失效！',
+          }
+        : null;
     const ok = await store.confirm({
       title: '删除规则源',
       message: `确定删除规则源「${providerName}」吗？`,
+      impacts,
       tone: 'danger',
       confirmText: '删除',
     });
@@ -360,6 +440,11 @@
     const nextExpanded = new Set(expandedProviderKeys);
     nextExpanded.delete(key);
     expandedProviderKeys = nextExpanded;
+    if (key in inlineRulesDrafts) {
+      const rest = { ...inlineRulesDrafts };
+      delete rest[key];
+      inlineRulesDrafts = rest;
+    }
     if (browseModal.open && browseModal.providerIdx === pIdx) {
       closeBrowseModal();
     }
@@ -383,18 +468,25 @@
   }
 
   function toggleProviderTag(pIdx, rawTag) {
-    applyLegacyRuleSetMigration();
     if (!content) return;
     commitRuleSourceEdit(toggleRuleSourceTag(content, pIdx, rawTag));
   }
 
   async function removeProviderTag(pIdx, storedTag) {
-    applyLegacyRuleSetMigration();
     if (!content) return;
-    if (referencedRuleTagSet.has(storedTag)) {
+    const refs = findRulesUsingRuleTag(storedTag, content);
+    if (refs.length > 0 || referencedRuleTagSet.has(storedTag)) {
       const ok = await store.confirm({
         title: '移除规则集',
         message: `规则集「${storedTag}」正被路由或 DNS 分流规则引用，移除可能导致分流匹配失效。确定移除吗？`,
+        impacts:
+          refs.length > 0
+            ? {
+                title: '以下规则正在引用该 Tag',
+                items: refs,
+                warning: '移除后上述规则将无法通过严格引用校验。',
+              }
+            : null,
         tone: 'warning',
         confirmText: '移除',
       });
@@ -403,9 +495,27 @@
     commitRuleSourceEdit(removeRuleSourceTag(content, pIdx, storedTag));
   }
 
-  function clearProviderTags(pIdx) {
-    applyLegacyRuleSetMigration();
+  async function clearProviderTags(pIdx) {
     if (!content) return;
+    const provider = content.rule_sets?.[pIdx];
+    const tags = ruleTagList(provider?.tag);
+    if (tags.length === 0) return;
+    const refItems = collectRuleSourceImpacts(tags, content);
+    const ok = await store.confirm({
+      title: '清空已选规则',
+      message: `确定清空规则源「${provider?.name || '此源'}」下全部 ${tags.length} 条已选规则吗？`,
+      impacts:
+        refItems.length > 0
+          ? {
+              title: '正被以下路由/DNS 规则引用',
+              items: refItems,
+              warning: '清空后这些引用将立即失效！',
+            }
+          : null,
+      tone: 'warning',
+      confirmText: '清空',
+    });
+    if (!ok) return;
     commitRuleSourceEdit(clearRuleSourceTags(content, pIdx));
   }
 
@@ -461,10 +571,25 @@
     </div>
   {/if}
 
+  {#if allRemoteWithoutDetour}
+    <div
+      aria-live="polite"
+      class="px-3 py-2 rounded border border-amber-800/60 bg-amber-950/30 text-[11px] text-amber-200 flex items-center gap-2"
+    >
+      <AlertCircle size={13} class="text-amber-400 shrink-0" aria-hidden="true" />
+      <span
+        >所有远程规则源均未设置 <code>http_client.detour</code>，sing-box 1.14 将使用默认 HTTP
+        客户端直接拉取规则集。</span
+      >
+    </div>
+  {/if}
+
   <div class="space-y-3.5">
     {#each content?.rule_sets || [] as p, pIdx (getProviderKey(p, pIdx))}
       {@const providerKey = getProviderKey(p, pIdx)}
       {@const isExpanded = expandedProviderKeys.has(providerKey)}
+      {@const sourceType = p.type || 'remote'}
+      {@const tagsList = ruleTagList(p.tag)}
       {@const inspectState = providerInspectStates[providerKey] || {
         rules: [],
         inspecting: false,
@@ -472,9 +597,7 @@
         searchQuery: '',
         searchDropdownOpen: false,
       }}
-      {@const providerCollisions = (Array.isArray(p.tag) ? p.tag : p.tag ? [p.tag] : []).filter(
-        (t) => collidingRuleTagSet.has(String(t).trim()),
-      )}
+      {@const providerCollisions = tagsList.filter((t) => collidingRuleTagSet.has(t))}
 
       <div
         class="bg-slate-900/90 border {providerCollisions.length > 0
@@ -485,18 +608,20 @@
         <div
           class="bg-slate-950/70 p-3 flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-800/80"
         >
-          <div class="flex items-center gap-2 flex-1 min-w-[280px]">
+          <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[280px]">
             <button
               type="button"
               onclick={() => toggleProviderExpanded(providerKey)}
-              class="btn btn-ghost btn-icon"
+              class="btn btn-secondary text-xs px-2 py-1"
               aria-expanded={isExpanded}
-              aria-label={isExpanded ? '折叠此源' : '展开此源'}
+              aria-label={isExpanded ? '收起此源' : '展开此源'}
             >
               {#if isExpanded}
-                <ChevronDown size={15} aria-hidden="true" />
+                <ChevronDown size={13} aria-hidden="true" />
+                <span>收起</span>
               {:else}
-                <ChevronRight size={15} aria-hidden="true" />
+                <ChevronRight size={13} aria-hidden="true" />
+                <span>展开</span>
               {/if}
             </button>
 
@@ -509,30 +634,43 @@
               oninput={() => onChange()}
               aria-label="规则源名称"
               placeholder="规则源名称 (如 SagerNet GeoSite)…"
-              class="field w-48 px-2.5 py-1 text-xs font-semibold sm:w-56"
+              class="field w-44 px-2.5 py-1 text-xs font-semibold sm:w-52"
             />
 
-            <!-- Quick Preset Switcher -->
+            <!-- RuleSet Type Switcher -->
             <select
-              name="ruleSourcePreset-{pIdx}"
-              value={p.preset_id || ''}
-              aria-label="选择规则源预设"
-              onchange={(e) => handleProviderPresetChange(pIdx, e.currentTarget.value)}
-              class="bg-slate-900 border border-slate-800 rounded px-2 py-1 text-xs text-emerald-300 font-mono"
+              name="ruleSourceType-{pIdx}"
+              value={sourceType}
+              aria-label="规则集类型"
+              onchange={(e) => handleProviderTypeChange(pIdx, e.currentTarget.value)}
+              class="field px-2 py-1 text-xs font-mono"
             >
-              <option value="">(选择或套用预设…)</option>
-              {#each presets as pr}
-                <option value={pr.id}>{pr.name}</option>
-              {/each}
+              <option value="remote">remote</option>
+              <option value="local">local</option>
+              <option value="inline">inline</option>
             </select>
+
+            <!-- Quick Preset Switcher (remote only) -->
+            {#if sourceType === 'remote'}
+              <select
+                name="ruleSourcePreset-{pIdx}"
+                value={p.preset_id || ''}
+                aria-label="选择规则源预设"
+                onchange={(e) => handleProviderPresetChange(pIdx, e.currentTarget.value)}
+                class="bg-slate-900 border border-slate-800 rounded px-2 py-1 text-xs text-emerald-300 font-mono"
+              >
+                <option value="">(选择或套用预设…)</option>
+                {#each presets as pr}
+                  <option value={pr.id}>{pr.name}</option>
+                {/each}
+              </select>
+            {/if}
 
             <!-- Enabled Rules Count Badge -->
             <span
               class="px-2 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-800 font-mono tabular-nums text-[11px]"
             >
-              已选 <span class="text-emerald-400 font-bold"
-                >{Array.isArray(p.tag) ? p.tag.length : p.tag ? 1 : 0}</span
-              > 条
+              已选 <span class="text-emerald-400 font-bold">{tagsList.length}</span> 条
             </span>
 
             <!-- Collision Warning Badge -->
@@ -562,315 +700,464 @@
         <!-- Card Body -->
         {#if isExpanded}
           <div class="p-4 space-y-3.5">
-            <!-- Source Configuration Bar -->
-            <div
-              class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end bg-slate-950/40 p-2.5 rounded-lg border border-slate-800/60"
-            >
-              <div class="md:col-span-5 space-y-1">
-                <label
-                  for="rule-source-url-{pIdx}"
-                  class="text-[11px] text-slate-400 flex items-center gap-1 font-sans"
-                >
-                  <Globe size={11} class="text-slate-400" aria-hidden="true" />
-                  <span>仓库地址 / 分支 / 目录 (owner/repo#branch/path)</span>
-                </label>
-                <input
-                  id="rule-source-url-{pIdx}"
-                  name="ruleSourceUrl-{pIdx}"
-                  type="text"
-                  autocomplete="off"
-                  spellcheck="false"
-                  bind:value={p.source_url}
-                  oninput={() => onChange()}
-                  placeholder="例如: SagerNet/sing-geosite#rule-set 或 MetaCubeX/meta-rules-dat#sing/geo/geosite…"
-                  class="field w-full px-2.5 py-1 text-xs font-mono"
-                />
-              </div>
-
-              <div class="md:col-span-2 space-y-1">
-                <label
-                  for="rule-source-prefix-{pIdx}"
-                  class="text-[11px] text-slate-400 font-sans block"
-                  title="为本源所有规则 Tag 添加前缀，避免与其它规则源（如 IP 源与域名源）发生同名冲突"
-                >
-                  Tag 前缀 (命名空间)
-                </label>
-                <input
-                  id="rule-source-prefix-{pIdx}"
-                  name="ruleSourcePrefix-{pIdx}"
-                  type="text"
-                  autocomplete="off"
-                  spellcheck="false"
-                  bind:value={p.tag_prefix}
-                  oninput={() => onChange()}
-                  placeholder="例如: geosite- 或 geoip-…"
-                  class="field w-full px-2 py-1 text-xs font-mono text-amber-200"
-                />
-              </div>
-
-              <div class="md:col-span-2 space-y-1">
-                <label
-                  for="rule-source-format-{pIdx}"
-                  class="text-[11px] text-slate-400 font-sans block">资产格式</label
-                >
-                <select
-                  id="rule-source-format-{pIdx}"
-                  name="ruleSourceFormat-{pIdx}"
-                  bind:value={p.format}
-                  onchange={() => onChange()}
-                  class="field w-full px-2 py-1 text-xs text-slate-200 font-mono"
-                >
-                  <option value="binary">.srs (二进制, 推荐)</option>
-                  <option value="source">.json (源码格式)</option>
-                </select>
-              </div>
-
-              <div class="md:col-span-1 space-y-1">
-                <label
-                  for="rule-source-detour-{pIdx}"
-                  class="text-[11px] text-slate-400 font-sans block">下载 Detour</label
-                >
-                <select
-                  id="rule-source-detour-{pIdx}"
-                  name="ruleSourceDetour-{pIdx}"
-                  value={ruleSourceDetour(p)}
-                  onchange={(event) => {
-                    content = writeRuleSourceDetour(content, pIdx, event.currentTarget.value);
-                    onChange();
-                  }}
-                  class="field w-full px-2 py-1 text-xs text-slate-200 font-mono"
-                >
-                  <option value="ALL">ALL (默认)</option>
-                  <option value="直连">直连</option>
-                  {#each outboundTags as oTag}
-                    {#if oTag !== 'ALL' && oTag !== '直连'}
-                      <option value={oTag}>{oTag}</option>
-                    {/if}
-                  {/each}
-                </select>
-              </div>
-
-              <div class="md:col-span-2">
-                <button
-                  type="button"
-                  onclick={() => inspectProvider(pIdx)}
-                  disabled={inspectState.inspecting}
-                  class="btn btn-secondary w-full"
-                >
-                  <RefreshCw
-                    size={12}
-                    aria-hidden="true"
-                    class={inspectState.inspecting ? 'animate-spin' : ''}
-                  />
-                  <span>{inspectState.inspecting ? '探测中…' : '同步规则清单'}</span>
-                </button>
-              </div>
-            </div>
-
-            <!-- Collision Warning Banner -->
-            {#if providerCollisions.length > 0}
+            {#if sourceType === 'local'}
               <div
-                aria-live="polite"
-                class="p-2.5 bg-amber-950/60 border border-amber-800/80 rounded-lg text-xs text-amber-200 flex items-start gap-2 font-mono"
+                class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end bg-slate-950/40 p-2.5 rounded-lg border border-slate-800/60"
               >
-                <AlertCircle size={14} class="text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
-                <div>
-                  <span class="font-bold"><span aria-hidden="true">⚠️</span> 检测到重名冲突：</span>
-                  <span
-                    >当前源以下 Tag 与其它规则源冲突：[{providerCollisions.join(
-                      ', ',
-                    )}]。建议在上方为本源配置独立的 Tag 前缀（如 geosite- 或 geoip-）进行隔离！</span
+                <div class="md:col-span-3 space-y-1">
+                  <label for="rule-local-tag-{pIdx}" class="text-[11px] text-slate-400 block"
+                    >规则集 Tag</label
                   >
+                  <input
+                    id="rule-local-tag-{pIdx}"
+                    type="text"
+                    autocomplete="off"
+                    spellcheck="false"
+                    value={typeof p.tag === 'string' ? p.tag : tagsList[0] || ''}
+                    oninput={(e) => {
+                      p.tag = e.currentTarget.value;
+                      onChange();
+                    }}
+                    placeholder="例如: custom-local…"
+                    class="field w-full px-2.5 py-1 text-xs font-mono"
+                  />
+                </div>
+                <div class="md:col-span-2 space-y-1">
+                  <label for="rule-local-format-{pIdx}" class="text-[11px] text-slate-400 block"
+                    >格式</label
+                  >
+                  <select
+                    id="rule-local-format-{pIdx}"
+                    value={p.format || 'binary'}
+                    onchange={(e) => {
+                      p.format = e.currentTarget.value;
+                      onChange();
+                    }}
+                    class="field w-full px-2 py-1 text-xs font-mono"
+                  >
+                    <option value="binary">binary (.srs)</option>
+                    <option value="source">source (.json)</option>
+                  </select>
+                </div>
+                <div class="md:col-span-7 space-y-1">
+                  <label for="rule-local-path-{pIdx}" class="text-[11px] text-slate-400 block"
+                    >本地文件路径 (path)</label
+                  >
+                  <input
+                    id="rule-local-path-{pIdx}"
+                    type="text"
+                    autocomplete="off"
+                    spellcheck="false"
+                    bind:value={p.path}
+                    oninput={() => onChange()}
+                    placeholder="例如: /etc/sing-box/rules/custom.srs…"
+                    class="field w-full px-2.5 py-1 text-xs font-mono"
+                  />
                 </div>
               </div>
-            {/if}
-
-            {#if inspectState.error}
-              <div
-                aria-live="polite"
-                class="p-2.5 bg-rose-950/60 border border-rose-800/60 rounded text-xs text-rose-300 flex items-center gap-2"
-              >
-                <AlertCircle size={14} class="shrink-0" aria-hidden="true" />
-                <span>{inspectState.error}</span>
+            {:else if sourceType === 'inline'}
+              {@const inlineDraft = inlineRulesDrafts[providerKey]}
+              <div class="bg-slate-950/40 p-3 rounded-lg border border-slate-800/60 space-y-2.5">
+                <div class="space-y-1 max-w-xs">
+                  <label for="rule-inline-tag-{pIdx}" class="text-[11px] text-slate-400 block"
+                    >规则集 Tag</label
+                  >
+                  <input
+                    id="rule-inline-tag-{pIdx}"
+                    type="text"
+                    autocomplete="off"
+                    spellcheck="false"
+                    value={typeof p.tag === 'string' ? p.tag : tagsList[0] || ''}
+                    oninput={(e) => {
+                      p.tag = e.currentTarget.value;
+                      onChange();
+                    }}
+                    placeholder="例如: custom-inline…"
+                    class="field w-full px-2.5 py-1 text-xs font-mono"
+                  />
+                </div>
+                <div class="space-y-1">
+                  <label for="rule-inline-json-{pIdx}" class="text-[11px] text-slate-400 block"
+                    >内联规则列表 (rules JSON Array)</label
+                  >
+                  <textarea
+                    id="rule-inline-json-{pIdx}"
+                    rows="5"
+                    spellcheck="false"
+                    value={getInlineRulesText(p, providerKey)}
+                    oninput={(e) =>
+                      updateInlineRulesText(pIdx, p, providerKey, e.currentTarget.value)}
+                    class="field w-full px-2.5 py-1.5 text-xs font-mono"
+                  ></textarea>
+                  {#if inlineDraft?.error}
+                    <p class="text-[11px] text-rose-400">{inlineDraft.error}</p>
+                  {/if}
+                </div>
               </div>
-            {/if}
+            {:else}
+              <!-- Remote Source Configuration Bar -->
+              <div class="bg-slate-950/40 p-2.5 rounded-lg border border-slate-800/60 space-y-2.5">
+                <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                  <div class="md:col-span-5 space-y-1">
+                    <label
+                      for="rule-source-url-{pIdx}"
+                      class="text-[11px] text-slate-400 flex items-center gap-1 font-sans"
+                    >
+                      <Globe size={11} class="text-slate-400" aria-hidden="true" />
+                      <span>仓库地址 / 分支 / 目录 (owner/repo#branch/path)</span>
+                    </label>
+                    <input
+                      id="rule-source-url-{pIdx}"
+                      name="ruleSourceUrl-{pIdx}"
+                      type="text"
+                      autocomplete="off"
+                      spellcheck="false"
+                      value={p.source_url ?? ''}
+                      oninput={(e) => {
+                        content = updateRuleSourceField(content, pIdx, {
+                          source_url: e.currentTarget.value,
+                        });
+                        onChange();
+                      }}
+                      placeholder="例如: SagerNet/sing-geosite#rule-set 或 MetaCubeX/meta-rules-dat#sing/geo/geosite…"
+                      class="field w-full px-2.5 py-1 text-xs font-mono"
+                    />
+                  </div>
 
-            <!-- Row 3: Instant Search & Add + Browse All Modal Trigger -->
-            <div
-              class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5"
-            >
-              <!-- Search & Add Input with instant autocomplete -->
-              <div class="relative flex-1">
-                <Search
-                  size={13}
-                  aria-hidden="true"
-                  class="absolute left-2.5 top-2.5 text-slate-500"
-                />
-                <input
-                  type="text"
-                  name="ruleSourceSearch-{pIdx}"
-                  autocomplete="off"
-                  spellcheck="false"
-                  value={inspectState.searchQuery}
-                  oninput={(e) => {
-                    const current = providerInspectStates[providerKey] || inspectState;
-                    providerInspectStates = {
-                      ...providerInspectStates,
-                      [providerKey]: {
-                        ...current,
-                        searchQuery: e.currentTarget.value,
-                        searchDropdownOpen: true,
-                      },
-                    };
-                  }}
-                  onfocus={() => {
-                    const current = providerInspectStates[providerKey] || inspectState;
-                    providerInspectStates = {
-                      ...providerInspectStates,
-                      [providerKey]: { ...current, searchDropdownOpen: true },
-                    };
-                  }}
-                  onblur={() => {
-                    setTimeout(() => {
-                      const current = providerInspectStates[providerKey];
-                      if (!current) return;
+                  <div class="md:col-span-2 space-y-1">
+                    <label
+                      for="rule-source-prefix-{pIdx}"
+                      class="text-[11px] text-slate-400 font-sans block"
+                      title="为本源所有规则 Tag 添加前缀，避免与其它规则源（如 IP 源与域名源）发生同名冲突"
+                    >
+                      Tag 前缀 (命名空间)
+                    </label>
+                    <input
+                      id="rule-source-prefix-{pIdx}"
+                      name="ruleSourcePrefix-{pIdx}"
+                      type="text"
+                      autocomplete="off"
+                      spellcheck="false"
+                      bind:value={p.tag_prefix}
+                      oninput={() => onChange()}
+                      placeholder="例如: geosite- 或 geoip-…"
+                      class="field w-full px-2 py-1 text-xs font-mono text-amber-200"
+                    />
+                  </div>
+
+                  <div class="md:col-span-2 space-y-1">
+                    <label
+                      for="rule-source-format-{pIdx}"
+                      class="text-[11px] text-slate-400 font-sans block">资产格式</label
+                    >
+                    <select
+                      id="rule-source-format-{pIdx}"
+                      name="ruleSourceFormat-{pIdx}"
+                      value={p.format || 'binary'}
+                      onchange={(e) => {
+                        content = updateRuleSourceField(content, pIdx, {
+                          format: e.currentTarget.value,
+                        });
+                        onChange();
+                      }}
+                      class="field w-full px-2 py-1 text-xs text-slate-200 font-mono"
+                    >
+                      <option value="binary">.srs (二进制, 推荐)</option>
+                      <option value="source">.json (源码格式)</option>
+                    </select>
+                  </div>
+
+                  <div class="md:col-span-1 space-y-1">
+                    <label
+                      for="rule-source-detour-{pIdx}"
+                      class="text-[11px] text-slate-400 font-sans block">下载 Detour</label
+                    >
+                    <select
+                      id="rule-source-detour-{pIdx}"
+                      name="ruleSourceDetour-{pIdx}"
+                      value={ruleSourceDetour(p)}
+                      onchange={(event) => {
+                        content = writeRuleSourceDetour(content, pIdx, event.currentTarget.value);
+                        onChange();
+                      }}
+                      class="field w-full px-2 py-1 text-xs text-slate-200 font-mono"
+                    >
+                      <option value="">不指定（默认）</option>
+                      {#each outboundTags as oTag}
+                        <option value={oTag}>{oTag}</option>
+                      {/each}
+                    </select>
+                  </div>
+
+                  <div class="md:col-span-2">
+                    <button
+                      type="button"
+                      onclick={() => inspectProvider(pIdx)}
+                      disabled={inspectState.inspecting}
+                      class="btn btn-secondary w-full"
+                    >
+                      <RefreshCw
+                        size={12}
+                        aria-hidden="true"
+                        class={inspectState.inspecting ? 'animate-spin' : ''}
+                      />
+                      <span>{inspectState.inspecting ? '探测中…' : '同步规则清单'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+                  <div class="md:col-span-9 space-y-1">
+                    <label for="rule-source-raw-url-{pIdx}" class="text-[11px] text-slate-400 block"
+                      >下载 URL 模板 (含 {'{tag}'} 或固定规则 URL)</label
+                    >
+                    <input
+                      id="rule-source-raw-url-{pIdx}"
+                      type="text"
+                      autocomplete="off"
+                      spellcheck="false"
+                      bind:value={p.url}
+                      oninput={() => onChange()}
+                      placeholder="https://…/{'{tag}'}.srs"
+                      class="field w-full px-2.5 py-1 text-xs font-mono"
+                    />
+                  </div>
+                  <div class="md:col-span-3 space-y-1">
+                    <label
+                      for="rule-source-interval-{pIdx}"
+                      class="text-[11px] text-slate-400 block">更新间隔 (update_interval)</label
+                    >
+                    <input
+                      id="rule-source-interval-{pIdx}"
+                      type="text"
+                      autocomplete="off"
+                      spellcheck="false"
+                      value={p.update_interval ?? ''}
+                      oninput={(e) => {
+                        content = updateRuleSourceField(content, pIdx, {
+                          update_interval: e.currentTarget.value,
+                        });
+                        onChange();
+                      }}
+                      placeholder="1d（可选）…"
+                      class="field w-full px-2.5 py-1 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <!-- Collision Warning Banner -->
+              {#if providerCollisions.length > 0}
+                <div
+                  aria-live="polite"
+                  class="p-2.5 bg-amber-950/60 border border-amber-800/80 rounded-lg text-xs text-amber-200 flex items-start gap-2 font-mono"
+                >
+                  <AlertCircle
+                    size={14}
+                    class="text-amber-400 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <span class="font-bold"
+                      ><span aria-hidden="true">⚠️</span> 检测到重名冲突：</span
+                    >
+                    <span
+                      >当前源以下 Tag 与其它规则源冲突：[{providerCollisions.join(
+                        ', ',
+                      )}]。建议在上方为本源配置独立的 Tag 前缀（如 geosite- 或 geoip-）进行隔离！</span
+                    >
+                  </div>
+                </div>
+              {/if}
+
+              {#if inspectState.error}
+                <div
+                  aria-live="polite"
+                  class="p-2.5 bg-rose-950/60 border border-rose-800/60 rounded text-xs text-rose-300 flex items-center gap-2"
+                >
+                  <AlertCircle size={14} class="shrink-0" aria-hidden="true" />
+                  <span>{inspectState.error}</span>
+                </div>
+              {/if}
+
+              <!-- Row 3: Instant Search & Add + Browse All Modal Trigger -->
+              <div
+                class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5"
+              >
+                <!-- Search & Add Input with instant autocomplete -->
+                <div class="relative flex-1">
+                  <Search
+                    size={13}
+                    aria-hidden="true"
+                    class="absolute left-2.5 top-2.5 text-slate-500"
+                  />
+                  <input
+                    type="text"
+                    name="ruleSourceSearch-{pIdx}"
+                    autocomplete="off"
+                    spellcheck="false"
+                    value={inspectState.searchQuery}
+                    oninput={(e) => {
+                      const current = providerInspectStates[providerKey] || inspectState;
                       providerInspectStates = {
                         ...providerInspectStates,
-                        [providerKey]: { ...current, searchDropdownOpen: false },
+                        [providerKey]: {
+                          ...current,
+                          searchQuery: e.currentTarget.value,
+                          searchDropdownOpen: true,
+                        },
                       };
-                    }, 200);
-                  }}
-                  onkeydown={(e) => {
-                    if (e.key === 'Escape') {
-                      const current = providerInspectStates[providerKey];
-                      if (current?.searchDropdownOpen) {
-                        e.preventDefault();
-                        e.stopPropagation();
+                    }}
+                    onfocus={() => {
+                      const current = providerInspectStates[providerKey] || inspectState;
+                      providerInspectStates = {
+                        ...providerInspectStates,
+                        [providerKey]: { ...current, searchDropdownOpen: true },
+                      };
+                    }}
+                    onblur={() => {
+                      setTimeout(() => {
+                        const current = providerInspectStates[providerKey];
+                        if (!current) return;
                         providerInspectStates = {
                           ...providerInspectStates,
                           [providerKey]: { ...current, searchDropdownOpen: false },
                         };
+                      }, 200);
+                    }}
+                    onkeydown={(e) => {
+                      if (e.key === 'Escape') {
+                        const current = providerInspectStates[providerKey];
+                        if (current?.searchDropdownOpen) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          providerInspectStates = {
+                            ...providerInspectStates,
+                            [providerKey]: { ...current, searchDropdownOpen: false },
+                          };
+                        }
+                      } else if (e.key === 'Enter' && inspectState.searchQuery.trim()) {
+                        const q = inspectState.searchQuery.trim().toLowerCase();
+                        const matched = (inspectState.rules || []).find((r) =>
+                          r.tag.toLowerCase().includes(q),
+                        );
+                        if (matched) {
+                          toggleProviderTag(pIdx, matched.tag);
+                        } else {
+                          toggleProviderTag(pIdx, inspectState.searchQuery.trim());
+                        }
+                        const current = providerInspectStates[providerKey] || inspectState;
+                        providerInspectStates = {
+                          ...providerInspectStates,
+                          [providerKey]: { ...current, searchQuery: '' },
+                        };
                       }
-                    } else if (e.key === 'Enter' && inspectState.searchQuery.trim()) {
-                      const q = inspectState.searchQuery.trim().toLowerCase();
-                      const matched = (inspectState.rules || []).find((r) =>
-                        r.tag.toLowerCase().includes(q),
-                      );
-                      if (matched) {
-                        toggleProviderTag(pIdx, matched.tag);
-                      } else {
-                        toggleProviderTag(pIdx, inspectState.searchQuery.trim());
-                      }
-                      const current = providerInspectStates[providerKey] || inspectState;
-                      providerInspectStates = {
-                        ...providerInspectStates,
-                        [providerKey]: { ...current, searchQuery: '' },
-                      };
-                    }
-                  }}
-                  aria-label="搜索并快速添加规则"
-                  placeholder="智能搜索并快速添加规则 (如 bilibili, openai, steam, apple)… 回车添加"
-                  class="field w-full rounded py-1.5 pl-8 pr-3 text-xs font-mono"
-                />
+                    }}
+                    aria-label="搜索并快速添加规则"
+                    placeholder="智能搜索并快速添加规则 (如 bilibili, openai, steam, apple)… 回车添加"
+                    class="field w-full rounded py-1.5 pl-8 pr-3 text-xs font-mono"
+                  />
 
-                <!-- Live Suggestion Dropdown -->
-                {#if inspectState.searchDropdownOpen && inspectState.searchQuery.trim() && (inspectState.rules || []).length > 0}
-                  {@const searchMatches = (inspectState.rules || [])
-                    .filter((r) =>
-                      r.tag.toLowerCase().includes(inspectState.searchQuery.trim().toLowerCase()),
-                    )
-                    .slice(0, 8)}
-                  {#if searchMatches.length > 0}
-                    <div
-                      class="absolute left-0 right-0 top-full mt-1 bg-slate-950 border border-slate-700 rounded-lg shadow-xl z-20 max-h-48 overflow-y-auto divide-y divide-slate-800/60 font-mono text-xs"
-                    >
-                      {#each searchMatches as m}
-                        {@const isChecked = isTagSelected(p, m.tag)}
-                        {@const displayTag = finalRuleTag(p.tag_prefix, m.tag)}
-                        <button
-                          type="button"
-                          onmousedown={() => {
-                            toggleProviderTag(pIdx, m.tag);
-                          }}
-                          class="w-full text-left px-3 py-1.5 flex items-center justify-between hover:bg-slate-800 transition-colors cursor-pointer"
-                        >
-                          <span
-                            class="font-bold {isChecked ? 'text-emerald-300' : 'text-slate-200'}"
-                            >{displayTag}</span
+                  <!-- Live Suggestion Dropdown -->
+                  {#if inspectState.searchDropdownOpen && inspectState.searchQuery.trim() && (inspectState.rules || []).length > 0}
+                    {@const searchMatches = (inspectState.rules || [])
+                      .filter((r) =>
+                        r.tag.toLowerCase().includes(inspectState.searchQuery.trim().toLowerCase()),
+                      )
+                      .slice(0, 8)}
+                    {#if searchMatches.length > 0}
+                      <div
+                        class="absolute left-0 right-0 top-full mt-1 bg-slate-950 border border-slate-700 rounded-lg z-20 max-h-48 overflow-y-auto divide-y divide-slate-800/60 font-mono text-xs"
+                      >
+                        {#each searchMatches as m}
+                          {@const isChecked = isTagSelected(p, m.tag)}
+                          {@const displayTag = finalRuleTag(p.tag_prefix, m.tag)}
+                          <button
+                            type="button"
+                            onmousedown={() => {
+                              toggleProviderTag(pIdx, m.tag);
+                            }}
+                            class="w-full text-left px-3 py-1.5 flex items-center justify-between hover:bg-slate-800 transition-colors cursor-pointer"
                           >
-                          <span class="text-[10px] text-slate-500"
-                            >{isChecked ? '✓ 已添加 (点击移除)' : '+ 点击添加'}</span
-                          >
-                        </button>
-                      {/each}
-                    </div>
+                            <span
+                              class="font-bold {isChecked ? 'text-emerald-300' : 'text-slate-200'}"
+                              >{displayTag}</span
+                            >
+                            <span class="text-[10px] text-slate-500"
+                              >{isChecked ? '✓ 已添加 (点击移除)' : '+ 点击添加'}</span
+                            >
+                          </button>
+                        {/each}
+                      </div>
+                    {/if}
                   {/if}
-                {/if}
-              </div>
+                </div>
 
-              <!-- Browse All Button -->
-              {#if (inspectState.rules || []).length > 0}
-                <button
-                  type="button"
-                  onclick={() => openBrowseModal(pIdx)}
-                  class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium flex items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer"
-                >
-                  <Bookmark size={13} class="text-slate-400" aria-hidden="true" />
-                  <span class="tabular-nums">浏览全库 (共 {inspectState.rules.length} 条)</span>
-                </button>
-              {/if}
-            </div>
-
-            <!-- Row 4: Currently Selected Rules Pool (已选规则池) -->
-            <div
-              class="bg-slate-950/70 border border-slate-800/80 rounded-lg p-3 space-y-2 text-xs"
-            >
-              <div class="flex items-center justify-between">
-                <span class="text-slate-300 font-medium font-sans tabular-nums">
-                  本源已启用规则池 ({Array.isArray(p.tag) ? p.tag.length : p.tag ? 1 : 0} 个规则):
-                </span>
-                {#if (Array.isArray(p.tag) ? p.tag.length : 0) > 0}
+                <!-- Browse All Button -->
+                {#if (inspectState.rules || []).length > 0}
                   <button
                     type="button"
-                    onclick={() => clearProviderTags(pIdx)}
-                    class="text-slate-500 hover:text-rose-400 font-mono text-[11px]"
+                    onclick={() => openBrowseModal(pIdx)}
+                    class="btn btn-secondary shrink-0"
                   >
-                    清空已选
+                    <Bookmark size={13} class="text-slate-400" aria-hidden="true" />
+                    <span class="tabular-nums">浏览全库 (共 {inspectState.rules.length} 条)</span>
                   </button>
                 {/if}
               </div>
 
-              <div class="flex flex-wrap gap-1.5">
-                {#each Array.isArray(p.tag) ? p.tag : p.tag ? [p.tag] : [] as t}
-                  {@const isRef = referencedRuleTagSet.has(t)}
-                  <span
-                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-200 font-mono text-[11px]"
-                  >
-                    <span class="font-bold text-emerald-400">{t}</span>
-                    {#if isRef}
-                      <span
-                        class="text-[9px] text-slate-400 font-sans"
-                        title="已在路由或 DNS 分流规则中被引用">(已引用)</span
-                      >
-                    {/if}
+              <!-- Row 4: Currently Selected Rules Pool (已选规则池) -->
+              <div
+                class="bg-slate-950/70 border border-slate-800/80 rounded-lg p-3 space-y-2 text-xs"
+              >
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-300 font-medium font-sans tabular-nums">
+                    本源已启用规则池 ({tagsList.length} 个规则):
+                  </span>
+                  {#if tagsList.length > 0}
                     <button
                       type="button"
-                      onclick={() => removeProviderTag(pIdx, t)}
-                      class="text-slate-500 hover:text-rose-400 ml-0.5 cursor-pointer"
-                      title="移除此规则"
-                      aria-label="移除规则 {t}"
+                      onclick={() => clearProviderTags(pIdx)}
+                      class="btn btn-secondary btn-danger text-xs px-2 py-1"
                     >
-                      <span aria-hidden="true">×</span>
+                      <Trash2 size={12} aria-hidden="true" />
+                      <span>清空已选</span>
                     </button>
-                  </span>
-                {/each}
-                {#if (Array.isArray(p.tag) ? p.tag.length : 0) === 0}
-                  <span class="text-slate-500 text-xs font-mono py-1">
-                    尚未启用任何规则，可点击上方推荐规则点亮或在搜索框中快速添加。
-                  </span>
-                {/if}
+                  {/if}
+                </div>
+
+                <div class="flex flex-wrap gap-1.5">
+                  {#each tagsList as t}
+                    {@const isRef = referencedRuleTagSet.has(t)}
+                    <span
+                      class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-200 font-mono text-[11px]"
+                    >
+                      <span class="font-bold text-emerald-400">{t}</span>
+                      {#if isRef}
+                        <span
+                          class="text-[9px] text-slate-400 font-sans"
+                          title="已在路由或 DNS 分流规则中被引用">(已引用)</span
+                        >
+                      {/if}
+                      <button
+                        type="button"
+                        onclick={() => removeProviderTag(pIdx, t)}
+                        class="text-slate-500 hover:text-rose-400 ml-0.5 cursor-pointer"
+                        title="移除此规则"
+                        aria-label="移除规则 {t}"
+                      >
+                        <span aria-hidden="true">×</span>
+                      </button>
+                    </span>
+                  {/each}
+                  {#if tagsList.length === 0}
+                    <span class="text-slate-500 text-xs font-mono py-1">
+                      尚未启用任何规则，可点击上方推荐规则点亮或在搜索框中快速添加。
+                    </span>
+                  {/if}
+                </div>
               </div>
-            </div>
+            {/if}
           </div>
         {/if}
       </div>
@@ -945,11 +1232,12 @@
         <button
           type="button"
           onclick={closeBrowseModal}
-          class="btn btn-ghost btn-icon"
+          class="btn btn-secondary text-xs px-2 py-1"
           aria-label="关闭"
           title="关闭"
         >
-          <X size={16} aria-hidden="true" />
+          <X size={13} aria-hidden="true" />
+          <span>关闭</span>
         </button>
       </div>
 
@@ -1072,7 +1360,7 @@
                 onclick={() => {
                   modalDisplayLimit = modalFilteredRules.length;
                 }}
-                class="btn btn-ghost"
+                class="btn btn-secondary"
               >
                 全部显示
               </button>
@@ -1085,7 +1373,7 @@
       <div class="p-3 bg-slate-950 border-t border-slate-800 flex items-center justify-between">
         <span class="text-slate-300 font-mono tabular-nums">
           当前规则源已启用 <span class="text-emerald-400 font-bold"
-            >{Array.isArray(p?.tag) ? p.tag.length : 0}</span
+            >{ruleTagList(p?.tag).length}</span
           > 条规则
         </span>
         <button type="button" onclick={closeBrowseModal} class="btn btn-secondary"> 完成 </button>

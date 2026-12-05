@@ -3,7 +3,7 @@ use axum::body::Body;
 use axum::http::{StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, post};
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::web::auth::{handle_logout, handle_status, handle_verify_auth, require_admin_auth};
@@ -11,8 +11,9 @@ use crate::web::state::WebState;
 use crate::web::static_files::static_handler;
 use crate::web::studio::api::{
     create_profile, create_source, create_template, delete_profile, delete_source, delete_template,
-    get_source, get_subscription, get_template, list_profiles, list_sources, list_templates,
-    refresh_source, update_profile, update_source, update_template,
+    get_profile, get_profile_compiled, get_source, get_subscription, get_template, list_profiles,
+    list_sources, list_templates, preview_template, refresh_source, update_profile, update_source,
+    update_template,
 };
 use crate::web::studio::ruleset::{inspect_release, list_ruleset_presets};
 
@@ -41,8 +42,13 @@ pub fn create_app(state: WebState) -> Router {
                 .put(update_template)
                 .delete(delete_template),
         )
+        .route("/templates/{id}/preview", post(preview_template))
         .route("/profiles", get(list_profiles).post(create_profile))
-        .route("/profiles/{id}", put(update_profile).delete(delete_profile))
+        .route(
+            "/profiles/{id}",
+            get(get_profile).put(update_profile).delete(delete_profile),
+        )
+        .route("/profiles/{id}/compiled", get(get_profile_compiled))
         .route("/rulesets/presets", get(list_ruleset_presets))
         .route("/rulesets/inspect-release", post(inspect_release))
         .fallback(api_fallback_404)

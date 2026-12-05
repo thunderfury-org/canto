@@ -4,10 +4,14 @@ import { test } from 'node:test';
 import {
   disableClashApi,
   enableClashApi,
+  parseTopLevelModuleJson,
   withCacheEnabled,
+  withCacheField,
   withCacheOther,
   withClashField,
   withClashOther,
+  withExperimentalSection,
+  withLogDisabled,
   withLogLevel,
   withLogOther,
   withLogOutput,
@@ -102,8 +106,19 @@ test('clash and cache other fields keep known values', () => {
   assert.equal(cleared.clash_api.external_controller, '127.0.0.1:9090');
   assert.equal(cleared.debug, true);
 
-  const cache = withCacheOther(experimental, '{ "path": "/new", "enabled": false }');
-  assert.deepEqual(cache.cache_file, { path: '/new', enabled: true });
+  const cache = withCacheOther(experimental, '{ "store_mode": true, "enabled": false }');
+  assert.deepEqual(cache.cache_file, { path: '/old', enabled: true, store_mode: true });
   assert.equal(cache.debug, true);
   assert.deepEqual(cache.clash_api, experimental.clash_api);
+
+  assert.throws(() => withCacheOther(experimental, '{ "store_rdrc": true }'));
+  const withFakeip = withCacheField(experimental, 'store_fakeip', true);
+  assert.equal(withFakeip.cache_file.store_fakeip, true);
+  assert.equal(withLogDisabled(null, true).disabled, true);
+  assert.deepEqual(withExperimentalSection(null, 'debug', '{"listen":"127.0.0.1:8080"}').debug, {
+    listen: '127.0.0.1:8080',
+  });
+  assert.deepEqual(parseTopLevelModuleJson('services', '[{"type":"derp","tag":"derp-1"}]'), [
+    { type: 'derp', tag: 'derp-1' },
+  ]);
 });

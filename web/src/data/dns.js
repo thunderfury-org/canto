@@ -6,8 +6,25 @@ import {
   writeMatchCondition,
   addCondition,
 } from './routeRules.js';
+import { domainResolverServerTag } from './templateDocument.js';
+import { cloneJson, readOther } from './jsonUtils.js';
 
-export const SERVER_TYPES = ['https', 'tcp', 'udp', 'tls', 'quic'];
+export const SERVER_TYPES = [
+  'https',
+  'h3',
+  'tls',
+  'quic',
+  'tcp',
+  'udp',
+  'local',
+  'hosts',
+  'dhcp',
+  'fakeip',
+  'tailscale',
+  'resolved',
+];
+
+export const ADDRESS_REQUIRED_SERVER_TYPES = new Set(['https', 'h3', 'tls', 'quic', 'tcp', 'udp']);
 
 export const STRATEGIES = [
   { id: 'prefer_ipv4', label: '优先 IPv4' },
@@ -25,15 +42,26 @@ export const DNS_FLAGS = [
 ];
 
 export const DNS_RESULT_MODES = [
-  { id: 'server', label: 'server' },
-  { id: 'reject', label: 'reject' },
-  { id: 'predefined', label: 'predefined' },
+  { id: 'server', label: 'route (指定服务器)' },
+  { id: 'reject', label: 'reject (拒绝)' },
+  { id: 'predefined', label: 'predefined (预定义响应)' },
+  { id: 'route-options', label: 'route-options' },
 ];
 
-import { cloneJson, readOther } from './jsonUtils.js';
-
-const SERVER_KEYS = ['tag', 'type', 'server', 'detour', 'domain_resolver'];
-const RESULT_KEYS = ['server', 'action', 'rcode'];
+const SERVER_KEYS = [
+  'tag',
+  'type',
+  'server',
+  'server_port',
+  'path',
+  'interface',
+  'inet4_range',
+  'inet6_range',
+  'detour',
+  'domain_resolver',
+];
+const RESULT_KEYS = ['server', 'action', 'rcode', 'method'];
+const RULE_OPTION_KEYS = ['strategy', 'disable_cache', 'rewrite_ttl', 'client_subnet'];
 const FLAG_KEYS = new Set(DNS_FLAGS.map((flag) => flag.key));
 
 function dnsBase(dns) {
@@ -60,6 +88,9 @@ function logicalError(rawText) {
     const parsed = JSON.parse(rawText || '');
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return '规则必须是 JSON 对象';
+    }
+    if (!Array.isArray(parsed.rules)) {
+      return '逻辑规则必须包含 rules 数组';
     }
     return '';
   } catch {
@@ -114,7 +145,7 @@ export function rcodeOptions(current) {
 export function resolverOptions(tags, selfTag, current) {
   const self = selfTag != null ? String(selfTag).trim() : '';
   const options = tagOptions(tags, '').filter((option) => option.value !== self);
-  const value = current != null ? String(current).trim() : '';
+  const value = domainResolverServerTag(current) || (current != null ? String(current).trim() : '');
   if (!value) return options;
   if (value === self) {
     options.push({ value, defined: false, self: true });
@@ -133,7 +164,7 @@ export function missingTag(tag, defined) {
 }
 
 export function resolverIssue(server, tags) {
-  const resolver = server?.domain_resolver ? String(server.domain_resolver).trim() : '';
+  const resolver = domainResolverServerTag(server?.domain_resolver);
   if (!resolver) return '';
   if (resolver === (server?.tag || '')) return 'self';
   return (tags || []).includes(resolver) ? '' : 'missing';
@@ -160,18 +191,43 @@ export function nextServerTag(tags) {
   return tag;
 }
 
+function summarizeDnsOutcome(rule) {
+  const action = typeof rule.action === 'string' ? rule.action : '';
+  let resultKind = 'server';
+  let resultText = '未指定';
+  let server = '';
+  let rcode = '';
+
+  if (action === 'reject') {
+    resultKind = 'reject';
+    resultText = rule.method === 'drop' ? 'reject (drop)' : 'reject';
+  } else if (action === 'predefined') {
+    resultKind = 'predefined';
+    rcode = nonEmpty(rule.rcode) ? String(rule.rcode) : '';
+    resultText = rcode ? `predefined ${rcode}` : 'predefined';
+  } else if (action === 'route-options') {
+    resultKind = 'other';
+    resultText = 'route-options';
+  } else if (action && action !== 'route') {
+    resultKind = 'other';
+    resultText = nonEmpty(rule.server) ? `action: ${action} → ${rule.server}` : `action: ${action}`;
+  } else if (nonEmpty(rule.server)) {
+    server = String(rule.server);
+    resultText = server;
+  }
+  return { resultKind, resultText, server, rcode };
+}
+
 export function summarizeDnsRule(rule) {
   if (isLogicalRule(rule)) {
     let conditionsText = 'logical';
     if (rule.mode === 'or') conditionsText = 'logical (or)';
     else if (rule.mode === 'and') conditionsText = 'logical (and)';
+    const outcome = summarizeDnsOutcome(rule);
     return {
       logical: true,
       conditionsText,
-      resultText: '',
-      resultKind: 'none',
-      server: '',
-      rcode: '',
+      ...outcome,
       unknown: false,
     };
   }
@@ -191,7 +247,7 @@ export function summarizeDnsRule(rule) {
   const parts = [];
   let unknown = false;
   for (const [key, value] of Object.entries(rule)) {
-    if (RESULT_KEYS.includes(key)) continue;
+    if (RESULT_KEYS.includes(key) || RULE_OPTION_KEYS.includes(key)) continue;
     if (!fieldMeta(key)) {
       unknown = true;
       continue;
@@ -214,34 +270,12 @@ export function summarizeDnsRule(rule) {
     conditionsText = conditionsText ? `${conditionsText} && invert false` : 'invert false';
   }
 
-  const action = typeof rule.action === 'string' ? rule.action : '';
-  let resultKind = 'server';
-  let resultText = '未指定';
-  let server = '';
-  let rcode = '';
-
-  if (action === 'reject') {
-    resultKind = 'reject';
-    resultText = 'reject';
-  } else if (action === 'predefined') {
-    resultKind = 'predefined';
-    rcode = nonEmpty(rule.rcode) ? String(rule.rcode) : '';
-    resultText = rcode ? `predefined ${rcode}` : 'predefined';
-  } else if (action) {
-    resultKind = 'other';
-    resultText = nonEmpty(rule.server) ? `action: ${action} → ${rule.server}` : `action: ${action}`;
-  } else if (nonEmpty(rule.server)) {
-    server = String(rule.server);
-    resultText = server;
-  }
+  const outcome = summarizeDnsOutcome(rule);
 
   return {
     logical: false,
     conditionsText,
-    resultText,
-    resultKind,
-    server,
-    rcode,
+    ...outcome,
     unknown,
   };
 }
@@ -260,8 +294,14 @@ function blankServerDraft() {
     tag: '',
     type: 'https',
     server: '',
+    serverPort: '',
+    path: '',
+    interfaceName: '',
+    inet4Range: '',
+    inet6Range: '',
     detour: '',
     domainResolver: '',
+    domainResolverExtra: null,
     otherText: '{}',
     otherExpanded: false,
   };
@@ -274,12 +314,33 @@ export function createServerDraft(server) {
   for (const [key, value] of Object.entries(source)) {
     if (!SERVER_KEYS.includes(key)) other[key] = value;
   }
+
+  const rawResolver = source.domain_resolver;
+  let domainResolver = '';
+  let domainResolverExtra = null;
+  if (typeof rawResolver === 'string') {
+    domainResolver = rawResolver.trim();
+  } else if (rawResolver && typeof rawResolver === 'object' && !Array.isArray(rawResolver)) {
+    domainResolver = typeof rawResolver.server === 'string' ? rawResolver.server.trim() : '';
+    const extra = { ...rawResolver };
+    delete extra.server;
+    if (Object.keys(extra).length > 0) {
+      domainResolverExtra = extra;
+    }
+  }
+
   return {
     tag: source.tag != null ? String(source.tag) : '',
     type: source.type != null && source.type !== '' ? String(source.type) : 'https',
     server: source.server != null ? String(source.server) : '',
+    serverPort: source.server_port != null ? String(source.server_port) : '',
+    path: source.path != null ? String(source.path) : '',
+    interfaceName: source.interface != null ? String(source.interface) : '',
+    inet4Range: source.inet4_range != null ? String(source.inet4_range) : '',
+    inet6Range: source.inet6_range != null ? String(source.inet6_range) : '',
     detour: nonEmpty(source.detour) ? String(source.detour) : '',
-    domainResolver: nonEmpty(source.domain_resolver) ? String(source.domain_resolver) : '',
+    domainResolver,
+    domainResolverExtra,
     otherText: JSON.stringify(other, null, 2),
     otherExpanded: Object.keys(other).length > 0,
   };
@@ -303,21 +364,76 @@ export function applyServerDraft(draft) {
   if (!tag) throw new Error('标签不能为空');
   server.tag = tag;
   server.type = draft.type ? String(draft.type) : 'https';
+
   const address = String(draft.server || '').trim();
   if (address) server.server = address;
   else delete server.server;
+
+  const portText = String(draft.serverPort ?? '').trim();
+  if (portText) {
+    if (!/^[0-9]+$/.test(portText)) throw new Error('端口必须是 1-65535 的整数');
+    const port = Number(portText);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error('端口必须是 1-65535 的整数');
+    }
+    server.server_port = port;
+  } else {
+    delete server.server_port;
+  }
+
+  const path = String(draft.path || '').trim();
+  if (path && (server.type === 'https' || server.type === 'h3')) server.path = path;
+  else delete server.path;
+
+  const iface = String(draft.interfaceName || '').trim();
+  if (iface && server.type === 'dhcp') server.interface = iface;
+  else delete server.interface;
+
+  const inet4 = String(draft.inet4Range || '').trim();
+  if (inet4 && server.type === 'fakeip') server.inet4_range = inet4;
+  else delete server.inet4_range;
+
+  const inet6 = String(draft.inet6Range || '').trim();
+  if (inet6 && server.type === 'fakeip') server.inet6_range = inet6;
+  else delete server.inet6_range;
+
   const detour = String(draft.detour || '').trim();
   if (detour) server.detour = detour;
   else delete server.detour;
+
   const resolver = String(draft.domainResolver || '').trim();
-  if (resolver) server.domain_resolver = resolver;
-  else delete server.domain_resolver;
+  if (resolver) {
+    if (
+      draft.domainResolverExtra &&
+      typeof draft.domainResolverExtra === 'object' &&
+      Object.keys(draft.domainResolverExtra).length > 0
+    ) {
+      server.domain_resolver = { server: resolver, ...cloneJson(draft.domainResolverExtra) };
+    } else {
+      server.domain_resolver = resolver;
+    }
+  } else {
+    delete server.domain_resolver;
+  }
+
   return server;
 }
 
 export function serverDraftError(draft) {
   if (!draft) return '没有草稿';
   if (!String(draft.tag || '').trim()) return '标签不能为空';
+  const type = String(draft.type || 'https').trim();
+  if (ADDRESS_REQUIRED_SERVER_TYPES.has(type) && !String(draft.server || '').trim()) {
+    return `${type} 类型 DNS 服务器需要填写地址 (server)`;
+  }
+  const portText = String(draft.serverPort ?? '').trim();
+  if (portText) {
+    if (!/^[0-9]+$/.test(portText)) return '端口必须是 1-65535 的整数';
+    const port = Number(portText);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return '端口必须是 1-65535 的整数';
+    }
+  }
   return otherError(draft);
 }
 
@@ -329,6 +445,12 @@ function blankRuleDraft() {
     resultMode: 'server',
     server: '',
     rcode: '',
+    method: '',
+    preserveRouteAction: false,
+    strategy: '',
+    disableCache: false,
+    rewriteTtl: '',
+    clientSubnet: '',
     otherText: '{}',
     otherExpanded: false,
   };
@@ -347,7 +469,7 @@ export function createDnsRuleDraft(rule) {
   const conditions = [];
   const other = {};
   for (const [key, value] of Object.entries(source)) {
-    if (RESULT_KEYS.includes(key)) continue;
+    if (RESULT_KEYS.includes(key) || RULE_OPTION_KEYS.includes(key)) continue;
     if (fieldMeta(key)) {
       const condition = matchConditionFromValue(key, value);
       if (condition) conditions.push(condition);
@@ -359,11 +481,19 @@ export function createDnsRuleDraft(rule) {
   const action = typeof source.action === 'string' ? source.action : '';
   let resultMode = 'server';
   let rcode = '';
+  let method = '';
+  let preserveRouteAction = false;
   if (action === 'reject') {
     resultMode = 'reject';
+    method = typeof source.method === 'string' ? source.method : '';
   } else if (action === 'predefined') {
     resultMode = 'predefined';
     rcode = nonEmpty(source.rcode) ? String(source.rcode) : '';
+  } else if (action === 'route-options') {
+    resultMode = 'route-options';
+  } else if (action === 'route') {
+    resultMode = 'server';
+    preserveRouteAction = true;
   } else if (action) {
     resultMode = 'other';
     other.action = action;
@@ -377,6 +507,12 @@ export function createDnsRuleDraft(rule) {
     resultMode,
     server: nonEmpty(source.server) ? String(source.server) : '',
     rcode,
+    method,
+    preserveRouteAction,
+    strategy: typeof source.strategy === 'string' ? source.strategy : '',
+    disableCache: source.disable_cache === true,
+    rewriteTtl: source.rewrite_ttl != null ? String(source.rewrite_ttl) : '',
+    clientSubnet: typeof source.client_subnet === 'string' ? source.client_subnet : '',
     otherText: JSON.stringify(other, null, 2),
     otherExpanded: Object.keys(other).length > 0,
   };
@@ -394,15 +530,34 @@ export function createNewDnsRuleDraft(preferredServer) {
   return addCondition(draft, 'rule_set');
 }
 
+export function createNewLogicalDnsRuleDraft(preferredServer) {
+  return {
+    ...blankRuleDraft(),
+    logical: true,
+    rawText: JSON.stringify(
+      {
+        type: 'logical',
+        mode: 'and',
+        rules: [{ domain_suffix: ['example.com'] }],
+        server: preferredServer ? String(preferredServer) : 'dns_direct',
+      },
+      null,
+      2,
+    ),
+  };
+}
+
 export function selectDnsResultMode(draft, mode) {
   const next = cloneJson(draft) || blankRuleDraft();
   next.resultMode = mode;
+  if (mode !== 'server') next.preserveRouteAction = false;
   let other = {};
   try {
     other = readOther(next);
   } catch {
     if (mode !== 'predefined') next.rcode = '';
-    if (mode === 'reject' || mode === 'predefined') next.server = '';
+    if (mode !== 'reject') next.method = '';
+    if (mode === 'reject' || mode === 'predefined' || mode === 'route-options') next.server = '';
     return next;
   }
 
@@ -413,7 +568,8 @@ export function selectDnsResultMode(draft, mode) {
     next.server = String(other.server);
   }
   if (mode !== 'predefined') next.rcode = '';
-  if (mode === 'reject' || mode === 'predefined') next.server = '';
+  if (mode !== 'reject') next.method = '';
+  if (mode === 'reject' || mode === 'predefined' || mode === 'route-options') next.server = '';
 
   if (mode !== 'other') stripKeys(other, RESULT_KEYS);
   next.otherText = JSON.stringify(other, null, 2);
@@ -433,6 +589,7 @@ export function applyDnsRuleDraft(draft) {
 
   const other = readOther(draft);
   if (draft.resultMode !== 'other') stripKeys(other, RESULT_KEYS);
+  stripKeys(other, RULE_OPTION_KEYS);
   const rule = other;
   for (const cond of draft.conditions || []) {
     const written = writeMatchCondition(cond);
@@ -440,12 +597,30 @@ export function applyDnsRuleDraft(draft) {
     else rule[cond.field] = written;
   }
 
+  if (nonEmpty(draft.strategy)) rule.strategy = String(draft.strategy).trim();
+  else delete rule.strategy;
+  if (draft.disableCache === true) rule.disable_cache = true;
+  else delete rule.disable_cache;
+  const ttlText = String(draft.rewriteTtl ?? '').trim();
+  if (ttlText) {
+    if (!/^[0-9]+$/.test(ttlText)) throw new Error('rewrite_ttl 必须是非负整数');
+    rule.rewrite_ttl = Number(ttlText);
+  } else {
+    delete rule.rewrite_ttl;
+  }
+  if (nonEmpty(draft.clientSubnet)) rule.client_subnet = String(draft.clientSubnet).trim();
+  else delete rule.client_subnet;
+
   if (draft.resultMode === 'reject') {
     rule.action = 'reject';
     delete rule.server;
     delete rule.rcode;
+    if (nonEmpty(draft.method)) rule.method = String(draft.method).trim();
+    else delete rule.method;
     return rule;
   }
+
+  delete rule.method;
 
   if (draft.resultMode === 'predefined') {
     if (!nonEmpty(draft.rcode)) throw new Error('需要选择 rcode');
@@ -455,8 +630,16 @@ export function applyDnsRuleDraft(draft) {
     return rule;
   }
 
+  if (draft.resultMode === 'route-options') {
+    rule.action = 'route-options';
+    delete rule.server;
+    delete rule.rcode;
+    return rule;
+  }
+
   if (draft.resultMode === 'server') {
-    delete rule.action;
+    if (draft.preserveRouteAction) rule.action = 'route';
+    else delete rule.action;
     delete rule.rcode;
     if (nonEmpty(draft.server)) rule.server = String(draft.server);
     else delete rule.server;
@@ -468,8 +651,13 @@ export function applyDnsRuleDraft(draft) {
 export function dnsRuleDraftError(draft) {
   if (!draft) return '没有草稿';
   if (draft.logical) return logicalError(draft.rawText);
+  const ttlText = String(draft.rewriteTtl ?? '').trim();
+  if (ttlText && !/^[0-9]+$/.test(ttlText)) {
+    return 'rewrite_ttl 必须是非负整数';
+  }
   const other = otherError(draft);
   if (other) return other;
+  if (draft.resultMode === 'server' && !nonEmpty(draft.server)) return '需要选择 DNS 服务器';
   if (draft.resultMode === 'predefined' && !nonEmpty(draft.rcode)) return '需要选择 rcode';
   return '';
 }
@@ -515,5 +703,25 @@ export function withDnsFlag(dns, key, value) {
   const next = dnsBase(dns);
   if (!FLAG_KEYS.has(key)) return next;
   next[key] = value === true;
+  return next;
+}
+
+export function withDnsClientSubnet(dns, subnet) {
+  const next = dnsBase(dns);
+  if (nonEmpty(subnet)) next.client_subnet = String(subnet).trim();
+  else delete next.client_subnet;
+  return next;
+}
+
+export function withDnsCacheCapacity(dns, rawCapacity) {
+  const next = dnsBase(dns);
+  const text = String(rawCapacity ?? '').trim();
+  if (!text) {
+    delete next.cache_capacity;
+    return next;
+  }
+  if (/^[0-9]+$/.test(text) && Number(text) >= 0) {
+    next.cache_capacity = Number(text);
+  }
   return next;
 }

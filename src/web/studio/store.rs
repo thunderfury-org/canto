@@ -210,10 +210,12 @@ impl ProfileStore {
     pub async fn unbind_source(&self, source_id: &str) -> Result<()> {
         let mut guard = self.inner.write().await;
         let mut changed = false;
+        let stamp = crate::web::studio::model::now_rfc3339();
         for profile in guard.iter_mut() {
             let before = profile.source_ids.len();
             profile.source_ids.retain(|id| id != source_id);
             if profile.source_ids.len() != before {
+                profile.updated_at = Some(stamp.clone());
                 changed = true;
             }
         }
@@ -432,7 +434,11 @@ fn module_filename(key: &str) -> Option<String> {
 }
 
 fn module_key_from_filename(filename: &str) -> Option<String> {
-    if !filename.ends_with(".json") || filename.starts_with('.') || filename == "meta.json" {
+    if !filename.ends_with(".json")
+        || filename.starts_with('.')
+        || filename == "meta.json"
+        || filename == "outbounds.json"
+    {
         return None;
     }
     match filename {
@@ -455,6 +461,7 @@ fn load_templates(dir: &Path) -> Result<Vec<Template>> {
         return Ok(Vec::new());
     }
     let mut templates = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -466,7 +473,17 @@ fn load_templates(dir: &Path) -> Result<Vec<Template>> {
         }
         if path.is_dir() {
             match load_template_dir(&path) {
-                Ok(template) => templates.push(template),
+                Ok(template) => {
+                    if !seen_ids.insert(template.id.clone()) {
+                        warn!(
+                            "Skipping duplicate template id '{}' in {}",
+                            template.id,
+                            path.display()
+                        );
+                        continue;
+                    }
+                    templates.push(template);
+                }
                 Err(err) => {
                     warn!(
                         "Failed to parse template directory {}; ({err})",
@@ -843,6 +860,18 @@ mod tests {
         assert_eq!(listed[0].template_id, "tpl_a");
         assert_eq!(listed[0].source_ids, vec!["src_a".to_string()]);
         assert_eq!(listed[0].public_url, None);
+
+        // unbind_source refreshes updated_at when a source is removed
+        let mut multi = sample_profile("prof_b");
+        multi.token = "tok_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string();
+        multi.source_ids = vec!["src_a".to_string(), "src_b".to_string()];
+        multi.updated_at = Some("2020-01-01T00:00:00Z".to_string());
+        store.insert(multi).await.unwrap();
+        store.unbind_source("src_b").await.unwrap();
+        let updated = store.get("prof_b").await.unwrap();
+        assert_eq!(updated.source_ids, vec!["src_a".to_string()]);
+        assert_ne!(updated.updated_at.as_deref(), Some("2020-01-01T00:00:00Z"));
+
         fs::remove_dir_all(&dir).ok();
     }
 }

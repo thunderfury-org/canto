@@ -4,13 +4,16 @@ import {
   summarizeRouteRule,
   createDraft,
   createNewDraft,
+  createNewLogicalRouteDraft,
   applyDraft,
   selectResultMode,
   outboundOptions,
   appendRule,
   reorderRule,
   withRules,
+  readDomainResolver,
   withDomainResolver,
+  findUndefinedRuleTags,
   draftError,
 } from '../src/data/routeRules.js';
 
@@ -200,16 +203,50 @@ test('logical rules summarize and round-trip as JSON', () => {
   const rule = {
     type: 'logical',
     mode: 'or',
-    rules: [{ protocol: 'dns' }],
+    rules: [{ protocol: 'dns' }, { rule_set: ['missing-rs'] }],
+    outbound: '直连',
     extra: 1,
   };
   const summary = summarizeRouteRule(rule);
   assert.equal(summary.logical, true);
-  assert.equal(summary.sentence, 'logical (or)');
+  assert.equal(summary.sentence, 'logical (or) → 直连');
+  assert.equal(summary.resultKind, 'outbound');
+  assert.equal(summary.outbound, '直连');
+  assert.deepEqual(findUndefinedRuleTags(rule, ['cn']), ['missing-rs']);
   const next = applyDraft(createDraft(rule));
   assert.deepEqual(next, rule);
   assert.equal(summarizeRouteRule({ rules: [{ port: 1 }] }).sentence, 'logical');
   assert.equal(draftError({ logical: true, rawText: '{' }), 'JSON 不合法');
+  const freshLogical = createNewLogicalRouteDraft('默认策略');
+  assert.equal(draftError(freshLogical), '');
+  assert.equal(applyDraft(freshLogical).type, 'logical');
+});
+
+test('port validation and empty outbound block draftError, and resolve/reject method roundtrip', () => {
+  const badPort = createDraft({ port: 443, outbound: '直连' });
+  badPort.conditions[0].tokens = ['abc'];
+  assert.ok(draftError(badPort).includes('端口'));
+
+  const noOutbound = createNewDraft('');
+  noOutbound.outbound = '';
+  assert.ok(draftError(noOutbound).includes('出站'));
+
+  const resolved = createDraft({
+    domain_suffix: ['example.com'],
+    action: 'resolve',
+    server: 'dns_direct',
+  });
+  assert.equal(resolved.resultMode, 'resolve');
+  assert.equal(resolved.server, 'dns_direct');
+  assert.deepEqual(applyDraft(resolved), {
+    domain_suffix: ['example.com'],
+    action: 'resolve',
+    server: 'dns_direct',
+  });
+
+  const dropped = createDraft({ protocol: 'quic', action: 'reject', method: 'drop' });
+  assert.equal(dropped.method, 'drop');
+  assert.equal(summarizeRouteRule(applyDraft(dropped)).resultText, 'reject (drop)');
 });
 
 test('new rules append after existing rules and final stays off the list', () => {
@@ -255,6 +292,20 @@ test('resolver edits are explicit and do not invent the field on read', () => {
     client_subnet: '114.114.114.114',
   });
   assert.equal(next.rules.length, 1);
+  assert.deepEqual(readDomainResolver({ default_domain_resolver: 'dns_resolver' }), {
+    server: 'dns_resolver',
+    clientSubnet: '',
+    strategy: '',
+  });
+  const upgraded = withDomainResolver(
+    { default_domain_resolver: 'dns_resolver' },
+    { clientSubnet: '1.2.3.4' },
+  );
+  assert.deepEqual(upgraded.default_domain_resolver, {
+    server: 'dns_resolver',
+    client_subnet: '1.2.3.4',
+  });
+
   const cleared = withDomainResolver(next, { server: '', clientSubnet: '' });
   assert.equal(cleared.default_domain_resolver, undefined);
   assert.equal(cleared.final, '默认策略');

@@ -1,5 +1,5 @@
 <script>
-  import { createStableKeyResolver } from '../data/listUtils.js';
+  import { createListKeyTracker } from '../data/listUtils.js';
   import { displayPattern, matchNodeTags } from '../data/templateDocument.js';
   import NodeGroupCard from '../components/NodeGroupCard.svelte';
   import Plus from 'lucide-svelte/icons/plus';
@@ -11,12 +11,14 @@
     allAvailableTags = [],
     onAdd = () => {},
     onUpdate = () => {},
+    onUpdateField = null,
     onRemove = () => {},
     onMove = () => {},
     onUpdatePattern = () => {},
   } = $props();
 
-  const getNodeGroupKey = createStableKeyResolver('node_group');
+  const nodeGroupKeyTracker = createListKeyTracker('node_group');
+  let nodeGroupKeys = $derived(nodeGroupKeyTracker.sync(nodeGroups));
 
   let nodeGroupSearch = $state('');
   let expandedKeys = $state({});
@@ -25,8 +27,8 @@
   function toggleAllExpand() {
     allExpanded = !allExpanded;
     const nextMap = {};
-    nodeGroups.forEach((group, i) => {
-      nextMap[getNodeGroupKey(group, i)] = allExpanded;
+    nodeGroupKeys.forEach((key) => {
+      nextMap[key] = allExpanded;
     });
     expandedKeys = nextMap;
   }
@@ -40,12 +42,21 @@
   }
 
   function handleAdd() {
-    const nextIdx = nodeGroups.length;
     const added = onAdd();
     if (added && typeof added === 'object') {
-      const key = getNodeGroupKey(added, nextIdx);
+      const key = nodeGroupKeyTracker.keyForNewItem(added);
       expandedKeys = { ...expandedKeys, [key]: true };
     }
+  }
+
+  function handleMove(fromIdx, toIdx) {
+    nodeGroupKeyTracker.noteMove(fromIdx, toIdx);
+    onMove(fromIdx, toIdx);
+  }
+
+  function handleRemove(idx) {
+    nodeGroupKeyTracker.noteRemove(idx);
+    onRemove(idx);
   }
 
   let nodeGroupStats = $derived.by(() => {
@@ -78,7 +89,11 @@
 
   let filteredNodeGroupsWithIndex = $derived.by(() => {
     return nodeGroups
-      .map((group, originalIndex) => ({ group, originalIndex }))
+      .map((group, originalIndex) => ({
+        group,
+        originalIndex,
+        key: nodeGroupKeys[originalIndex],
+      }))
       .filter(({ group }) => {
         if (!nodeGroupSearch.trim()) return true;
         const q = nodeGroupSearch.trim().toLowerCase();
@@ -181,19 +196,18 @@
     </div>
   {:else}
     <div class="space-y-2">
-      {#each filteredNodeGroupsWithIndex as { group, originalIndex } (getNodeGroupKey(group, originalIndex))}
-        {@const groupKey = getNodeGroupKey(group, originalIndex)}
+      {#each filteredNodeGroupsWithIndex as { group, originalIndex, key } (key)}
         <NodeGroupCard
           {group}
           index={originalIndex}
           total={nodeGroups.length}
           {allAvailableTags}
-          isExpanded={expandedKeys[groupKey] ?? allExpanded}
-          onToggleExpand={() => toggleSingleExpand(groupKey)}
-          onUpdate={() => onUpdate()}
-          onRemove={() => onRemove(originalIndex)}
-          onMoveUp={() => onMove(originalIndex, originalIndex - 1)}
-          onMoveDown={() => onMove(originalIndex, originalIndex + 1)}
+          isExpanded={expandedKeys[key] ?? allExpanded}
+          onToggleExpand={() => toggleSingleExpand(key)}
+          onUpdateField={onUpdateField ? (patch) => onUpdateField(originalIndex, patch) : null}
+          onRemove={() => handleRemove(originalIndex)}
+          onMoveUp={() => handleMove(originalIndex, originalIndex - 1)}
+          onMoveDown={() => handleMove(originalIndex, originalIndex + 1)}
           onUpdatePattern={(pattern) => onUpdatePattern(originalIndex, pattern)}
         />
       {/each}

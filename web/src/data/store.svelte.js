@@ -9,7 +9,7 @@ import {
   silentAuthMessage,
   verifyBody,
 } from './studioAuth.js';
-import { migrateLegacyRuleSets, normalizeTemplateContent } from './templateDocument.js';
+import { normalizeTemplateContent } from './templateDocument.js';
 import {
   commitTemplateSave,
   createTemplateRequest,
@@ -413,12 +413,9 @@ class StudioStore {
     if (!this.isAuthenticated || !tplId) return;
     const template = this.templates.find((t) => t.id === tplId);
     if (!template) return;
-    const subtab = this.templateSubTab;
-    const next = markProgrammaticRewrite(this.templateSession, template, (content) => {
-      let rewritten = normalizeTemplateContent(content);
-      if (subtab === 'rule_sets') rewritten = migrateLegacyRuleSets(rewritten);
-      return rewritten;
-    });
+    const next = markProgrammaticRewrite(this.templateSession, template, (content) =>
+      normalizeTemplateContent(content),
+    );
     if (next === this.templateSession) return;
     this.templateSession = next;
     this.draftEpoch += 1;
@@ -708,8 +705,11 @@ class StudioStore {
   }
 
   canSaveSource(id) {
+    const src = this.sources.find((s) => s.id === id) || null;
     return (
-      this.isAuthenticated && this.draftEpoch >= 0 && canSaveSourceDraft(this.sourceSession, id)
+      this.isAuthenticated &&
+      this.draftEpoch >= 0 &&
+      canSaveSourceDraft(this.sourceSession, id, src)
     );
   }
 
@@ -1106,6 +1106,41 @@ class StudioStore {
       return prof;
     }
     return this.saveProfile(prof, { rotateToken: true });
+  }
+
+  async previewTemplate(tplId, sourceIds = [], { check = true } = {}) {
+    if (!this.isAuthenticated || !tplId) {
+      throw new Error('需要先登录 Web Studio');
+    }
+    const tpl = this.templates.find((t) => t.id === tplId);
+    const res = await fetch(`/api/templates/${tplId}/preview`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: this.authHeaders(),
+      body: JSON.stringify({
+        content: tpl?.content,
+        sourceIds,
+        check,
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(await this.apiError(res));
+    }
+    return await res.json();
+  }
+
+  async fetchCompiledProfile(profileId) {
+    if (!this.isAuthenticated || !profileId) {
+      throw new Error('需要先登录 Web Studio');
+    }
+    const res = await fetch(`/api/profiles/${profileId}/compiled`, {
+      credentials: 'same-origin',
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) {
+      throw new Error(await this.apiError(res));
+    }
+    return await res.json();
   }
 }
 

@@ -62,8 +62,7 @@ pub(super) fn parse_ss(rest: &str) -> Result<Value, String> {
             "udp_over_tcp".into(),
             json!({ "enabled": true, "version": 2 }),
         );
-    }
-    if let Some(multiplex) = multiplex_from_query(&query) {
+    } else if let Some(multiplex) = multiplex_from_query(&query) {
         obj.insert("multiplex".into(), multiplex);
     }
 
@@ -173,6 +172,7 @@ fn parse_vmess_link(body: &str, fragment: Option<String>) -> Result<Value, Strin
     if let Some(tls) = tls_from_query(&link.query, false) {
         obj.insert("tls".into(), tls);
     }
+    fill_tls_server_name_from_ws_host(&mut obj);
     if let Some(multiplex) = multiplex_from_query(&link.query) {
         obj.insert("multiplex".into(), multiplex);
     }
@@ -223,6 +223,7 @@ pub(super) fn parse_trojan(rest: &str) -> Result<Value, String> {
     if let Some(tls) = tls_from_query(&link.query, true) {
         obj.insert("tls".into(), tls);
     }
+    fill_tls_server_name_from_ws_host(&mut obj);
     if let Some(multiplex) = multiplex_from_query(&link.query) {
         obj.insert("multiplex".into(), multiplex);
     }
@@ -279,13 +280,13 @@ pub(super) fn parse_hysteria2(rest: &str) -> Result<Value, String> {
         obj.insert("obfs".into(), Value::Object(obfs_obj));
     }
 
-    if let Some(mut tls) = tls_from_query(&link.query, true) {
-        if let Some(tls_obj) = tls.as_object_mut()
-            && !tls_obj.contains_key("alpn")
-        {
-            tls_obj.insert("alpn".into(), json!(["h3"]));
-        }
-        obj.insert("tls".into(), tls);
+    let mut tls = tls_from_query(&link.query, true)
+        .unwrap_or_else(|| build_tls(None, None, false, None, None, None));
+    if let Some(tls_obj) = tls.as_object_mut()
+        && !tls_obj.contains_key("alpn")
+    {
+        tls_obj.insert("alpn".into(), json!(["h3"]));
     }
+    obj.insert("tls".into(), tls);
     Ok(Value::Object(obj))
 }

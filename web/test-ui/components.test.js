@@ -160,7 +160,7 @@ describe('TemplateEditor create flow', () => {
 
     render(TemplateEditor);
 
-    await fireEvent.click(screen.getByRole('button', { name: '新建空白模板' }));
+    await fireEvent.click(screen.getByRole('button', { name: '新建配置模板' }));
 
     await waitFor(() => {
       expect(store.selectedTemplateId).toBe('tpl_new_1');

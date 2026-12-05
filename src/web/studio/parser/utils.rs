@@ -225,6 +225,7 @@ pub(super) fn outbound_base(
 
 pub(super) fn uniquify_tags(mut nodes: Vec<Value>) -> Vec<Value> {
     let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
     for node in &mut nodes {
         let fallback = node
             .get("server")
@@ -240,10 +241,19 @@ pub(super) fn uniquify_tags(mut nodes: Vec<Value>) -> Vec<Value> {
             .to_string();
         let count = seen.entry(tag.clone()).or_insert(0);
         *count += 1;
-        let final_tag = if *count == 1 {
+        let final_tag = if *count == 1 && !used.contains(&tag) {
+            used.insert(tag.clone());
             tag
         } else {
-            format!("{tag}-{}", *count)
+            let mut suffix_idx = if *count == 1 { 2 } else { *count };
+            loop {
+                let candidate = format!("{tag}-{suffix_idx}");
+                if !used.contains(&candidate) {
+                    used.insert(candidate.clone());
+                    break candidate;
+                }
+                suffix_idx += 1;
+            }
         };
         if let Some(obj) = node.as_object_mut() {
             obj.insert("tag".into(), json!(final_tag));

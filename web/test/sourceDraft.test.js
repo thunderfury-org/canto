@@ -764,6 +764,16 @@ test('sourceSaveBlocker and dirty detection validate renameRules and prefix', ()
   const clean = cleanSourcePayload(draft);
   assert.equal(clean.prefix, '[主力] ');
   assert.equal(clean.renameRules[0].pattern, 'good');
+
+  const seededSource = {
+    id: 'src_seeded',
+    name: '已导入节点',
+    type: 'manual',
+    content: '',
+    nodes: [{ type: 'vless', tag: 'HK-01' }],
+  };
+  const seededManual = createSourceDraft(seededSource);
+  assert.equal(sourceSaveBlocker(seededManual, seededSource), '');
 });
 
 test('deriveSourceNodes applies single-node custom rename over batch regex with fallback and prefix', () => {

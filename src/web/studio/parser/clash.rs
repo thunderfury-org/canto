@@ -151,8 +151,7 @@ fn parse_clash_ss(value: &Value) -> Option<Value> {
             "udp_over_tcp".into(),
             json!({ "enabled": true, "version": 2 }),
         );
-    }
-    if let Some(multiplex) = clash_multiplex(value) {
+    } else if let Some(multiplex) = clash_multiplex(value) {
         obj.insert("multiplex".into(), multiplex);
     }
 

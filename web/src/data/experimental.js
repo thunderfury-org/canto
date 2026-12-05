@@ -1,4 +1,5 @@
 import { cloneJson, readOther } from './jsonUtils.js';
+
 export const LOG_LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'panic'];
 
 export const CLASH_MODES = [
@@ -16,14 +17,18 @@ export const DEFAULT_CLASH_API = {
   default_mode: 'rule',
 };
 
-const LOG_KEYS = ['level', 'timestamp', 'output'];
+const LOG_KEYS = ['disabled', 'level', 'timestamp', 'output'];
 const CLASH_KEYS = [
   'external_controller',
   'external_ui',
   'secret',
   'external_ui_download_url',
+  'external_ui_download_detour',
   'default_mode',
+  'access_control_allow_origin',
+  'access_control_allow_private_network',
 ];
+const CACHE_KEYS = ['enabled', 'path', 'cache_id', 'store_fakeip', 'store_dns'];
 
 function asObject(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -72,7 +77,19 @@ export function clashOtherText(experimental) {
 }
 
 export function cacheOtherText(experimental) {
-  return otherText(asObject(experimental)?.cache_file, ['enabled']);
+  return otherText(asObject(experimental)?.cache_file, CACHE_KEYS);
+}
+
+export function sectionJsonText(value, fallbackEmpty = '{}') {
+  if (value == null) return fallbackEmpty;
+  return JSON.stringify(value, null, 2);
+}
+
+export function withLogDisabled(log, disabled) {
+  const next = cloneObject(log);
+  if (disabled === true) next.disabled = true;
+  else delete next.disabled;
+  return emptyToNull(next);
 }
 
 export function withLogLevel(log, level) {
@@ -125,9 +142,23 @@ export function withClashField(experimental, key, value) {
   if (!CLASH_KEYS.includes(key)) throw new Error('未知 Clash 字段');
   const next = cloneObject(experimental);
   const clash = cloneObject(next.clash_api);
-  const text = String(value ?? '').trim();
-  if (text) clash[key] = text;
-  else delete clash[key];
+  if (key === 'access_control_allow_private_network') {
+    if (value === true) clash[key] = true;
+    else delete clash[key];
+  } else if (key === 'access_control_allow_origin') {
+    const items = Array.isArray(value)
+      ? value.map((v) => String(v).trim()).filter(Boolean)
+      : String(value ?? '')
+          .split(/[\s,，]+/)
+          .map((v) => v.trim())
+          .filter(Boolean);
+    if (items.length > 0) clash[key] = items;
+    else delete clash[key];
+  } else {
+    const text = String(value ?? '').trim();
+    if (text) clash[key] = text;
+    else delete clash[key];
+  }
   if (Object.keys(clash).length === 0) delete next.clash_api;
   else next.clash_api = clash;
   return emptyToNull(next);
@@ -157,14 +188,67 @@ export function withCacheEnabled(experimental, checked) {
   return emptyToNull(next);
 }
 
-export function withCacheOther(experimental, text) {
-  const other = readOther(text);
-  delete other.enabled;
+export function withCacheField(experimental, key, value) {
+  if (!CACHE_KEYS.includes(key) || key === 'enabled') throw new Error('未知 Cache 字段');
   const next = cloneObject(experimental);
-  const enabled = asObject(next.cache_file)?.enabled === true;
-  const cache = other;
-  if (enabled) cache.enabled = true;
+  const cache = cloneObject(next.cache_file);
+  if (key === 'store_fakeip' || key === 'store_dns') {
+    if (value === true) cache[key] = true;
+    else delete cache[key];
+  } else {
+    const text = String(value ?? '').trim();
+    if (text) cache[key] = text;
+    else delete cache[key];
+  }
   if (Object.keys(cache).length === 0) delete next.cache_file;
   else next.cache_file = cache;
   return emptyToNull(next);
+}
+
+export function withCacheOther(experimental, text) {
+  const other = readOther(text);
+  for (const key of CACHE_KEYS) delete other[key];
+  if (Object.hasOwn(other, 'store_rdrc') || Object.hasOwn(other, 'rdrc_timeout')) {
+    throw new Error('cache_file 包含 sing-box 1.14 已移除字段 store_rdrc/rdrc_timeout');
+  }
+  const next = cloneObject(experimental);
+  const existing = asObject(next.cache_file) || {};
+  const cache = { ...other };
+  for (const key of CACHE_KEYS) {
+    if (Object.hasOwn(existing, key)) cache[key] = existing[key];
+  }
+  if (Object.keys(cache).length === 0) delete next.cache_file;
+  else next.cache_file = cache;
+  return emptyToNull(next);
+}
+
+export function withExperimentalSection(experimental, sectionKey, text) {
+  if (!['v2ray_api', 'debug'].includes(sectionKey)) throw new Error('未知 experimental 分区');
+  const parsed = readOther(text);
+  const next = cloneObject(experimental);
+  if (Object.keys(parsed).length === 0) {
+    delete next[sectionKey];
+  } else {
+    next[sectionKey] = parsed;
+  }
+  return emptyToNull(next);
+}
+
+export function parseTopLevelModuleJson(key, text) {
+  const trimmed = String(text ?? '').trim();
+  if (!trimmed) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new Error(`${key} JSON 不合法`);
+  }
+  if (key === 'services') {
+    if (!Array.isArray(parsed)) throw new Error('services 必须是 JSON 数组');
+    return parsed.length > 0 ? parsed : null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${key} 必须是 JSON 对象`);
+  }
+  return Object.keys(parsed).length > 0 ? parsed : null;
 }

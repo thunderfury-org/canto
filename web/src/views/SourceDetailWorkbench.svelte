@@ -79,7 +79,7 @@
     return id ? store.isSourceMissing(id) : false;
   });
 
-  let detailBlocker = $derived(sourceSaveBlocker(activeDraft));
+  let detailBlocker = $derived(sourceSaveBlocker(activeDraft, activeSource));
   let detailSavable = $derived.by(() => {
     store.draftEpoch;
     const id = activeSource?.id;
@@ -474,7 +474,7 @@
             oninput={(event) => patchActiveDraft({ includePattern: event.currentTarget.value })}
             placeholder="例如：(?i)(港|hk|香港)（留空放行全部）…"
             class="field w-full px-3 py-1.5 text-xs font-mono {includeRegexError
-              ? 'border-rose-600 focus-visible:outline-rose-500'
+              ? 'border-rose-600'
               : ''}"
           />
           {#if includeRegexError}
@@ -503,7 +503,7 @@
             oninput={(event) => patchActiveDraft({ excludePattern: event.currentTarget.value })}
             placeholder="例如：(?i)(官网|到期|剩余|traffic)（留空不排除）…"
             class="field w-full px-3 py-1.5 text-xs font-mono {excludeRegexError
-              ? 'border-rose-600 focus-visible:outline-rose-500'
+              ? 'border-rose-600'
               : ''}"
           />
           {#if excludeRegexError}
@@ -648,7 +648,7 @@
                         handleUpdateRenameRule(idx, { pattern: e.currentTarget.value })}
                       placeholder="例如：(?i)hk-(\\d+) 或 专线…"
                       class="field w-full px-2.5 py-1 text-xs font-mono {ruleErr
-                        ? 'border-rose-600 focus-visible:outline-rose-500'
+                        ? 'border-rose-600'
                         : ''}"
                     />
                     {#if ruleErr}
@@ -876,14 +876,18 @@
                     </span>
                   {:else if reason === '命中排除'}
                     <span
-                      class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-purple-950/70 border border-purple-800/60 text-purple-300"
+                      class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-rose-950/70 border border-rose-800/60 text-rose-300"
                     >
                       命中排除
                     </span>
                   {/if}
                 </td>
                 <td class="py-2.5 px-3 text-slate-300">
-                  <span class="break-all">{node.server}:{node.server_port}</span>
+                  <span class="break-all"
+                    >{node.server || '-'}{node.server_port != null
+                      ? `:${node.server_port}`
+                      : ''}</span
+                  >
                 </td>
                 <td class="py-2.5 px-3 text-slate-400 text-[10px]">
                   {#if node.tls?.reality}

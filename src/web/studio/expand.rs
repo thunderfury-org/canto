@@ -12,20 +12,6 @@ pub struct Expansion {
 }
 
 pub fn expand_profile(template_content: &Value, nodes: &[Value]) -> Expansion {
-    let mut nodes_by_tag: HashMap<String, Value> = HashMap::new();
-    let mut tag_order: Vec<String> = Vec::new();
-    for node in nodes {
-        let Some(tag) = node_tag(node) else {
-            continue;
-        };
-        if nodes_by_tag.contains_key(tag) {
-            continue;
-        }
-        nodes_by_tag.insert(tag.to_string(), node.clone());
-        tag_order.push(tag.to_string());
-    }
-    let total_nodes = tag_order.len();
-
     let policy_groups = template_content
         .get("policy_groups")
         .and_then(Value::as_array)
@@ -36,27 +22,70 @@ pub fn expand_profile(template_content: &Value, nodes: &[Value]) -> Expansion {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let base_outbounds = template_content
-        .get("outbounds")
+    let endpoints = template_content
+        .get("endpoints")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
 
-    let fallback_tag = policy_groups
+    let mut reserved_tags: HashSet<String> = HashSet::new();
+    for item in policy_groups
         .iter()
-        .chain(base_outbounds.iter())
-        .find_map(|outbound| {
-            if outbound.get("type").and_then(Value::as_str) == Some("direct") {
-                node_tag(outbound).map(str::to_string)
-            } else {
-                None
+        .chain(node_groups.iter())
+        .chain(endpoints.iter())
+    {
+        if let Some(tag) = node_tag(item) {
+            reserved_tags.insert(tag.to_string());
+        }
+    }
+
+    let mut nodes_by_tag: HashMap<String, Value> = HashMap::new();
+    let mut tag_order: Vec<String> = Vec::new();
+    let mut seen_counts: HashMap<String, usize> = HashMap::new();
+    let mut used_tags = reserved_tags.clone();
+
+    for node in nodes {
+        let Some(base_tag) = node_tag(node).map(str::to_string) else {
+            continue;
+        };
+        let count = seen_counts.entry(base_tag.clone()).or_insert(0);
+        *count += 1;
+
+        let final_tag = if *count == 1 && !used_tags.contains(&base_tag) {
+            used_tags.insert(base_tag.clone());
+            base_tag
+        } else {
+            let mut suffix_idx = if *count == 1 { 2 } else { *count };
+            loop {
+                let candidate = format!("{base_tag}-{suffix_idx}");
+                if !used_tags.contains(&candidate) {
+                    used_tags.insert(candidate.clone());
+                    break candidate;
+                }
+                suffix_idx += 1;
             }
-        });
+        };
+
+        let mut node_clone = node.clone();
+        if let Some(obj) = node_clone.as_object_mut() {
+            obj.insert("tag".to_string(), Value::String(final_tag.clone()));
+        }
+        nodes_by_tag.insert(final_tag.clone(), node_clone);
+        tag_order.push(final_tag);
+    }
+    let total_nodes = tag_order.len();
+
+    let fallback_tag = policy_groups.iter().find_map(|outbound| {
+        if outbound.get("type").and_then(Value::as_str) == Some("direct") {
+            node_tag(outbound).map(str::to_string)
+        } else {
+            None
+        }
+    });
 
     let mut matched_map = BTreeMap::new();
     let mut regex_hits: HashSet<String> = HashSet::new();
     let mut referenced_tags: HashSet<String> = HashSet::new();
-    let mut needs_synthetic_direct = false;
     let mut expanded_node_groups: Vec<Value> = Vec::with_capacity(node_groups.len());
 
     for mut group in node_groups {
@@ -88,19 +117,13 @@ pub fn expand_profile(template_content: &Value, nodes: &[Value]) -> Expansion {
                         new_targets.push(tag);
                     }
                 }
-            } else if seen_in_group.insert(target.clone()) {
-                new_targets.push(target);
             }
         }
 
-        if new_targets.is_empty() {
-            match fallback_tag.clone() {
-                Some(tag) => new_targets.push(tag),
-                None => {
-                    needs_synthetic_direct = true;
-                    new_targets.push("direct".to_string());
-                }
-            }
+        if new_targets.is_empty()
+            && let Some(tag) = fallback_tag.clone()
+        {
+            new_targets.push(tag);
         }
 
         for tag in &new_targets {
@@ -122,24 +145,14 @@ pub fn expand_profile(template_content: &Value, nodes: &[Value]) -> Expansion {
 
     let (terminal_policies, selector_policies): (Vec<Value>, Vec<Value>) = policy_groups
         .into_iter()
-        .filter(|outbound| outbound.get("type").and_then(Value::as_str) != Some("block"))
         .partition(|outbound| outbound.get("type").and_then(Value::as_str) == Some("direct"));
 
     let mut assembled_outbounds: Vec<Value> = Vec::new();
     assembled_outbounds.extend(selector_policies);
     assembled_outbounds.extend(expanded_node_groups);
     assembled_outbounds.extend(terminal_policies);
-    assembled_outbounds.extend(base_outbounds);
 
-    if needs_synthetic_direct
-        || assembled_outbounds
-            .iter()
-            .all(|o| o.get("type").and_then(Value::as_str) != Some("direct"))
-    {
-        ensure_direct_outbound(&mut assembled_outbounds);
-    }
-
-    let mut existing_tags: HashSet<String> = HashSet::new();
+    let mut existing_tags: HashSet<String> = reserved_tags;
     for outbound in &assembled_outbounds {
         if let Some(tag) = node_tag(outbound) {
             existing_tags.insert(tag.to_string());
@@ -165,6 +178,7 @@ pub fn expand_profile(template_content: &Value, nodes: &[Value]) -> Expansion {
         obj.insert("outbounds".to_string(), Value::Array(assembled_outbounds));
 
         if let Some(mut rule_sets_val) = obj.remove("rule_sets") {
+            let mut has_rule_sets = false;
             if let Some(rule_sets_arr) = rule_sets_val.as_array_mut() {
                 rule_sets_arr.retain(|rs| {
                     if let Some(arr) = rs.get("tag").and_then(Value::as_array) {
@@ -175,6 +189,7 @@ pub fn expand_profile(template_content: &Value, nodes: &[Value]) -> Expansion {
                         false
                     }
                 });
+                has_rule_sets = !rule_sets_arr.is_empty();
                 let mut clients = Vec::new();
                 let mut client_tags: HashMap<String, String> = HashMap::new();
                 for rs in rule_sets_arr.iter_mut() {
@@ -186,7 +201,14 @@ pub fn expand_profile(template_content: &Value, nodes: &[Value]) -> Expansion {
                     rs_obj.remove("tag_prefix");
                     rs_obj.remove("category");
                     rs_obj.remove("preset_id");
-                    rs_obj.remove("download_detour");
+                    if rs_obj
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("remote")
+                        != "remote"
+                    {
+                        rs_obj.remove("update_interval");
+                    }
                     let detour = rs_obj
                         .remove("http_client")
                         .as_ref()
@@ -215,11 +237,13 @@ pub fn expand_profile(template_content: &Value, nodes: &[Value]) -> Expansion {
                     }
                 }
             }
-            let route_entry = obj
-                .entry("route".to_string())
-                .or_insert_with(|| Value::Object(serde_json::Map::new()));
-            if let Some(route_obj) = route_entry.as_object_mut() {
-                route_obj.insert("rule_set".to_string(), rule_sets_val);
+            if has_rule_sets {
+                let route_entry = obj
+                    .entry("route".to_string())
+                    .or_insert_with(|| Value::Object(serde_json::Map::new()));
+                if let Some(route_obj) = route_entry.as_object_mut() {
+                    route_obj.insert("rule_set".to_string(), rule_sets_val);
+                }
             }
         }
     }
@@ -239,8 +263,9 @@ fn node_tag(node: &Value) -> Option<&str> {
 }
 
 fn placeholder_pattern(target: &str) -> Option<&str> {
-    if target.len() >= 2 && target.starts_with('{') && target.ends_with('}') {
-        Some(&target[1..target.len() - 1])
+    let trimmed = target.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('{') && trimmed.ends_with('}') {
+        Some(trimmed[1..trimmed.len() - 1].trim())
     } else {
         None
     }
@@ -257,16 +282,6 @@ fn match_tags(pattern: &str, tags: &[String]) -> Vec<String> {
         .filter(|tag| re.is_match(tag))
         .cloned()
         .collect()
-}
-
-fn ensure_direct_outbound(outbounds: &mut Vec<Value>) {
-    if outbounds
-        .iter()
-        .any(|outbound| outbound.get("type").and_then(Value::as_str) == Some("direct"))
-    {
-        return;
-    }
-    outbounds.push(json!({ "type": "direct", "tag": "direct" }));
 }
 
 #[cfg(test)]
@@ -300,9 +315,9 @@ mod tests {
     fn test_expands_case_insensitive_region_placeholder() {
         let template = json!({
             "node_groups": [
-                { "type": "urltest", "tag": "香港节点", "outbounds": ["{(?i)(港|hk)}"] }
+                { "type": "urltest", "tag": "香港节点", "outbounds": [" { (?i)(港|hk) } "] }
             ],
-            "outbounds": [
+            "policy_groups": [
                 { "type": "direct", "tag": "直连" }
             ]
         });
@@ -341,7 +356,7 @@ mod tests {
                 { "type": "selector", "tag": "My 节点", "outbounds": ["{My-}"] },
                 { "type": "urltest", "tag": "ALL", "outbounds": ["{.*}"] }
             ],
-            "outbounds": [
+            "policy_groups": [
                 { "type": "direct", "tag": "直连" }
             ]
         });
@@ -362,7 +377,7 @@ mod tests {
             "node_groups": [
                 { "type": "selector", "tag": "香港节点", "outbounds": ["{(?i)hk}"] }
             ],
-            "outbounds": [
+            "policy_groups": [
                 { "type": "direct", "tag": "直连" }
             ]
         });
@@ -376,25 +391,12 @@ mod tests {
     }
 
     #[test]
-    fn test_synthesizes_direct_when_no_direct_outbound_exists() {
-        let template = json!({
-            "node_groups": [
-                { "type": "selector", "tag": "g", "outbounds": ["{nomatch}"] }
-            ]
-        });
-        let expansion = expand_profile(&template, &[vless("HK-01")]);
-        assert_eq!(tags_of(&expansion.config["outbounds"][0]), vec!["direct"]);
-        assert_eq!(outbound_tags(&expansion.config), vec!["g", "direct"]);
-        assert_eq!(expansion.config["outbounds"][1]["type"], "direct");
-    }
-
-    #[test]
     fn test_invalid_regex_is_treated_as_zero_matches() {
         let template = json!({
             "node_groups": [
                 { "type": "urltest", "tag": "g", "outbounds": ["{[}"] }
             ],
-            "outbounds": [
+            "policy_groups": [
                 { "type": "direct", "tag": "直连" }
             ]
         });
@@ -404,86 +406,63 @@ mod tests {
     }
 
     #[test]
-    fn test_keeps_literals_and_appends_referenced_source_nodes() {
-        let template = json!({
-            "policy_groups": [
-                { "type": "selector", "tag": "默认策略", "outbounds": ["香港节点", "直连"] }
-            ],
-            "node_groups": [
-                { "type": "selector", "tag": "香港节点", "outbounds": ["HK-01"] }
-            ],
-            "outbounds": [
-                { "type": "direct", "tag": "直连" }
-            ]
-        });
-        let expansion = expand_profile(&template, &[vless("HK-01"), vless("JP-01")]);
-        assert_eq!(
-            tags_of(&expansion.config["outbounds"][0]),
-            vec!["香港节点", "直连"]
-        );
-        assert_eq!(tags_of(&expansion.config["outbounds"][1]), vec!["HK-01"]);
-        assert_eq!(
-            outbound_tags(&expansion.config),
-            vec!["默认策略", "香港节点", "直连", "HK-01"]
-        );
-        assert_eq!(expansion.used_count, 0);
-    }
-
-    #[test]
-    fn test_does_not_overwrite_existing_outbound_with_same_tag() {
+    fn test_disambiguates_node_colliding_with_group_tag() {
         let template = json!({
             "node_groups": [
                 { "type": "selector", "tag": "HK-01", "outbounds": ["{(?i)hk}"] }
             ],
-            "outbounds": [
+            "policy_groups": [
                 { "type": "direct", "tag": "直连" }
             ]
         });
         let expansion = expand_profile(&template, &[vless("HK-01")]);
-        assert_eq!(tags_of(&expansion.config["outbounds"][0]), vec!["HK-01"]);
-        assert_eq!(outbound_tags(&expansion.config), vec!["HK-01", "直连"]);
+        assert_eq!(tags_of(&expansion.config["outbounds"][0]), vec!["HK-01-2"]);
+        assert_eq!(
+            outbound_tags(&expansion.config),
+            vec!["HK-01", "直连", "HK-01-2"]
+        );
         assert_eq!(expansion.config["outbounds"][0]["type"], "selector");
+        assert_eq!(expansion.config["outbounds"][2]["type"], "vless");
     }
 
     #[test]
-    fn test_mixed_placeholder_keeps_literal_without_extra_fallback() {
-        let template = json!({
-            "node_groups": [
-                { "type": "selector", "tag": "g", "outbounds": ["{(?i)hk}", "直连"] }
-            ],
-            "outbounds": [
-                { "type": "direct", "tag": "直连" }
-            ]
-        });
-        let expansion = expand_profile(&template, &[vless("JP-01")]);
-        assert_eq!(tags_of(&expansion.config["outbounds"][0]), vec!["直连"]);
-    }
-
-    #[test]
-    fn test_first_seen_node_tag_wins() {
+    fn test_disambiguates_duplicate_node_tags_across_sources() {
         let template = json!({
             "node_groups": [
                 { "type": "urltest", "tag": "ALL", "outbounds": ["{.*}"] }
+            ],
+            "policy_groups": [
+                { "type": "direct", "tag": "直连" }
             ]
         });
         let first = json!({ "type": "vless", "tag": "HK-01", "server": "first.example" });
         let second = json!({ "type": "trojan", "tag": "HK-01", "server": "second.example" });
         let expansion = expand_profile(&template, &[first, second]);
-        let appended = expansion.config["outbounds"]
+        let appended_first = expansion.config["outbounds"]
             .as_array()
             .unwrap()
             .iter()
             .find(|o| o["tag"] == "HK-01")
             .unwrap();
-        assert_eq!(appended["type"], "vless");
-        assert_eq!(appended["server"], "first.example");
-        assert_eq!(expansion.total_nodes, 1);
+        let appended_second = expansion.config["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "HK-01-2")
+            .unwrap();
+        assert_eq!(appended_first["type"], "vless");
+        assert_eq!(appended_first["server"], "first.example");
+        assert_eq!(appended_second["type"], "trojan");
+        assert_eq!(appended_second["server"], "second.example");
+        assert_eq!(expansion.total_nodes, 2);
+        assert_eq!(expansion.used_count, 2);
     }
 
     #[test]
     fn test_expands_rule_sets_into_route_rule_set() {
         let template = json!({
-            "outbounds": [{ "type": "direct", "tag": "直连" }],
+            "policy_groups": [{ "type": "direct", "tag": "直连" }],
+            "node_groups": [{ "type": "urltest", "tag": "ALL", "outbounds": ["{.*}"] }],
             "rule_sets": [
                 {
                     "type": "remote",
@@ -511,6 +490,8 @@ mod tests {
     #[test]
     fn test_compiles_rule_source_detours_into_http_clients() {
         let template = json!({
+            "policy_groups": [{ "type": "direct", "tag": "直连" }],
+            "node_groups": [{ "type": "urltest", "tag": "ALL", "outbounds": ["{.*}"] }],
             "rule_sets": [
                 {
                     "type": "remote",
@@ -564,19 +545,13 @@ mod tests {
                 .get("name")
                 .is_none()
         );
-        assert!(
-            expansion.config.get("http_clients").unwrap()[0]
-                .get("download_detour")
-                .is_none()
-        );
     }
 
     #[test]
-    fn test_omits_http_clients_without_rule_sources_and_drops_block() {
+    fn test_omits_http_clients_without_rule_sources() {
         let template = json!({
             "policy_groups": [
                 { "type": "direct", "tag": "直连" },
-                { "type": "block", "tag": "block" },
                 { "type": "selector", "tag": "默认策略", "outbounds": ["直连"] }
             ],
             "dns": { "strategy": "ipv4_only" }
@@ -588,15 +563,15 @@ mod tests {
         assert!(expansion.config.get("route").is_none());
         assert_eq!(outbound_tags(&expansion.config), vec!["默认策略", "直连"]);
     }
+
     #[test]
-    fn test_expands_with_direct_in_policy_groups_and_no_base_outbounds() {
+    fn test_expands_with_direct_in_policy_groups() {
         let template = json!({
             "node_groups": [
                 { "type": "urltest", "tag": "香港节点", "outbounds": ["{(?i)(港|hk)}"] }
             ],
             "policy_groups": [
                 { "type": "direct", "tag": "直连" },
-                { "type": "block", "tag": "block" },
                 { "type": "selector", "tag": "默认策略", "outbounds": ["香港节点", "直连"] }
             ]
         });

@@ -10,10 +10,52 @@
   import Copy from 'lucide-svelte/icons/copy';
   import Check from 'lucide-svelte/icons/check';
   import Boxes from 'lucide-svelte/icons/boxes';
+  import Eye from 'lucide-svelte/icons/eye';
+  import X from 'lucide-svelte/icons/x';
   import Drawer from '../components/Drawer.svelte';
 
   let saving = $state(false);
   let copiedId = $state('');
+  let compiledDialogEl = $state(null);
+  let prevCompiledFocus = null;
+  let compiledModal = $state({
+    open: false,
+    profile: null,
+    loading: false,
+    error: '',
+    result: null,
+  });
+
+  $effect(() => {
+    if (compiledModal.open) {
+      prevCompiledFocus = document.activeElement;
+      if (
+        compiledDialogEl &&
+        typeof compiledDialogEl.showModal === 'function' &&
+        !compiledDialogEl.open
+      ) {
+        compiledDialogEl.showModal();
+      }
+    } else {
+      if (
+        compiledDialogEl &&
+        typeof compiledDialogEl.close === 'function' &&
+        compiledDialogEl.open
+      ) {
+        compiledDialogEl.close();
+      }
+      if (
+        prevCompiledFocus &&
+        'focus' in prevCompiledFocus &&
+        typeof prevCompiledFocus.focus === 'function'
+      ) {
+        try {
+          prevCompiledFocus.focus();
+        } catch {}
+        prevCompiledFocus = null;
+      }
+    }
+  });
 
   let drawerOpen = $derived(store.creatingProfile || !!store.selectedProfileId);
   let published = $derived(store.selectedProfile);
@@ -92,7 +134,7 @@
     if (!published || dirty) return;
     const name = published.name || '这条订阅';
     const ok = await store.confirm({
-      title: '重置订阅链接',
+      title: '重置订阅',
       message: `重置「${name}」的链接？旧链接立刻失效。`,
       tone: 'warning',
       confirmText: '重置',
@@ -106,6 +148,27 @@
     } catch (err) {
       store.profileSaveError = err.message || String(err);
     }
+  }
+
+  async function openCompiledView(item) {
+    if (!item?.id) return;
+    compiledModal = { open: true, profile: item, loading: true, error: '', result: null };
+    try {
+      const payload = await store.fetchCompiledProfile(item.id);
+      compiledModal = { open: true, profile: item, loading: false, error: '', result: payload };
+    } catch (err) {
+      compiledModal = {
+        open: true,
+        profile: item,
+        loading: false,
+        error: err.message || String(err),
+        result: null,
+      };
+    }
+  }
+
+  function closeCompiledView() {
+    compiledModal = { open: false, profile: null, loading: false, error: '', result: null };
   }
 
   async function handleDeleteProfile(target) {
@@ -157,7 +220,7 @@
     <div
       class="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800 bg-slate-900/70 px-3.5 py-2.5 text-xs text-slate-300"
     >
-      <span>先准备至少一份配置模板和一个节点源，才能创建订阅链接。</span>
+      <span>先准备至少一份配置模板和一个节点源，才能创建订阅。</span>
       <div class="flex items-center gap-2">
         {#if store.templates.length === 0}
           <button
@@ -229,7 +292,7 @@
               <p class="truncate font-mono text-xs text-slate-500 pt-0.5">{item.publicUrl}</p>
             {/if}
           </div>
-          <div class="flex shrink-0 gap-2 items-center">
+          <div class="flex flex-wrap shrink-0 gap-2 items-center">
             <button
               type="button"
               onclick={() => copyPublished(item)}
@@ -242,6 +305,14 @@
                 <Copy size={13} aria-hidden="true" />
                 <span>复制链接</span>
               {/if}
+            </button>
+            <button
+              type="button"
+              onclick={() => openCompiledView(item)}
+              class="btn btn-secondary text-xs px-2.5 py-1 flex items-center gap-1.5"
+            >
+              <Eye size={13} aria-hidden="true" />
+              <span>查看编译</span>
             </button>
             <button
               type="button"
@@ -269,7 +340,12 @@
 </div>
 
 {#if drawerOpen}
-  <Drawer title={published ? '编辑订阅' : '新建订阅'} bodyClass="space-y-6" onclose={closeDrawer}>
+  <Drawer
+    title={published ? '编辑订阅' : '新建订阅'}
+    bodyClass="space-y-6"
+    {dirty}
+    onclose={closeDrawer}
+  >
     {#if missing}
       <p class="text-sm text-slate-200">未找到这条订阅</p>
     {:else if draft}
@@ -403,6 +479,22 @@
                 <RefreshCw size={13} aria-hidden="true" />
                 <span>重置链接</span>
               </button>
+              <button
+                type="button"
+                onclick={() => openCompiledView(published)}
+                class="btn btn-secondary text-xs px-2.5 py-1 flex items-center gap-1.5"
+              >
+                <Eye size={13} aria-hidden="true" />
+                <span>查看编译</span>
+              </button>
+              <button
+                type="button"
+                onclick={() => handleDeleteProfile(published)}
+                class="btn btn-secondary btn-danger text-xs px-2.5 py-1 flex items-center gap-1.5"
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                <span>删除</span>
+              </button>
             {/if}
           </div>
           <div class="flex items-center gap-2">
@@ -426,3 +518,101 @@
     {/snippet}
   </Drawer>
 {/if}
+
+<dialog
+  bind:this={compiledDialogEl}
+  oncancel={(e) => {
+    e.preventDefault();
+    closeCompiledView();
+  }}
+  onclick={(e) => {
+    if (e.target === compiledDialogEl) closeCompiledView();
+  }}
+  aria-label="查看编译配置"
+  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none overscroll-contain border-0 bg-transparent p-4 text-slate-100 backdrop:bg-black/75 open:flex open:items-center open:justify-center"
+>
+  {#if compiledModal.open}
+    <div
+      class="bg-slate-900 border border-slate-700 rounded-lg w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden"
+    >
+      <div class="flex items-center justify-between px-4 py-3 border-b border-slate-800">
+        <div>
+          <h3 class="text-sm font-semibold text-slate-100">
+            编译配置 — {compiledModal.profile?.name || '订阅'}
+          </h3>
+          <p class="text-[11px] text-slate-400">
+            实时展开模板规则、节点分组与绑定节点源后的 sing-box 1.14 JSON 配置
+          </p>
+        </div>
+        <button
+          type="button"
+          onclick={closeCompiledView}
+          class="btn btn-secondary text-xs px-2 py-1"
+          aria-label="关闭"
+        >
+          <X size={13} aria-hidden="true" />
+          <span>关闭</span>
+        </button>
+      </div>
+      <div class="p-4 space-y-3 overflow-y-auto flex-1 text-xs">
+        {#if compiledModal.loading}
+          <div class="py-12 text-center text-slate-400 font-mono">正在获取编译结果…</div>
+        {:else if compiledModal.error}
+          <div class="rounded border border-rose-800/70 bg-rose-950/40 p-3 text-rose-200">
+            获取编译结果失败：{compiledModal.error}
+          </div>
+        {:else if compiledModal.result}
+          {@const compiled = compiledModal.result}
+          {#if compiled.singBoxCheck}
+            {@const check = compiled.singBoxCheck}
+            <div
+              class="rounded border p-2.5 {check.available === false
+                ? 'border-slate-700 bg-slate-950/70 text-slate-300'
+                : check.ok
+                  ? 'border-emerald-800/60 bg-emerald-950/40 text-emerald-200'
+                  : 'border-rose-800/70 bg-rose-950/50 text-rose-200'}"
+            >
+              {#if check.available === false}
+                <span>环境未安装 sing-box，已跳过 CLI `sing-box check` 校验。</span>
+              {:else if check.ok}
+                <span>`sing-box check` 校验通过。</span>
+              {:else}
+                <div class="space-y-1">
+                  <div class="font-semibold">`sing-box check` 校验失败：</div>
+                  {#if check.stderr}
+                    <pre
+                      class="text-[11px] font-mono whitespace-pre-wrap break-all">{check.stderr}</pre>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/if}
+
+          {#if compiled.matchedMap && Object.keys(compiled.matchedMap).length > 0}
+            <div class="rounded border border-slate-800 bg-slate-950/60 p-3 space-y-1.5">
+              <div class="font-medium text-slate-300">节点分组命中映射：</div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono text-[11px]">
+                {#each Object.entries(compiled.matchedMap) as [groupTag, matched]}
+                  <div class="rounded border border-slate-800 bg-slate-900/70 px-2.5 py-1.5">
+                    <span class="text-slate-200 font-semibold">{groupTag}</span>
+                    <span class="text-slate-400"> → {matched.length} 个节点</span>
+                  </div>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          <div class="space-y-1">
+            <div class="font-medium text-slate-300">编译输出 JSON：</div>
+            <pre
+              class="rounded border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] text-slate-200 overflow-x-auto">{JSON.stringify(
+                compiled.config ?? compiled,
+                null,
+                2,
+              )}</pre>
+          </div>
+        {/if}
+      </div>
+    </div>
+  {/if}
+</dialog>
