@@ -15,6 +15,7 @@ const SKIP_OUTBOUND_TYPES: &[&str] = &[
     "block",
     "dns",
     "compatible",
+    "wireguard",
 ];
 
 pub fn parse_subscription(input: &str) -> Result<Vec<Value>, String> {
@@ -312,10 +313,11 @@ mod tests {
 
     #[test]
     fn test_uniquifies_duplicate_tags() {
-        let list = "vless://u@a.example:443#dup\nvless://u@b.example:443#dup\n";
+        let list = "vless://u@a.example:443#dup\nvless://u@b.example:443#dup-2\nvless://u@c.example:443#dup\n";
         let nodes = parse_subscription(list).unwrap();
         assert_eq!(nodes[0]["tag"], "dup");
         assert_eq!(nodes[1]["tag"], "dup-2");
+        assert_eq!(nodes[2]["tag"], "dup-3");
     }
 
     #[test]
@@ -403,6 +405,23 @@ mod tests {
         assert_eq!(node["server_port"], 443);
         assert_eq!(node["server_ports"], json!(["10000:20000", "30000:40000"]));
         assert_eq!(node["tls"]["alpn"], json!(["h3"]));
+    }
+
+    #[test]
+    fn test_hysteria2_keeps_tls_even_when_security_none() {
+        let uri =
+            "hysteria2://hy2pass@jp.example.com:8443?security=none&sni=jp.example.com#hy2-tls";
+        let node = parse_uri(uri).unwrap();
+        assert_eq!(node["tls"]["enabled"], true);
+    }
+
+    #[test]
+    fn test_ss_uot_and_smux_prefers_uot_over_multiplex() {
+        let userinfo = b64("aes-256-gcm:password");
+        let uri = format!("ss://{userinfo}@192.168.100.1:8388?uot=1&protocol=smux#ss-uot");
+        let node = parse_uri(&uri).unwrap();
+        assert_eq!(node["udp_over_tcp"]["enabled"], true);
+        assert!(node.get("multiplex").is_none());
     }
 
     #[test]
@@ -548,9 +567,7 @@ proxies:
             "obfs=http;obfs-host=download.windowsupdate.com"
         );
         assert_eq!(nodes[0]["udp_over_tcp"]["enabled"], true);
-        assert_eq!(nodes[0]["multiplex"]["enabled"], true);
-        assert_eq!(nodes[0]["multiplex"]["protocol"], "smux");
-        assert_eq!(nodes[0]["multiplex"]["max_streams"], 16);
+        assert!(nodes[0].get("multiplex").is_none());
     }
 
     #[test]

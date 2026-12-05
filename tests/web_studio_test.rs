@@ -626,11 +626,14 @@ async fn test_templates_crud_persist_and_schema_validation() {
     let bad_targets = json!({
         "name": "坏策略组",
         "content": {
-            "policy_groups": [{
-                "type": "selector",
-                "tag": "默认策略",
-                "outbounds": [1, 2]
-            }]
+            "policy_groups": [
+                { "type": "direct", "tag": "直连" },
+                {
+                    "type": "selector",
+                    "tag": "默认策略",
+                    "outbounds": [1, 2]
+                }
+            ]
         }
     });
     let (status, err) = json_body(
@@ -669,14 +672,18 @@ async fn test_templates_crud_persist_and_schema_validation() {
             "node_groups": [
                 { "type": "urltest", "tag": "香港节点", "outbounds": ["{(?i)(港|hk)}"] }
             ],
+            "rule_sets": [{
+                "tag": "cn",
+                "type": "remote",
+                "format": "binary",
+                "url": "https://example.com/{tag}.srs"
+            }],
             "route": {
                 "final": "默认策略",
-                "rules": [{ "protocol": "dns", "action": "hijack-dns" }],
-                "rule_set": [{
-                    "tag": "cn",
-                    "type": "remote",
-                    "url": "https://example.com/cn.json"
-                }]
+                "rules": [
+                    { "protocol": "dns", "action": "hijack-dns" },
+                    { "rule_set": ["cn"], "outbound": "直连" }
+                ]
             }
         }
     });
@@ -699,7 +706,7 @@ async fn test_templates_crud_persist_and_schema_validation() {
     assert_eq!(created["content"]["inbounds"][0]["type"], "tproxy");
     assert_eq!(created["content"]["endpoints"][0]["tag"], "ts-ep");
     assert_eq!(created["content"]["route"]["final"], "默认策略");
-    assert_eq!(created["content"]["route"]["rule_set"][0]["tag"], "cn");
+    assert_eq!(created["content"]["rule_sets"][0]["tag"], "cn");
     assert_eq!(
         created["content"]["node_groups"][0]["outbounds"][0],
         "{(?i)(港|hk)}"
@@ -741,6 +748,7 @@ async fn test_templates_crud_persist_and_schema_validation() {
         "name": "网关模板-改",
         "content": {
             "log": { "level": "info" },
+            "policy_groups": [{ "type": "direct", "tag": "直连" }],
             "node_groups": [
                 { "type": "urltest", "tag": "香港节点", "outbounds": ["{(?i)(港|香港|hk)}", "{.*}"] }
             ],
@@ -824,7 +832,10 @@ async fn test_template_update_honors_baseline_and_force() {
     let create_body = json!({
         "name": "网关模板",
         "description": "家里",
-        "content": { "log": { "level": "warn" } }
+        "content": {
+            "log": { "level": "warn" },
+            "policy_groups": [{ "type": "direct", "tag": "直连" }]
+        }
     });
     let (status, created) = json_body(
         app.clone()
@@ -844,7 +855,10 @@ async fn test_template_update_honors_baseline_and_force() {
     let stale = json!({
         "name": "被拒绝",
         "description": "家里",
-        "content": { "log": { "level": "info" } },
+        "content": {
+            "log": { "level": "info" },
+            "policy_groups": [{ "type": "direct", "tag": "直连" }]
+        },
         "baseUpdatedAt": "2000-01-01T00:00:00Z",
         "force": false
     });
@@ -914,7 +928,10 @@ async fn test_template_update_honors_baseline_and_force() {
     let matched = json!({
         "name": "网关模板-改",
         "description": "家里",
-        "content": { "log": { "level": "info" } },
+        "content": {
+            "log": { "level": "info" },
+            "policy_groups": [{ "type": "direct", "tag": "直连" }]
+        },
         "baseUpdatedAt": updated_at
     });
     let (status, updated) = json_body(
@@ -935,7 +952,10 @@ async fn test_template_update_honors_baseline_and_force() {
     let forced = json!({
         "name": "强制",
         "description": "家里",
-        "content": { "log": { "level": "debug" } },
+        "content": {
+            "log": { "level": "debug" },
+            "policy_groups": [{ "type": "direct", "tag": "直连" }]
+        },
         "baseUpdatedAt": updated_at,
         "force": true
     });
@@ -967,7 +987,10 @@ async fn test_template_update_honors_baseline_and_force() {
 
     let unconditional = json!({
         "name": "无基准",
-        "content": { "log": { "level": "warn" } }
+        "content": {
+            "log": { "level": "warn" },
+            "policy_groups": [{ "type": "direct", "tag": "直连" }]
+        }
     });
     let (status, replaced) = json_body(
         app.clone()
@@ -997,7 +1020,10 @@ async fn test_concurrent_template_saves_with_the_same_baseline_one_conflicts() {
                 Body::from(
                     json!({
                         "name": "并发",
-                        "content": { "log": { "level": "warn" } }
+                        "content": {
+                            "log": { "level": "warn" },
+                            "policy_groups": [{ "type": "direct", "tag": "直连" }]
+                        }
                     })
                     .to_string(),
                 ),
@@ -1012,12 +1038,18 @@ async fn test_concurrent_template_saves_with_the_same_baseline_one_conflicts() {
     let uri = format!("/api/templates/{id}");
     let left_body = json!({
         "name": "左边",
-        "content": { "log": { "level": "info" } },
+        "content": {
+            "log": { "level": "info" },
+            "policy_groups": [{ "type": "direct", "tag": "直连" }]
+        },
         "baseUpdatedAt": updated_at,
     });
     let right_body = json!({
         "name": "右边",
-        "content": { "log": { "level": "debug" } },
+        "content": {
+            "log": { "level": "debug" },
+            "policy_groups": [{ "type": "direct", "tag": "直连" }]
+        },
         "baseUpdatedAt": updated_at,
     });
     let (left, right) = tokio::join!(
@@ -1275,13 +1307,77 @@ async fn test_profiles_crud_preview_and_public_subscription() {
         .oneshot(
             Request::builder()
                 .uri(format!("/sub/{token}"))
-                .header(header::IF_NONE_MATCH, etag)
+                .header(header::IF_NONE_MATCH, &etag)
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+
+    let weak_not_modified = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/sub/{token}"))
+                .header(header::IF_NONE_MATCH, format!("W/{etag}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(weak_not_modified.status(), StatusCode::NOT_MODIFIED);
+
+    let (status, fetched_profile) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "GET",
+                &format!("/api/profiles/{profile_id}"),
+                Body::empty(),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{fetched_profile}");
+    assert_eq!(fetched_profile["id"], profile_id);
+
+    let (status, compiled_preview) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "GET",
+                &format!("/api/profiles/{profile_id}/compiled"),
+                Body::empty(),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{compiled_preview}");
+    assert_eq!(compiled_preview["totalNodes"], 2);
+    assert_eq!(compiled_preview["usedCount"], 1);
+    assert!(compiled_preview["config"]["outbounds"].is_array());
+
+    let (status, tpl_preview) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "POST",
+                &format!("/api/templates/{template_id}/preview"),
+                Body::from(
+                    json!({
+                        "sourceIds": [source_id],
+                        "check": true
+                    })
+                    .to_string(),
+                ),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{tpl_preview}");
+    assert_eq!(tpl_preview["usedCount"], 1);
+    assert!(tpl_preview["singBoxCheck"].is_object());
 
     let missing_sub = app
         .clone()
@@ -1535,7 +1631,7 @@ async fn test_relational_guards_prevent_dangling_template_and_empty_profile_sour
     let src1_payload = json!({
         "name": "节点源1",
         "type": "manual",
-        "nodes": [{ "type": "direct", "tag": "node-1" }]
+        "nodes": [{ "type": "vless", "tag": "node-1", "server": "1.example.com", "server_port": 443 }]
     });
     let (status, src1) = json_body(
         app.clone()
@@ -1554,7 +1650,7 @@ async fn test_relational_guards_prevent_dangling_template_and_empty_profile_sour
     let src2_payload = json!({
         "name": "节点源2",
         "type": "manual",
-        "nodes": [{ "type": "direct", "tag": "node-2" }]
+        "nodes": [{ "type": "vless", "tag": "node-2", "server": "2.example.com", "server_port": 443 }]
     });
     let (status, src2) = json_body(
         app.clone()
@@ -1693,6 +1789,7 @@ async fn test_relational_guards_prevent_dangling_template_and_empty_profile_sour
         "name": "多规则源模板",
         "content": {
             "policy_groups": [{ "type": "direct", "tag": "直连" }],
+            "node_groups": [{ "type": "urltest", "tag": "ALL", "outbounds": ["{.*}"] }],
             "rule_sets": [
                 {
                     "name": "SagerNet GeoSite",
@@ -1786,6 +1883,7 @@ async fn test_ruleset_presets_and_template_rule_sets_flow() {
         "name": "规则集解耦模板",
         "content": {
             "policy_groups": [{ "type": "direct", "tag": "直连" }],
+            "node_groups": [{ "type": "urltest", "tag": "ALL", "outbounds": ["{.*}"] }],
             "rule_sets": [
                 {
                     "type": "remote",
@@ -1857,10 +1955,28 @@ async fn test_ruleset_presets_and_template_rule_sets_flow() {
     );
 
     // 5. Create source and profile to test expansion into route.rule_set
+    let invalid_node_source = json!({
+        "name": "非法节点源",
+        "type": "manual",
+        "nodes": [{ "type": "direct", "tag": "direct" }]
+    });
+    let (status, _) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "POST",
+                "/api/sources",
+                Body::from(invalid_node_source.to_string()),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
     let source_body = json!({
         "name": "测试源",
         "type": "manual",
-        "nodes": [{ "type": "direct", "tag": "direct" }]
+        "nodes": [{ "type": "vless", "tag": "HK-01", "server": "hk.example.com", "server_port": 443 }]
     });
     let (status, source) = json_body(
         app.clone()
@@ -1921,10 +2037,7 @@ async fn test_ruleset_presets_and_template_rule_sets_flow() {
 
 #[tokio::test]
 async fn test_sing_box_accepts_compiled_config_without_deprecated_warnings() {
-    let sing_box = PathBuf::from("/opt/homebrew/bin/sing-box");
-    if !sing_box.exists() {
-        return;
-    }
+    let sing_box = find_sing_box_in_path();
     let dir = temp_work_dir();
     let config_path = dir.join("compiled.json");
     let detour_path = dir.join("detour.json");
@@ -1935,7 +2048,7 @@ async fn test_sing_box_accepts_compiled_config_without_deprecated_warnings() {
         br#"{"version":4,"rules":[{"domain_suffix":["example.com"]}]}"#,
     )
     .unwrap();
-    let compiled = json!({
+    let template = json!({
         "log": { "level": "warn" },
         "dns": {
             "servers": [
@@ -1946,24 +2059,42 @@ async fn test_sing_box_accepts_compiled_config_without_deprecated_warnings() {
             "strategy": "ipv4_only"
         },
         "inbounds": [{ "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 2080 }],
-        "outbounds": [
-            { "type": "selector", "tag": "ALL", "outbounds": ["直连"] },
-            { "type": "direct", "tag": "直连" }
+        "policy_groups": [
+            { "type": "direct", "tag": "直连" },
+            { "type": "selector", "tag": "默认策略", "outbounds": ["ALL", "直连"] }
         ],
-        "http_clients": [{ "tag": "http-ALL", "detour": "ALL" }],
+        "node_groups": [
+            { "type": "urltest", "tag": "ALL", "outbounds": ["{.*}"] }
+        ],
+        "rule_sets": [{
+            "type": "local",
+            "tag": "cn",
+            "format": "source",
+            "path": rule_set_path
+        }],
         "route": {
             "default_domain_resolver": "dns_resolver",
-            "default_http_client": "http-ALL",
             "rules": [{ "rule_set": ["cn"], "outbound": "直连" }],
-            "rule_set": [{
-                "type": "local",
-                "tag": "cn",
-                "format": "source",
-                "path": rule_set_path
-            }],
-            "final": "直连"
+            "final": "默认策略"
         }
     });
+    let compiled = canto::web::studio::expand::expand_profile(
+        &template,
+        &[json!({
+            "type": "shadowsocks",
+            "tag": "HK-01",
+            "server": "127.0.0.1",
+            "server_port": 8388,
+            "method": "aes-256-gcm",
+            "password": "secret"
+        })],
+    )
+    .config;
+    canto::web::studio::model::validate_template_content(&template).unwrap();
+    let Some(sing_box) = sing_box else {
+        let _ = std::fs::remove_dir_all(dir);
+        return;
+    };
     let remote_rule_set = json!({
         "type": "remote",
         "tag": ["cn"],
@@ -2479,13 +2610,11 @@ async fn test_subscription_compilation_consumes_only_effective_nodes_and_falls_b
         "name": "模板",
         "content": {
             "policy_groups": [
+                { "type": "direct", "tag": "直连" },
                 { "type": "selector", "tag": "默认策略", "outbounds": ["香港节点", "直连"] }
             ],
             "node_groups": [
                 { "type": "urltest", "tag": "香港节点", "outbounds": ["{(?i)hk}"] }
-            ],
-            "outbounds": [
-                { "type": "direct", "tag": "直连" }
             ]
         }
     });
@@ -2741,13 +2870,11 @@ async fn test_source_rename_rules_and_prefix_pipeline_crud_and_compilation() {
         "name": "清洗测试模板",
         "content": {
             "policy_groups": [
+                { "type": "direct", "tag": "直连" },
                 { "type": "selector", "tag": "默认策略", "outbounds": ["香港分组", "直连"] }
             ],
             "node_groups": [
                 { "type": "urltest", "tag": "香港分组", "outbounds": ["{(?i)香港}"] }
-            ],
-            "outbounds": [
-                { "type": "direct", "tag": "直连" }
             ]
         }
     });
@@ -2960,13 +3087,11 @@ async fn test_source_single_node_custom_rename_crud_refresh_and_compilation() {
         "name": "Custom Tag Template",
         "content": {
             "policy_groups": [
+                { "type": "direct", "tag": "直连" },
                 { "type": "selector", "tag": "默认策略", "outbounds": ["香港分组", "直连"] }
             ],
             "node_groups": [
                 { "type": "urltest", "tag": "香港分组", "outbounds": ["{(?i)香港}"] }
-            ],
-            "outbounds": [
-                { "type": "direct", "tag": "直连" }
             ]
         }
     });
@@ -3051,4 +3176,11 @@ async fn test_source_single_node_custom_rename_crud_refresh_and_compilation() {
     assert_eq!(refreshed["customTags"]["HK-Old-Missing"], "已下线节点");
 
     let _ = std::fs::remove_dir_all(dir);
+}
+
+fn find_sing_box_in_path() -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|dir| dir.join("sing-box"))
+        .find(|candidate| candidate.is_file())
 }

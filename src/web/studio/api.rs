@@ -132,8 +132,26 @@ pub async fn create_source(
         custom_tags: normalize_custom_tags(req.custom_tags),
     };
 
+    if source.kind == SourceKind::Subscription {
+        let Some(url) = source.url.as_deref() else {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "subscription source requires a url",
+            );
+        };
+        if !is_http_url(url) {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "subscription url must start with http:// or https://",
+            );
+        }
+    }
+
     if let Some(nodes) = req.nodes.filter(|nodes| !nodes.is_empty()) {
-        source.mark_active(nodes);
+        match validate_and_normalize_nodes(nodes) {
+            Ok(valid) => source.mark_active(valid),
+            Err(err) => return json_error(StatusCode::BAD_REQUEST, &err),
+        }
     } else if let Err(err) = state.source_manager.ingest(&mut source).await {
         return json_error(StatusCode::BAD_REQUEST, &err);
     }
@@ -225,7 +243,10 @@ pub async fn update_source(
     }
 
     if let Some(nodes) = req.nodes {
-        source.mark_active(nodes);
+        match validate_and_normalize_nodes(nodes) {
+            Ok(valid) => source.mark_active(valid),
+            Err(err) => return json_error(StatusCode::BAD_REQUEST, &err),
+        }
     } else {
         match source.kind {
             SourceKind::Subscription => {
@@ -594,6 +615,103 @@ pub async fn delete_profile(State(state): State<WebState>, Path(id): Path<String
     }
 }
 
+pub async fn get_profile(State(state): State<WebState>, Path(id): Path<String>) -> Response {
+    match state.profiles.get(&id).await {
+        Some(profile) => (
+            StatusCode::OK,
+            Json(profile.with_public_url(&state.settings.resolve_public_url())),
+        )
+            .into_response(),
+        None => json_error(StatusCode::NOT_FOUND, "profile not found"),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewTemplateRequest {
+    pub content: Option<Value>,
+    #[serde(default)]
+    pub source_ids: Vec<String>,
+    #[serde(default)]
+    pub check: bool,
+}
+
+pub async fn preview_template(
+    State(state): State<WebState>,
+    Path(id): Path<String>,
+    Json(req): Json<PreviewTemplateRequest>,
+) -> Response {
+    let content = match req.content {
+        Some(content) => content,
+        None => {
+            let Some(template) = state.templates.get(&id).await else {
+                return json_error(StatusCode::NOT_FOUND, "template not found");
+            };
+            template.content
+        }
+    };
+    if let Err(err) = validate_template_content(&content) {
+        return json_error(StatusCode::BAD_REQUEST, &err);
+    }
+
+    let source_ids = unique_ids(&req.source_ids);
+    let compiled = match state.compiler.preview_template(&content, &source_ids).await {
+        Ok(compiled) => compiled,
+        Err(err) => {
+            let (status, msg) = compile_error_response(err);
+            return json_error(status, &msg);
+        }
+    };
+    let sing_box_check = if req.check {
+        Some(run_sing_box_check(&compiled.raw_bytes).await)
+    } else {
+        None
+    };
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "config": compiled.config,
+            "matchedMap": compiled.matched_map,
+            "totalNodes": compiled.total_nodes,
+            "usedCount": compiled.used_count,
+            "etag": compiled.etag,
+            "singBoxCheck": sing_box_check,
+        })),
+    )
+        .into_response()
+}
+
+pub async fn get_profile_compiled(
+    State(state): State<WebState>,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(profile) = state.profiles.get(&id).await else {
+        return json_error(StatusCode::NOT_FOUND, "profile not found");
+    };
+    match state.compiler.compile(&profile).await {
+        Ok(compiled) => {
+            let sing_box_check = run_sing_box_check(&compiled.raw_bytes).await;
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "config": compiled.config,
+                    "matchedMap": compiled.matched_map,
+                    "totalNodes": compiled.total_nodes,
+                    "usedCount": compiled.used_count,
+                    "etag": compiled.etag,
+                    "singBoxCheck": sing_box_check,
+                })),
+            )
+                .into_response()
+        }
+        Err(err) => {
+            let (status, msg) = compile_error_response(err);
+            json_error(status, &msg)
+        }
+    }
+}
+
 pub async fn get_subscription(
     State(state): State<WebState>,
     Path(token): Path<String>,
@@ -604,7 +722,7 @@ pub async fn get_subscription(
             if headers
                 .get(header::IF_NONE_MATCH)
                 .and_then(|value| value.to_str().ok())
-                == Some(compiled.etag.as_str())
+                .is_some_and(|header_val| etag_matches(header_val, &compiled.etag))
             {
                 return StatusCode::NOT_MODIFIED.into_response();
             }
@@ -618,6 +736,123 @@ pub async fn get_subscription(
         Err(err) => {
             let (status, msg) = compile_error_response(err);
             json_error(status, &msg)
+        }
+    }
+}
+
+fn etag_matches(header_val: &str, expected: &str) -> bool {
+    header_val.split(',').any(|candidate| {
+        let trimmed = candidate.trim();
+        let normalized = trimmed.strip_prefix("W/").unwrap_or(trimmed).trim();
+        normalized == "*" || normalized == expected
+    })
+}
+
+fn validate_and_normalize_nodes(nodes: Vec<Value>) -> Result<Vec<Value>, String> {
+    const NON_PROXY_TYPES: &[&str] = &[
+        "selector",
+        "urltest",
+        "direct",
+        "block",
+        "dns",
+        "compatible",
+        "wireguard",
+    ];
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(nodes.len());
+
+    for mut node in nodes {
+        let Some(obj) = node.as_object_mut() else {
+            return Err("nodes entries must be objects".to_string());
+        };
+        let typ = obj
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if typ.is_empty() {
+            return Err("node entries must have a non-empty type".to_string());
+        }
+        if NON_PROXY_TYPES.contains(&typ) {
+            return Err(format!("node type '{typ}' is not a valid proxy outbound"));
+        }
+        let tag = obj
+            .get("tag")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        if tag.is_empty() {
+            return Err("node entries must have a non-empty tag".to_string());
+        }
+
+        let count = seen.entry(tag.clone()).or_insert(0);
+        *count += 1;
+        let final_tag = if *count == 1 && !used.contains(&tag) {
+            used.insert(tag.clone());
+            tag
+        } else {
+            let mut suffix_idx = if *count == 1 { 2 } else { *count };
+            loop {
+                let candidate = format!("{tag}-{suffix_idx}");
+                if !used.contains(&candidate) {
+                    used.insert(candidate.clone());
+                    break candidate;
+                }
+                suffix_idx += 1;
+            }
+        };
+        obj.insert("tag".to_string(), Value::String(final_tag));
+        out.push(node);
+    }
+
+    Ok(out)
+}
+
+async fn run_sing_box_check(raw_bytes: &[u8]) -> Value {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!(
+        "canto_studio_check_{}_{}.json",
+        std::process::id(),
+        nanos
+    ));
+    if let Err(err) = tokio::fs::write(&path, raw_bytes).await {
+        return json!({
+            "available": false,
+            "ok": null,
+            "stderr": format!("failed to stage config: {err}")
+        });
+    }
+
+    let output = tokio::process::Command::new("sing-box")
+        .args(["check", "-c"])
+        .arg(&path)
+        .output()
+        .await;
+    let _ = tokio::fs::remove_file(&path).await;
+
+    match output {
+        Ok(res) => {
+            let stderr = String::from_utf8_lossy(&res.stderr).trim().to_string();
+            json!({
+                "available": true,
+                "ok": res.status.success(),
+                "stderr": if stderr.is_empty() { Value::Null } else { Value::String(stderr) }
+            })
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            json!({ "available": false, "ok": null, "stderr": null })
+        }
+        Err(err) => {
+            json!({
+                "available": false,
+                "ok": null,
+                "stderr": err.to_string()
+            })
         }
     }
 }

@@ -75,22 +75,44 @@ impl ProfileCompiler {
         template_id: &str,
         source_ids: &[String],
     ) -> Result<CompiledProfile, CompileError> {
-        self.validate_refs(template_id, source_ids).await?;
+        if source_ids.is_empty() {
+            return Err(CompileError::EmptySources);
+        }
         let template = self
             .templates
             .get(template_id)
             .await
             .ok_or_else(|| CompileError::TemplateNotFound(template_id.to_string()))?;
 
+        self.compile_template_content(&template.content, source_ids)
+            .await
+    }
+
+    pub async fn preview_template(
+        &self,
+        template_content: &Value,
+        source_ids: &[String],
+    ) -> Result<CompiledProfile, CompileError> {
+        self.compile_template_content(template_content, source_ids)
+            .await
+    }
+
+    async fn compile_template_content(
+        &self,
+        template_content: &Value,
+        source_ids: &[String],
+    ) -> Result<CompiledProfile, CompileError> {
         let mut nodes = Vec::new();
         for source_id in source_ids {
-            let Some(source) = self.sources.get(source_id).await else {
-                continue;
-            };
+            let source = self
+                .sources
+                .get(source_id)
+                .await
+                .ok_or_else(|| CompileError::SourceNotFound(source_id.clone()))?;
             nodes.extend(source.effective_nodes());
         }
 
-        let expansion = expand_profile(&template.content, &nodes);
+        let expansion = expand_profile(template_content, &nodes);
         let raw_bytes = serde_json::to_vec(&expansion.config)
             .map_err(|err| CompileError::SerializationError(err.to_string()))?;
         let etag = etag_for(&raw_bytes);
@@ -180,6 +202,7 @@ mod tests {
             updated_at: None,
             content: json!({
                 "policy_groups": [
+                    { "type": "direct", "tag": "direct" },
                     {
                         "type": "selector",
                         "tag": "select",
@@ -360,13 +383,11 @@ mod tests {
             updated_at: None,
             content: json!({
                 "policy_groups": [
+                    { "type": "direct", "tag": "直连" },
                     { "type": "selector", "tag": "all", "outbounds": ["hk_group"] }
                 ],
                 "node_groups": [
                     { "type": "urltest", "tag": "hk_group", "outbounds": ["{(?i)hk}"] }
-                ],
-                "outbounds": [
-                    { "type": "direct", "tag": "直连" }
                 ]
             }),
         };

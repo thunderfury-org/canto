@@ -347,6 +347,13 @@ async fn inspect_github_branch(
     };
 
     // Git Trees API returns { "tree": [...] }, while /contents returns [...]
+    if parsed_json
+        .get("truncated")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        tracing::warn!("GitHub tree response truncated for {owner}/{repo}@{branch}:{clean_path}");
+    }
     let empty_vec = Vec::new();
     let items: &[serde_json::Value] =
         if let Some(tree_arr) = parsed_json.get("tree").and_then(|v| v.as_array()) {
@@ -478,6 +485,12 @@ async fn inspect_github_branch(
         format!("https://github.com/{owner}/{repo}/tree/{branch}/{clean_path}")
     };
 
+    let display_label = if clean_path.is_empty() {
+        repo.clone()
+    } else {
+        clean_path.clone()
+    };
+
     (
         StatusCode::OK,
         Json(InspectReleaseResponse {
@@ -485,7 +498,7 @@ async fn inspect_github_branch(
             owner,
             repo,
             tag: branch,
-            name: format!("{clean_path} ({total_rule_files} files)"),
+            name: format!("{display_label} ({total_rule_files} files)"),
             html_url,
             published_at: None,
             download_url_template_srs,
@@ -620,53 +633,71 @@ pub fn parse_ruleset_source_target(input: &str) -> Result<RulesetSourceTarget, S
     // Case 3: owner/repo#branch/subpath or owner/repo#branch
     if let Some((repo_part, branch_part)) = raw.split_once('#') {
         let segments: Vec<&str> = repo_part.split('/').collect();
-        if segments.len() == 2 && !segments[0].is_empty() && !segments[1].is_empty() {
+        if segments.len() == 2
+            && is_safe_repo_segment(segments[0])
+            && is_safe_repo_segment(segments[1])
+        {
+            let owner = segments[0].to_string();
+            let repo = segments[1].trim_end_matches(".git").to_string();
             let (branch, subpath) = match branch_part.split_once('/') {
                 Some((b, p)) => (b.to_string(), p.to_string()),
                 None => (branch_part.to_string(), "".to_string()),
             };
-            return Ok(RulesetSourceTarget::Branch {
-                owner: segments[0].to_string(),
-                repo: segments[1].to_string(),
-                branch,
-                path: subpath,
-            });
+            if is_safe_repo_segment(&branch) {
+                return Ok(RulesetSourceTarget::Branch {
+                    owner,
+                    repo,
+                    branch,
+                    path: subpath,
+                });
+            }
         }
     }
 
     // Case 4: owner/repo@tag
     if let Some((repo_part, tag_part)) = raw.split_once('@') {
         let segments: Vec<&str> = repo_part.split('/').collect();
-        if segments.len() == 2 && !segments[0].is_empty() && !segments[1].is_empty() {
+        if segments.len() == 2
+            && is_safe_repo_segment(segments[0])
+            && is_safe_repo_segment(segments[1])
+        {
+            let owner = segments[0].to_string();
+            let repo = segments[1].trim_end_matches(".git").to_string();
             // Note: if tag_part contains '/', it might be a branch with subpath, e.g. sing/geo/geosite
             if let Some((branch, subpath)) = tag_part.split_once('/') {
-                return Ok(RulesetSourceTarget::Branch {
-                    owner: segments[0].to_string(),
-                    repo: segments[1].to_string(),
-                    branch: branch.to_string(),
-                    path: subpath.to_string(),
+                if is_safe_repo_segment(branch) {
+                    return Ok(RulesetSourceTarget::Branch {
+                        owner,
+                        repo,
+                        branch: branch.to_string(),
+                        path: subpath.to_string(),
+                    });
+                }
+            } else {
+                let tag = tag_part.trim();
+                let tag_opt = if tag.is_empty() || tag == "latest" {
+                    None
+                } else if is_safe_repo_segment(tag) {
+                    Some(tag.to_string())
+                } else {
+                    return Err(format!("invalid release tag '{tag}'"));
+                };
+                return Ok(RulesetSourceTarget::Release {
+                    owner,
+                    repo,
+                    tag: tag_opt,
                 });
             }
-            let tag = tag_part.trim();
-            let tag_opt = if tag.is_empty() || tag == "latest" {
-                None
-            } else {
-                Some(tag.to_string())
-            };
-            return Ok(RulesetSourceTarget::Release {
-                owner: segments[0].to_string(),
-                repo: segments[1].to_string(),
-                tag: tag_opt,
-            });
         }
     }
 
     // Case 5: owner/repo
     let segments: Vec<&str> = raw.split('/').collect();
-    if segments.len() == 2 && !segments[0].is_empty() && !segments[1].is_empty() {
+    if segments.len() == 2 && is_safe_repo_segment(segments[0]) && is_safe_repo_segment(segments[1])
+    {
         return Ok(RulesetSourceTarget::Release {
             owner: segments[0].to_string(),
-            repo: segments[1].to_string(),
+            repo: segments[1].trim_end_matches(".git").to_string(),
             tag: None,
         });
     }
@@ -674,6 +705,16 @@ pub fn parse_ruleset_source_target(input: &str) -> Result<RulesetSourceTarget, S
     Err(format!(
         "unrecognized GitHub source target '{raw}'. Expected 'owner/repo@tag', 'https://github.com/owner/repo/tree/branch/path' or 'owner/repo#branch/path'"
     ))
+}
+
+fn is_safe_repo_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg != "."
+        && seg != ".."
+        && !seg.contains("..")
+        && !seg
+            .chars()
+            .any(|c| c.is_whitespace() || c == '?' || c == '#' || c == '\\')
 }
 
 fn json_error(status: StatusCode, message: &str) -> Response {
