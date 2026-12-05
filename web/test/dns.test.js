@@ -6,6 +6,7 @@ import {
   applyServerDraft,
   createDnsRuleDraft,
   createNewDnsRuleDraft,
+  createNewLogicalDnsRuleDraft,
   createNewServerDraft,
   createServerDraft,
   dnsRuleDraftError,
@@ -17,6 +18,8 @@ import {
   selectDnsResultMode,
   serverDraftError,
   summarizeDnsRule,
+  withDnsCacheCapacity,
+  withDnsClientSubnet,
   withDnsFinal,
   withDnsFlag,
   withDnsRules,
@@ -122,6 +125,7 @@ test('switching reject and predefined clears the other result keys', () => {
 
   const server = selectDnsResultMode(back, 'server');
   server.server = '';
+  assert.equal(dnsRuleDraftError(server), '需要选择 DNS 服务器');
   assert.deepEqual(applyDnsRuleDraft(server), { domain_keyword: ['stun.'] });
   assert.equal(applyDnsRuleDraft(server).server, undefined);
   assert.equal(applyDnsRuleDraft(server).action, undefined);
@@ -156,6 +160,33 @@ test('unknown rule fields and logical rules stay intact', () => {
     server: 'dns_direct',
   };
   assert.deepEqual(roundtrip(logical), logical);
+  const logicalSummary = summarizeDnsRule(logical);
+  assert.equal(logicalSummary.resultKind, 'server');
+  assert.equal(logicalSummary.resultText, 'dns_direct');
+
+  const routeAction = createDnsRuleDraft({
+    domain_suffix: ['a.com'],
+    action: 'route',
+    server: 'dns_direct',
+  });
+  assert.equal(routeAction.resultMode, 'server');
+  assert.equal(applyDnsRuleDraft(routeAction).action, 'route');
+
+  const routeOpts = createDnsRuleDraft({
+    domain_suffix: ['a.com'],
+    action: 'route-options',
+    disable_cache: true,
+  });
+  assert.equal(routeOpts.resultMode, 'route-options');
+  assert.deepEqual(applyDnsRuleDraft(routeOpts), {
+    domain_suffix: ['a.com'],
+    action: 'route-options',
+    disable_cache: true,
+  });
+
+  const newLogical = createNewLogicalDnsRuleDraft('dns_direct');
+  assert.equal(dnsRuleDraftError(newLogical), '');
+  assert.equal(applyDnsRuleDraft(newLogical).type, 'logical');
 
   const broken = createDnsRuleDraft(logical);
   broken.rawText = '{';
@@ -205,6 +236,20 @@ test('server draft omits empty detour and resolver and preserves unknown fields'
 
   const blank = createServerDraft({ tag: '   ', type: 'https', server: '1.1.1.1' });
   assert.equal(serverDraftError(blank), '标签不能为空');
+
+  const missingHost = createServerDraft({ tag: 'dns_doh', type: 'https', server: '' });
+  assert.ok(serverDraftError(missingHost).includes('server'));
+
+  const objResolver = {
+    tag: 'dns_doh',
+    type: 'https',
+    server: 'dns.alidns.com',
+    domain_resolver: { server: 'dns_resolver', strategy: 'ipv4_only' },
+  };
+  const objDraft = createServerDraft(objResolver);
+  assert.equal(objDraft.domainResolver, 'dns_resolver');
+  assert.deepEqual(applyServerDraft(objDraft), objResolver);
+  assert.equal(resolverIssue(objResolver, ['dns_doh', 'dns_resolver']), '');
 });
 
 test('new server defaults to https without a detour and avoids tag collisions', () => {
@@ -259,6 +304,10 @@ test('final strategy and flags do not drop servers or rules', () => {
   assert.deepEqual(moved.servers, dns.servers);
   assert.deepEqual(withDnsServers(dns, []).servers, []);
   assert.deepEqual(withDnsServers(dns, []).rules, dns.rules);
+
+  const withExtras = withDnsCacheCapacity(withDnsClientSubnet(dns, '114.114.114.114'), '4096');
+  assert.equal(withExtras.client_subnet, '114.114.114.114');
+  assert.equal(withExtras.cache_capacity, 4096);
 });
 
 test('undefined server detour resolver and duplicate tags are reported', () => {

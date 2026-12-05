@@ -176,6 +176,32 @@ test('extractNodeDetails handles Shadowsocks, WireGuard, and SSH credential fiel
   assert.ok(sshDetails.credentials.find((c) => c.key === 'password'));
   assert.ok(sshDetails.credentials.find((c) => c.key === 'private_key'));
   assert.ok(sshDetails.credentials.find((c) => c.key === 'private_key_passphrase'));
+
+  // SOCKS username & AnyTLS
+  const socksDetails = extractNodeDetails({
+    type: 'socks',
+    tag: 'Socks',
+    server: '1.1.1.1',
+    server_port: 1080,
+    username: 'alice',
+    password: 'pw',
+  });
+  assert.equal(socksDetails.protocolFields.find((f) => f.key === 'username')?.value, 'alice');
+
+  const anytlsDetails = extractNodeDetails({
+    type: 'anytls',
+    tag: 'AnyTLS',
+    server: 'a.example.com',
+    server_port: 443,
+    password: 'pw',
+    idle_session_check_interval: '30s',
+    min_idle_session: 5,
+  });
+  assert.equal(
+    anytlsDetails.protocolFields.find((f) => f.key === 'idle_session_check_interval')?.value,
+    '30s',
+  );
+  assert.equal(anytlsDetails.protocolFields.find((f) => f.key === 'min_idle_session')?.value, '5');
 });
 
 test('formatSingboxOutboundJson formats outbound with appropriate tag', () => {

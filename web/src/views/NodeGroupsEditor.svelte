@@ -11,6 +11,7 @@
     allAvailableTags = [],
     onAdd = () => {},
     onUpdate = () => {},
+    onUpdateField = null,
     onRemove = () => {},
     onMove = () => {},
     onUpdatePattern = () => {},
@@ -191,6 +192,7 @@
           isExpanded={expandedKeys[groupKey] ?? allExpanded}
           onToggleExpand={() => toggleSingleExpand(groupKey)}
           onUpdate={() => onUpdate()}
+          onUpdateField={onUpdateField ? (patch) => onUpdateField(originalIndex, patch) : null}
           onRemove={() => onRemove(originalIndex)}
           onMoveUp={() => onMove(originalIndex, originalIndex - 1)}
           onMoveDown={() => onMove(originalIndex, originalIndex + 1)}

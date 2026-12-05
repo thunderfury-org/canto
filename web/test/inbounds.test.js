@@ -72,7 +72,6 @@ test('switching inbound type strips inapplicable known keys', () => {
   assert.deepEqual(applyInboundDraft(selectInboundType(tun, 'mixed')), {
     type: 'mixed',
     tag: 'tun-in',
-    stack: 'system',
     listen_port: 1,
   });
 
@@ -81,23 +80,20 @@ test('switching inbound type strips inapplicable known keys', () => {
     tag: 'mixed-in',
     listen: '0.0.0.0',
     listen_port: 7890,
-    sniff: true,
   });
   assert.deepEqual(applyInboundDraft(selectInboundType(mixed, 'tun')), {
     type: 'tun',
     tag: 'mixed-in',
-    sniff: true,
   });
   assert.deepEqual(applyInboundDraft(selectInboundType(mixed, 'socks')), {
     type: 'socks',
     tag: 'mixed-in',
     listen: '0.0.0.0',
     listen_port: 7890,
-    sniff: true,
   });
 });
 
-test('empty tag and bad port block the draft', () => {
+test('empty tag, bad port, and sing-box 1.14 removed fields block the draft', () => {
   assert.equal(
     inboundDraftError(createInboundDraft({ type: 'mixed', tag: '  ', listen_port: 1 })),
     '标签不能为空',
@@ -115,12 +111,16 @@ test('empty tag and bad port block the draft', () => {
   assert.equal(inboundDraftError(draft), '其他字段 JSON 不合法');
   draft.otherText = '[]';
   assert.equal(inboundDraftError(draft), '其他字段必须是 JSON 对象');
-  draft.otherText = '{ "tag": "nope", "sniff": true }';
+  draft.otherText = '{ "sniff": true }';
+  assert.ok(inboundDraftError(draft).includes('sniff'));
+  draft.otherText = '{ "tls": { "acme": {} } }';
+  assert.ok(inboundDraftError(draft).includes('acme'));
+  draft.otherText = '{ "tag": "nope", "custom_flag": true }';
   assert.deepEqual(applyInboundDraft(draft), {
     type: 'mixed',
     tag: 'a',
     listen_port: 1,
-    sniff: true,
+    custom_flag: true,
   });
 });
 
@@ -143,7 +143,7 @@ test('duplicate tags are reported without blocking a valid draft', () => {
 });
 
 test('default tailscale endpoint drops an empty auth key', () => {
-  const endpoint = template.endpoints[0];
+  const endpoint = { type: 'tailscale', tag: 'ts-ep', auth_key: '', accept_routes: true };
   assert.deepEqual(applyEndpointDraft(createEndpointDraft(endpoint)), {
     type: 'tailscale',
     tag: 'ts-ep',
@@ -173,14 +173,14 @@ test('endpoint summary hides secrets', () => {
   assert.equal(JSON.stringify(wireguard).includes('priv-secret'), false);
 });
 
-test('switching endpoint type strips inapplicable known keys and keeps peers', () => {
+test('switching endpoint type strips inapplicable known keys and keeps peers in wireguard', () => {
   const tailscale = createEndpointDraft({
     type: 'tailscale',
     tag: 'ts-ep',
     auth_key: 'secret-key',
     accept_routes: true,
     peers: [{ public_key: 'abc' }],
-    hostname: 'box',
+    custom_note: 'box',
   });
   const wireguard = selectEndpointType(tailscale, 'wireguard');
   wireguard.privateKey = 'priv';
@@ -190,7 +190,7 @@ test('switching endpoint type strips inapplicable known keys and keeps peers', (
     type: 'wireguard',
     tag: 'ts-ep',
     peers: [{ public_key: 'abc' }],
-    hostname: 'box',
+    custom_note: 'box',
     private_key: 'priv',
     address: ['10.0.0.2/32'],
     listen_port: 51820,

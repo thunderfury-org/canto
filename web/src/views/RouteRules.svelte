@@ -1,29 +1,33 @@
 <script>
   import {
-    MATCH_FIELDS,
+    REJECT_METHODS,
     RESULT_MODES,
-    summarizeRouteRule,
-    resultTone,
-    findUndefinedRuleTags,
+    addCondition,
+    appendRule,
+    applyDraft,
     createDraft,
     createNewDraft,
-    applyDraft,
+    createNewLogicalRouteDraft,
     draftError,
     draftWarning,
-    selectResultMode,
-    addCondition,
-    removeCondition,
-    outboundOptions,
-    appendRule,
-    replaceRule,
-    removeRule,
+    findUndefinedRuleTags,
+    matchFieldsFor,
     moveRule,
+    outboundOptions,
+    readDomainResolver,
+    removeCondition,
+    removeRule,
     reorderRule,
-    withRules,
-    withFinal,
-    withDomainResolver,
+    replaceRule,
+    resultTone,
+    selectResultMode,
+    summarizeRouteRule,
     withAutoDetect,
+    withDomainResolver,
+    withFinal,
+    withRules,
   } from '../data/routeRules.js';
+  import { STRATEGIES } from '../data/dns.js';
   import { flip } from 'svelte/animate';
   import { cubicOut } from 'svelte/easing';
   import { createStableKeyResolver, prefersReducedMotion } from '../data/listUtils.js';
@@ -55,7 +59,7 @@
   let initialDraftJson = $state('');
 
   const TONE_CLASS = {
-    direct: 'text-slate-400 bg-slate-900/80 border-slate-800',
+    direct: 'text-emerald-300 font-medium bg-emerald-950/40 border-emerald-800/50',
     outbound: 'text-slate-200 font-medium bg-slate-800 border-slate-600',
     reject: 'text-rose-400 font-medium bg-rose-950/40 border-rose-800/50',
     action: 'text-amber-300 font-medium bg-amber-950/40 border-amber-800/50',
@@ -64,15 +68,12 @@
     none: 'text-slate-500 bg-slate-900/80 border-slate-800',
   };
 
+  const routeMatchFields = matchFieldsFor('route');
   const getRuleKey = createStableKeyResolver('route_rule');
   const reducedMotion = prefersReducedMotion();
 
   let rules = $derived(Array.isArray(route?.rules) ? route.rules : []);
-  let resolver = $derived(
-    route?.default_domain_resolver && typeof route.default_domain_resolver === 'object'
-      ? route.default_domain_resolver
-      : {},
-  );
+  let resolver = $derived(readDomainResolver(route));
   let drawerTitle = $derived.by(() => {
     if (!drawer) return '';
     if (drawer.draft.logical) return '逻辑规则';
@@ -116,6 +117,16 @@
       mode: 'create',
       index: -1,
       draft: createNewDraft(preferred),
+    };
+    initialDraftJson = JSON.stringify(drawer.draft);
+  }
+
+  function openLogicalCreate() {
+    const preferred = route && typeof route.final === 'string' ? route.final : '';
+    drawer = {
+      mode: 'create',
+      index: -1,
+      draft: createNewLogicalRouteDraft(preferred),
     };
     initialDraftJson = JSON.stringify(drawer.draft);
   }
@@ -234,17 +245,23 @@
         >从上到下逐条评估流量条件，首条匹配即按对应出站动作流转</span
       >
     </div>
-    <button type="button" onclick={openCreate} class="btn btn-secondary shrink-0">
-      <Plus size={13} aria-hidden="true" />
-      <span>添加分流规则</span>
-    </button>
+    <div class="flex flex-wrap items-center gap-2 shrink-0">
+      <button type="button" onclick={openLogicalCreate} class="btn btn-secondary">
+        <Plus size={13} aria-hidden="true" />
+        <span>新建逻辑规则</span>
+      </button>
+      <button type="button" onclick={openCreate} class="btn btn-secondary">
+        <Plus size={13} aria-hidden="true" />
+        <span>添加分流规则</span>
+      </button>
+    </div>
   </div>
 
   <!-- Global Route Context Bar -->
   <div
     class="bg-slate-950/60 border border-slate-800/80 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-3 text-xs"
   >
-    <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-slate-400">
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-slate-400">
       <span class="text-slate-400 font-medium flex items-center gap-1.5 text-xs">
         <Globe size={13} class="text-slate-400" aria-hidden="true" />
         <span>全局解析环境:</span>
@@ -268,6 +285,21 @@
         </select>
       </label>
       <label class="flex items-center gap-2">
+        <span class="text-slate-500">策略</span>
+        <select
+          name="routeResolverStrategy"
+          class="field px-2 py-0.5 text-xs font-mono"
+          value={resolver.strategy || ''}
+          onchange={(event) =>
+            onCommit(withDomainResolver(baseRoute(), { strategy: event.currentTarget.value }))}
+        >
+          <option value="">(继承 DNS)</option>
+          {#each STRATEGIES as st}
+            <option value={st.id}>{st.label}</option>
+          {/each}
+        </select>
+      </label>
+      <label class="flex items-center gap-2">
         <span class="text-slate-500">客户端子网</span>
         <input
           type="text"
@@ -276,7 +308,7 @@
           spellcheck="false"
           placeholder="如 114.114.114.114…"
           class="field w-36 px-2 py-0.5 text-xs font-mono"
-          value={resolver.client_subnet || ''}
+          value={resolver.clientSubnet || ''}
           onchange={(event) =>
             onCommit(
               withDomainResolver(baseRoute(), { clientSubnet: event.currentTarget.value.trim() }),
@@ -304,8 +336,8 @@
     >
       <span class="w-14 text-center shrink-0">序号</span>
       <span class="flex-1 min-w-0 font-sans">匹配规则特征 (从上到下评估)</span>
-      <span class="w-52 shrink-0 font-sans pl-5">流向出站 / 动作</span>
-      <span class="w-24 text-right shrink-0 font-sans pr-1">操作</span>
+      <span class="w-48 shrink-0 font-sans pl-5">流向出站 / 动作</span>
+      <span class="w-56 text-right shrink-0 font-sans pr-1">操作</span>
     </div>
 
     <!-- Rows List -->
@@ -403,7 +435,7 @@
             <!-- Col 3: Egress Target / Action (Clickable) -->
             <button
               type="button"
-              class="flex md:w-52 shrink-0 cursor-pointer items-center gap-1.5 border-0 bg-transparent text-left font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e08a2c]"
+              class="flex md:w-48 shrink-0 cursor-pointer items-center gap-1.5 border-0 bg-transparent text-left font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e08a2c]"
               onclick={() => openEdit(rIdx)}
             >
               <span class="text-slate-600 shrink-0 select-none" aria-hidden="true">↳</span>
@@ -413,7 +445,7 @@
                     resultTone(summary)
                   ] || TONE_CLASS.none}"
                 >
-                  <span class="truncate max-w-[200px] md:max-w-[150px]">{summary.resultText}</span>
+                  <span class="truncate max-w-[180px] md:max-w-[140px]">{summary.resultText}</span>
                 </span>
               {:else}
                 <span class="text-slate-600 text-xs">未指定</span>
@@ -421,15 +453,16 @@
             </button>
 
             <!-- Col 4: Action Buttons (Always visible across desktop and touch) -->
-            <div class="flex md:w-28 shrink-0 items-center justify-end gap-1">
+            <div class="flex md:w-56 shrink-0 flex-wrap items-center justify-end gap-1">
               <button
                 type="button"
                 title="编辑规则"
                 aria-label="编辑规则"
                 onclick={() => openEdit(rIdx)}
-                class="btn btn-ghost btn-icon p-1"
+                class="btn btn-secondary text-xs px-2 py-1"
               >
-                <Pencil size={13} aria-hidden="true" />
+                <Pencil size={12} aria-hidden="true" />
+                <span>编辑</span>
               </button>
               <button
                 type="button"
@@ -437,9 +470,10 @@
                 aria-label="上移"
                 disabled={rIdx === 0}
                 onclick={() => move(rIdx, -1)}
-                class="btn btn-ghost btn-icon p-1"
+                class="btn btn-secondary text-xs px-2 py-1 disabled:opacity-30"
               >
-                <ArrowUp size={13} aria-hidden="true" />
+                <ArrowUp size={12} aria-hidden="true" />
+                <span>上移</span>
               </button>
               <button
                 type="button"
@@ -447,18 +481,20 @@
                 aria-label="下移"
                 disabled={rIdx === rules.length - 1}
                 onclick={() => move(rIdx, 1)}
-                class="btn btn-ghost btn-icon p-1"
+                class="btn btn-secondary text-xs px-2 py-1 disabled:opacity-30"
               >
-                <ArrowDown size={13} aria-hidden="true" />
+                <ArrowDown size={12} aria-hidden="true" />
+                <span>下移</span>
               </button>
               <button
                 type="button"
                 title="删除此规则"
                 aria-label="删除此规则"
                 onclick={() => removeAt(rIdx)}
-                class="btn btn-ghost btn-icon btn-danger p-1"
+                class="btn btn-secondary btn-danger text-xs px-2 py-1"
               >
-                <Trash2 size={13} aria-hidden="true" />
+                <Trash2 size={12} aria-hidden="true" />
+                <span>删除</span>
               </button>
             </div>
           </div>
@@ -484,14 +520,14 @@
           >
         </div>
       </div>
-      <div class="w-full md:w-52 shrink-0 flex items-center gap-2 pl-7 md:pl-0">
+      <div class="w-full md:w-48 shrink-0 flex items-center gap-2 pl-7 md:pl-0">
         <span class="text-slate-600 shrink-0 select-none" aria-hidden="true">→</span>
         <select
           name="routeFinal"
           aria-label="兜底策略"
           class="field cursor-pointer px-2.5 py-1 text-xs font-mono font-medium w-full md:w-auto {route?.final ===
             '直连' || route?.final === 'direct'
-            ? 'text-slate-400'
+            ? 'text-emerald-300'
             : 'text-slate-200'}"
           value={route?.final || ''}
           onchange={(event) => onCommit(withFinal(baseRoute(), event.currentTarget.value))}
@@ -502,7 +538,7 @@
           {/each}
         </select>
       </div>
-      <div class="hidden md:block w-28 shrink-0"></div>
+      <div class="hidden md:block w-56 shrink-0"></div>
     </div>
   </div>
 </div>
@@ -526,7 +562,7 @@
     {:else}
       <RuleConditionsEditor
         bind:conditions={drawer.draft.conditions}
-        availableFields={MATCH_FIELDS}
+        availableFields={routeMatchFields}
         {ruleTags}
         {onAddCondition}
         {onRemoveCondition}
@@ -568,6 +604,36 @@
               >
             {/each}
           </select>
+        {:else if drawer.draft.resultMode === 'reject'}
+          <label class="block space-y-1">
+            <span class="text-xs text-slate-400">拒绝方式 (method，可选)</span>
+            <select
+              name="routeRuleRejectMethod"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              bind:value={drawer.draft.method}
+            >
+              {#each REJECT_METHODS as rm}
+                <option value={rm.id}>{rm.label}</option>
+              {/each}
+            </select>
+          </label>
+        {:else if drawer.draft.resultMode === 'resolve'}
+          <label class="block space-y-1">
+            <span class="text-xs text-slate-400">指定 DNS 服务器 (server，可选)</span>
+            <select
+              name="routeRuleResolveServer"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              bind:value={drawer.draft.server}
+            >
+              <option value="">(使用默认 DNS)</option>
+              {#each dnsServerTags as tag}
+                <option value={tag}>{tag}</option>
+              {/each}
+              {#if drawer.draft.server && !dnsServerTags.includes(drawer.draft.server)}
+                <option value={drawer.draft.server}>{drawer.draft.server}（未定义）</option>
+              {/if}
+            </select>
+          </label>
         {/if}
       </section>
 

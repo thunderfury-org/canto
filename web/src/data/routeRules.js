@@ -1,14 +1,22 @@
 import { cloneJson, readOther } from './jsonUtils.js';
+
 export const MATCH_FIELDS = [
   { field: 'rule_set', label: 'rule_set', kind: 'tokens', emptyShape: 'array' },
   { field: 'domain', label: 'domain', kind: 'tokens', emptyShape: 'array' },
   { field: 'domain_suffix', label: 'domain_suffix', kind: 'tokens', emptyShape: 'array' },
   { field: 'domain_keyword', label: 'domain_keyword', kind: 'tokens', emptyShape: 'array' },
   { field: 'domain_regex', label: 'domain_regex', kind: 'tokens', emptyShape: 'array' },
+  { field: 'query_type', label: 'query_type', kind: 'tokens', emptyShape: 'array', scope: 'dns' },
   { field: 'ip_cidr', label: 'ip_cidr', kind: 'tokens', emptyShape: 'array' },
   { field: 'source_ip_cidr', label: 'source_ip_cidr', kind: 'tokens', emptyShape: 'array' },
   { field: 'ip_is_private', label: 'ip_is_private', kind: 'boolean' },
+  { field: 'source_ip_is_private', label: 'source_ip_is_private', kind: 'boolean' },
+  { field: 'ip_accept_any', label: 'ip_accept_any', kind: 'boolean', scope: 'route' },
+  { field: 'ip_version', label: 'ip_version', kind: 'ints' },
   { field: 'network', label: 'network', kind: 'tokens', emptyShape: 'string' },
+  { field: 'network_type', label: 'network_type', kind: 'tokens', emptyShape: 'array' },
+  { field: 'network_is_expensive', label: 'network_is_expensive', kind: 'boolean' },
+  { field: 'network_is_constrained', label: 'network_is_constrained', kind: 'boolean' },
   { field: 'port', label: 'port', kind: 'ports' },
   { field: 'port_range', label: 'port_range', kind: 'tokens', emptyShape: 'array' },
   { field: 'source_port', label: 'source_port', kind: 'ports' },
@@ -16,24 +24,67 @@ export const MATCH_FIELDS = [
   { field: 'protocol', label: 'protocol', kind: 'tokens', emptyShape: 'string' },
   { field: 'clash_mode', label: 'clash_mode', kind: 'tokens', emptyShape: 'string' },
   { field: 'wifi_ssid', label: 'wifi_ssid', kind: 'tokens', emptyShape: 'array' },
+  { field: 'wifi_bssid', label: 'wifi_bssid', kind: 'tokens', emptyShape: 'array' },
   { field: 'inbound', label: 'inbound', kind: 'tokens', emptyShape: 'array' },
+  { field: 'auth_user', label: 'auth_user', kind: 'tokens', emptyShape: 'array' },
+  { field: 'client', label: 'client', kind: 'tokens', emptyShape: 'array' },
   { field: 'process_name', label: 'process_name', kind: 'tokens', emptyShape: 'array' },
+  { field: 'process_path', label: 'process_path', kind: 'tokens', emptyShape: 'array' },
+  { field: 'process_path_regex', label: 'process_path_regex', kind: 'tokens', emptyShape: 'array' },
+  { field: 'package_name', label: 'package_name', kind: 'tokens', emptyShape: 'array' },
+  { field: 'user', label: 'user', kind: 'tokens', emptyShape: 'array' },
+  { field: 'user_id', label: 'user_id', kind: 'ints' },
+  {
+    field: 'rule_set_ip_cidr_match_source',
+    label: 'rule_set_ip_cidr_match_source',
+    kind: 'boolean',
+  },
+  {
+    field: 'preferred_by',
+    label: 'preferred_by',
+    kind: 'tokens',
+    emptyShape: 'array',
+    scope: 'route',
+  },
+  {
+    field: 'client_subnet',
+    label: 'client_subnet',
+    kind: 'tokens',
+    emptyShape: 'string',
+    scope: 'dns',
+  },
   { field: 'invert', label: 'invert', kind: 'boolean' },
 ];
 
+export function matchFieldsFor(scope = 'route') {
+  return MATCH_FIELDS.filter((item) => !item.scope || item.scope === scope);
+}
+
 export const RESULT_MODES = [
-  { id: 'outbound', label: 'route' },
-  { id: 'reject', label: 'reject' },
+  { id: 'outbound', label: 'route (出站)' },
+  { id: 'reject', label: 'reject (拒绝)' },
   { id: 'hijack-dns', label: 'hijack-dns' },
-  { id: 'sniff', label: 'sniff' },
+  { id: 'sniff', label: 'sniff (嗅探)' },
+  { id: 'resolve', label: 'resolve (解析)' },
+  { id: 'route-options', label: 'route-options' },
+  { id: 'bypass', label: 'bypass (绕过)' },
+];
+
+export const REJECT_METHODS = [
+  { id: '', label: '默认 (default)' },
+  { id: 'default', label: 'default' },
+  { id: 'drop', label: 'drop (静默丢弃)' },
 ];
 
 const FIELD_BY_NAME = new Map(MATCH_FIELDS.map((field) => [field.field, field]));
-const DEDICATED_ACTIONS = new Set(['sniff', 'hijack-dns', 'reject']);
+const DEDICATED_ACTIONS = new Set(['sniff', 'hijack-dns', 'reject', 'bypass', 'route-options']);
 const ACTION_LABEL = {
   sniff: 'sniff',
   'hijack-dns': 'hijack-dns',
   reject: 'reject',
+  bypass: 'bypass',
+  'route-options': 'route-options',
+  resolve: 'resolve',
 };
 
 export function fieldMeta(field) {
@@ -58,25 +109,58 @@ function displayValue(value) {
 function conditionPhrase(field, value) {
   const meta = FIELD_BY_NAME.get(field);
   if (!meta) return '';
-  if (field === 'ip_is_private') {
-    return value === false ? '!ip_is_private' : 'ip_is_private';
+  if (meta.kind === 'boolean') {
+    if (field === 'invert') return '';
+    return value === false ? `!${field}` : field;
   }
   const rendered = displayValue(value);
   return rendered ? `${field} ${rendered}` : field;
 }
 
+function summarizeRouteOutcome(rule) {
+  const action = typeof rule.action === 'string' ? rule.action : '';
+  let resultKind = 'none';
+  let resultText = '';
+  let outbound = '';
+
+  if (action === 'resolve') {
+    resultKind = 'action';
+    resultText = rule.server ? `resolve → ${rule.server}` : 'resolve';
+  } else if (DEDICATED_ACTIONS.has(action)) {
+    resultKind = action;
+    if (action === 'reject' && rule.method === 'drop') {
+      resultText = 'reject (drop)';
+    } else {
+      resultText = ACTION_LABEL[action];
+    }
+  } else if (action && action !== 'route') {
+    resultKind = 'other';
+    resultText = rule.outbound ? `动作 ${action} → ${rule.outbound}` : `动作 ${action}`;
+  } else if (rule.outbound) {
+    resultKind = 'outbound';
+    outbound = String(rule.outbound);
+    resultText = outbound;
+  } else if (action === 'route') {
+    resultKind = 'outbound';
+    resultText = '未指定';
+  }
+  return { resultKind, resultText, outbound };
+}
+
 export function summarizeRouteRule(rule) {
   if (isLogicalRule(rule)) {
-    let sentence = 'logical';
-    if (rule.mode === 'or') sentence = 'logical (or)';
-    else if (rule.mode === 'and') sentence = 'logical (and)';
+    let conditionsText = 'logical';
+    if (rule.mode === 'or') conditionsText = 'logical (or)';
+    else if (rule.mode === 'and') conditionsText = 'logical (and)';
+    const { resultKind, resultText, outbound } = summarizeRouteOutcome(rule);
+    const sentence = resultText ? `${conditionsText} → ${resultText}` : conditionsText;
     return {
       logical: true,
       sentence,
-      conditionsText: sentence,
-      resultText: '',
-      resultKind: 'none',
-      outbound: '',
+      conditionsText,
+      resultText,
+      resultKind,
+      outbound,
       unknown: false,
     };
   }
@@ -96,7 +180,7 @@ export function summarizeRouteRule(rule) {
   const parts = [];
   let unknown = false;
   for (const [key, value] of Object.entries(rule)) {
-    if (key === 'outbound' || key === 'action') continue;
+    if (key === 'outbound' || key === 'action' || key === 'method' || key === 'server') continue;
     if (!FIELD_BY_NAME.has(key)) {
       unknown = true;
       continue;
@@ -119,25 +203,7 @@ export function summarizeRouteRule(rule) {
     conditionsText = conditionsText ? `${conditionsText} && invert false` : 'invert false';
   }
 
-  const action = typeof rule.action === 'string' ? rule.action : '';
-  let resultKind = 'none';
-  let resultText = '';
-  let outbound = '';
-
-  if (DEDICATED_ACTIONS.has(action)) {
-    resultKind = action;
-    resultText = ACTION_LABEL[action];
-  } else if (action && action !== 'route') {
-    resultKind = 'other';
-    resultText = rule.outbound ? `动作 ${action} → ${rule.outbound}` : `动作 ${action}`;
-  } else if (rule.outbound) {
-    resultKind = 'outbound';
-    outbound = String(rule.outbound);
-    resultText = outbound;
-  } else if (action === 'route') {
-    resultKind = 'outbound';
-    resultText = '未指定';
-  }
+  const { resultKind, resultText, outbound } = summarizeRouteOutcome(rule);
 
   let sentence = '无匹配条件';
   if (!conditionsText && resultKind === 'outbound' && resultText) {
@@ -164,7 +230,15 @@ export function summarizeRouteRule(rule) {
 export function resultTone(summary) {
   if (!summary) return 'missing';
   if (summary.resultKind === 'reject') return 'reject';
-  if (summary.resultKind === 'sniff' || summary.resultKind === 'hijack-dns') return 'action';
+  if (
+    summary.resultKind === 'sniff' ||
+    summary.resultKind === 'hijack-dns' ||
+    summary.resultKind === 'bypass' ||
+    summary.resultKind === 'route-options' ||
+    summary.resultKind === 'action'
+  ) {
+    return 'action';
+  }
   if (summary.resultKind === 'other') return 'other';
   if (summary.resultKind === 'outbound') {
     if (!summary.outbound) return 'missing';
@@ -175,9 +249,23 @@ export function resultTone(summary) {
 }
 
 export function ruleSetTags(rule) {
-  if (!rule || rule.rule_set == null || rule.rule_set === '') return [];
-  const raw = Array.isArray(rule.rule_set) ? rule.rule_set : [rule.rule_set];
-  return raw.map((tag) => String(tag).trim()).filter(Boolean);
+  if (!rule) return [];
+  const tags = [];
+  const collect = (item) => {
+    if (!item || typeof item !== 'object') return;
+    if (item.rule_set != null && item.rule_set !== '') {
+      const raw = Array.isArray(item.rule_set) ? item.rule_set : [item.rule_set];
+      for (const tag of raw) {
+        const s = String(tag).trim();
+        if (s) tags.push(s);
+      }
+    }
+    if (isLogicalRule(item) && Array.isArray(item.rules)) {
+      for (const sub of item.rules) collect(sub);
+    }
+  };
+  collect(rule);
+  return [...new Set(tags)];
 }
 
 export function findUndefinedRuleTags(rule, definedTags) {
@@ -234,6 +322,8 @@ export function createDraft(rule) {
       conditions: [],
       resultMode: 'outbound',
       outbound: '',
+      method: '',
+      server: '',
       preserveRouteAction: false,
       otherText: '{}',
       otherExpanded: false,
@@ -242,8 +332,13 @@ export function createDraft(rule) {
 
   const conditions = [];
   const other = {};
+  const action = typeof source.action === 'string' ? source.action : '';
+  const ownedActionFields = new Set(['outbound', 'action']);
+  if (action === 'reject') ownedActionFields.add('method');
+  if (action === 'resolve') ownedActionFields.add('server');
+
   for (const [key, value] of Object.entries(source)) {
-    if (key === 'outbound' || key === 'action') continue;
+    if (ownedActionFields.has(key)) continue;
     if (FIELD_BY_NAME.has(key)) {
       const condition = conditionFromValue(key, value);
       if (condition) conditions.push(condition);
@@ -252,10 +347,11 @@ export function createDraft(rule) {
     }
   }
 
-  const action = typeof source.action === 'string' ? source.action : '';
   let resultMode = 'outbound';
   let preserveRouteAction = false;
-  if (DEDICATED_ACTIONS.has(action)) {
+  if (action === 'resolve') {
+    resultMode = 'resolve';
+  } else if (DEDICATED_ACTIONS.has(action)) {
     resultMode = action;
   } else if (action === 'route') {
     preserveRouteAction = true;
@@ -270,6 +366,8 @@ export function createDraft(rule) {
     conditions,
     resultMode,
     outbound: source.outbound != null && source.outbound !== '' ? String(source.outbound) : '',
+    method: action === 'reject' && typeof source.method === 'string' ? source.method : '',
+    server: action === 'resolve' && typeof source.server === 'string' ? source.server : '',
     preserveRouteAction,
     otherText: JSON.stringify(other, null, 2),
     otherExpanded: Object.keys(other).length > 0,
@@ -284,18 +382,72 @@ export function createNewDraft(preferredOutbound) {
     conditions: [blankCondition('rule_set')],
     resultMode: 'outbound',
     outbound,
+    method: '',
+    server: '',
     preserveRouteAction: false,
     otherText: '{}',
     otherExpanded: false,
   };
 }
 
-function writePorts(cond) {
+export function createNewLogicalRouteDraft(preferredOutbound) {
+  const outbound = preferredOutbound ? String(preferredOutbound) : '默认策略';
+  return {
+    logical: true,
+    rawText: JSON.stringify(
+      {
+        type: 'logical',
+        mode: 'and',
+        rules: [{ domain_suffix: ['example.com'] }],
+        outbound,
+      },
+      null,
+      2,
+    ),
+    conditions: [],
+    resultMode: 'outbound',
+    outbound: '',
+    method: '',
+    server: '',
+    preserveRouteAction: false,
+    otherText: '{}',
+    otherExpanded: false,
+  };
+}
+
+function validatePortsCondition(cond) {
+  const tokens = cleanTokens(cond.tokens);
+  for (const token of tokens) {
+    if (!/^[0-9]+$/.test(token)) {
+      return `${cond.field} 端口 "${token}" 必须是 1-65535 的整数`;
+    }
+    const number = Number(token);
+    if (!Number.isInteger(number) || number < 1 || number > 65535) {
+      return `${cond.field} 端口 "${token}" 超出范围 (1-65535)`;
+    }
+  }
+  return '';
+}
+
+function validateIntsCondition(cond) {
+  const tokens = cleanTokens(cond.tokens);
+  for (const token of tokens) {
+    if (!/^[0-9]+$/.test(token)) {
+      return `${cond.field} 值 "${token}" 必须是整数`;
+    }
+  }
+  return '';
+}
+
+function writePorts(cond, { portRange = true } = {}) {
   const tokens = cleanTokens(cond.tokens);
   if (tokens.length === 0) return undefined;
   const nums = tokens.map((token) => {
+    if (!/^[0-9]+$/.test(token)) return token;
     const number = Number(token);
-    return Number.isInteger(number) ? number : token;
+    if (!Number.isInteger(number)) return token;
+    if (portRange && (number < 1 || number > 65535)) return token;
+    return number;
   });
   if (cond.original !== undefined && sameList(tokens, cond.original)) {
     return cloneJson(cond.original);
@@ -324,7 +476,8 @@ function writeTokens(cond) {
 function writeCondition(cond) {
   if (!cond || !FIELD_BY_NAME.has(cond.field)) return undefined;
   if (cond.kind === 'boolean') return cond.bool === true;
-  if (cond.kind === 'ports') return writePorts(cond);
+  if (cond.kind === 'ports') return writePorts(cond, { portRange: true });
+  if (cond.kind === 'ints') return writePorts(cond, { portRange: false });
   return writeTokens(cond);
 }
 
@@ -359,11 +512,30 @@ export function applyDraft(draft) {
     else rule[cond.field] = written;
   }
 
+  if (draft.resultMode === 'resolve') {
+    rule.action = 'resolve';
+    delete rule.outbound;
+    delete rule.method;
+    const server = String(draft.server || '').trim();
+    if (server) rule.server = server;
+    else delete rule.server;
+    return rule;
+  }
+
   if (DEDICATED_ACTIONS.has(draft.resultMode)) {
     rule.action = draft.resultMode;
     delete rule.outbound;
+    delete rule.server;
+    if (draft.resultMode === 'reject' && draft.method) {
+      rule.method = draft.method;
+    } else {
+      delete rule.method;
+    }
     return rule;
   }
+
+  delete rule.method;
+  delete rule.server;
 
   if (draft.resultMode === 'outbound') {
     if (draft.preserveRouteAction) rule.action = 'route';
@@ -386,10 +558,25 @@ export function draftError(draft) {
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         return '规则必须是 JSON 对象';
       }
+      if (!Array.isArray(parsed.rules)) {
+        return '逻辑规则必须包含 rules 数组';
+      }
       return '';
     } catch {
       return 'JSON 不合法';
     }
+  }
+  for (const cond of draft.conditions || []) {
+    if (cond.kind === 'ports') {
+      const err = validatePortsCondition(cond);
+      if (err) return err;
+    } else if (cond.kind === 'ints') {
+      const err = validateIntsCondition(cond);
+      if (err) return err;
+    }
+  }
+  if (draft.resultMode === 'outbound' && !String(draft.outbound || '').trim()) {
+    return '请选择目标出站';
   }
   try {
     readOther(draft);
@@ -417,6 +604,8 @@ export function selectResultMode(draft, mode) {
   const next = cloneJson(draft);
   next.resultMode = mode;
   if (mode !== 'outbound') next.preserveRouteAction = false;
+  if (mode !== 'reject') next.method = '';
+  if (mode !== 'resolve') next.server = '';
   if (mode !== 'other' && next.otherText) {
     try {
       const other = JSON.parse(next.otherText);
@@ -525,14 +714,33 @@ export function withFinal(route, finalValue) {
   return next;
 }
 
+export function readDomainResolver(route) {
+  const raw = route?.default_domain_resolver;
+  if (typeof raw === 'string') {
+    return { server: raw.trim(), clientSubnet: '', strategy: '' };
+  }
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return {
+      server: typeof raw.server === 'string' ? raw.server.trim() : '',
+      clientSubnet: typeof raw.client_subnet === 'string' ? raw.client_subnet : '',
+      strategy: typeof raw.strategy === 'string' ? raw.strategy : '',
+    };
+  }
+  return { server: '', clientSubnet: '', strategy: '' };
+}
+
 export function withDomainResolver(route, patch = {}) {
   const next = routeBase(route);
   const current =
-    next.default_domain_resolver &&
-    typeof next.default_domain_resolver === 'object' &&
-    !Array.isArray(next.default_domain_resolver)
-      ? { ...next.default_domain_resolver }
-      : {};
+    typeof next.default_domain_resolver === 'string'
+      ? next.default_domain_resolver.trim()
+        ? { server: next.default_domain_resolver.trim() }
+        : {}
+      : next.default_domain_resolver &&
+          typeof next.default_domain_resolver === 'object' &&
+          !Array.isArray(next.default_domain_resolver)
+        ? { ...next.default_domain_resolver }
+        : {};
   if (Object.prototype.hasOwnProperty.call(patch, 'server')) {
     if (patch.server) current.server = patch.server;
     else delete current.server;
@@ -540,6 +748,10 @@ export function withDomainResolver(route, patch = {}) {
   if (Object.prototype.hasOwnProperty.call(patch, 'clientSubnet')) {
     if (patch.clientSubnet) current.client_subnet = patch.clientSubnet;
     else delete current.client_subnet;
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'strategy')) {
+    if (patch.strategy) current.strategy = patch.strategy;
+    else delete current.strategy;
   }
   if (Object.keys(current).length === 0) delete next.default_domain_resolver;
   else next.default_domain_resolver = current;

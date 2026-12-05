@@ -21,7 +21,7 @@
     allAvailableTags = [],
     isExpanded = false,
     onToggleExpand = () => {},
-    onUpdate = () => {},
+    onUpdateField = () => {},
     onRemove = () => {},
     onMoveUp = () => {},
     onMoveDown = () => {},
@@ -36,6 +36,10 @@
   let matchedNodes = $derived(matched.tags);
   let isValidRegex = $derived(matched.ok);
 
+  function patchField(patch) {
+    onUpdateField(patch);
+  }
+
   function applyPreset(presetPattern) {
     onUpdatePattern(presetPattern);
     isPresetOpen = false;
@@ -48,28 +52,32 @@
     : 'border-slate-800/90 bg-slate-900/70 hover:border-slate-700/80 hover:bg-slate-900/90'}"
 >
   <!-- 1. Master Row (Compact Header / Summary, ~48px) -->
-  <div class="flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 py-1.5 sm:px-3 sm:py-2">
+  <div
+    class="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 py-1.5 sm:px-3 sm:py-2"
+  >
     <!-- Reorder Up/Down buttons -->
-    <div class="flex items-center gap-0.5 shrink-0" role="group" aria-label="移动排序">
+    <div class="flex items-center gap-1 shrink-0" role="group" aria-label="移动排序">
       <button
         type="button"
         onclick={() => onMoveUp()}
         disabled={index === 0}
-        class="p-1 rounded text-slate-500 hover:text-slate-200 hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-slate-500 transition-colors"
+        class="btn btn-secondary text-xs px-2 py-1 disabled:opacity-30"
         title="向上移动"
         aria-label="向上移动"
       >
-        <ArrowUp size={13} aria-hidden="true" />
+        <ArrowUp size={12} aria-hidden="true" />
+        <span>上移</span>
       </button>
       <button
         type="button"
         onclick={() => onMoveDown()}
         disabled={index === total - 1}
-        class="p-1 rounded text-slate-500 hover:text-slate-200 hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-slate-500 transition-colors"
+        class="btn btn-secondary text-xs px-2 py-1 disabled:opacity-30"
         title="向下移动"
         aria-label="向下移动"
       >
-        <ArrowDown size={13} aria-hidden="true" />
+        <ArrowDown size={12} aria-hidden="true" />
+        <span>下移</span>
       </button>
     </div>
 
@@ -159,15 +167,17 @@
       <button
         type="button"
         onclick={() => onToggleExpand()}
-        class="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800/80 transition-colors"
+        class="btn btn-secondary text-xs px-2 py-1"
         aria-expanded={isExpanded}
         aria-label={isExpanded ? '收起配置' : '展开配置'}
         title={isExpanded ? '收起配置' : '展开配置'}
       >
         {#if isExpanded}
-          <ChevronUp size={15} aria-hidden="true" />
+          <ChevronUp size={13} aria-hidden="true" />
+          <span>收起</span>
         {:else}
-          <ChevronDown size={15} aria-hidden="true" />
+          <ChevronDown size={13} aria-hidden="true" />
+          <span>展开</span>
         {/if}
       </button>
 
@@ -175,11 +185,12 @@
       <button
         type="button"
         onclick={() => onRemove()}
-        class="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 transition-colors"
+        class="btn btn-secondary btn-danger text-xs px-2 py-1"
         title="删除此节点分组"
         aria-label="删除此节点分组"
       >
-        <Trash2 size={14} aria-hidden="true" />
+        <Trash2 size={13} aria-hidden="true" />
+        <span>删除</span>
       </button>
     </div>
   </div>
@@ -200,8 +211,8 @@
             type="text"
             autocomplete="off"
             spellcheck="false"
-            bind:value={group.tag}
-            oninput={() => onUpdate()}
+            value={group.tag ?? ''}
+            oninput={(e) => patchField({ tag: e.currentTarget.value })}
             placeholder="分组名称，如：香港节点…"
             class="field w-full px-2.5 py-1.5 text-xs font-mono font-semibold"
           />
@@ -215,8 +226,8 @@
           <select
             id="node-type-{index}"
             name="nodeGroupType-{index}"
-            bind:value={group.type}
-            onchange={() => onUpdate()}
+            value={group.type ?? 'urltest'}
+            onchange={(e) => patchField({ type: e.currentTarget.value })}
             class="field w-full px-2.5 py-1.5 text-xs font-mono font-semibold cursor-pointer"
           >
             <option value="urltest">自动测速</option>
@@ -225,10 +236,12 @@
         </div>
       </div>
 
-      <!-- Line 2: Speed test parameters (Only for URLTest) -->
+      <!-- Line 2: Strategy parameters (URLTest or Selector) -->
       {#if group.type === 'urltest'}
-        <div class="rounded-lg border border-slate-800/80 bg-slate-900/60 p-2.5 text-xs space-y-2">
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div
+          class="rounded-lg border border-slate-800/80 bg-slate-900/60 p-2.5 text-xs space-y-2.5"
+        >
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <label class="block">
               <span class="mb-1 block text-slate-400 font-medium">容差 (ms)</span>
               <input
@@ -236,8 +249,8 @@
                 name="nodeGroupTolerance-{index}"
                 inputmode="numeric"
                 autocomplete="off"
-                bind:value={group.tolerance}
-                oninput={() => onUpdate()}
+                value={group.tolerance ?? ''}
+                oninput={(e) => patchField({ tolerance: e.currentTarget.value })}
                 placeholder="50…"
                 class="field w-full px-2.5 py-1 font-mono text-xs"
               />
@@ -249,17 +262,87 @@
                 name="nodeGroupInterval-{index}"
                 autocomplete="off"
                 spellcheck="false"
-                bind:value={group.interval}
-                oninput={() => onUpdate()}
+                value={group.interval ?? ''}
+                oninput={(e) => patchField({ interval: e.currentTarget.value })}
                 placeholder="3m…"
                 class="field w-full px-2.5 py-1 font-mono text-xs"
               />
             </label>
+            <label class="block">
+              <span class="mb-1 block text-slate-400 font-medium">空闲超时 (idle_timeout)</span>
+              <input
+                type="text"
+                name="nodeGroupIdleTimeout-{index}"
+                autocomplete="off"
+                spellcheck="false"
+                value={group.idle_timeout ?? ''}
+                oninput={(e) => patchField({ idle_timeout: e.currentTarget.value })}
+                placeholder="30m（可选）…"
+                class="field w-full px-2.5 py-1 font-mono text-xs"
+              />
+            </label>
           </div>
-          <p class="text-[11px] text-slate-400 flex items-center gap-1">
-            <Zap size={11} class="text-slate-300 shrink-0" aria-hidden="true" />
-            <span>按指定测速间隔对命中节点发起 URL 测速并自动优选延迟最低的节点</span>
-          </p>
+          <label class="block">
+            <span class="mb-1 block text-slate-400 font-medium">测速 URL</span>
+            <input
+              type="url"
+              name="nodeGroupUrl-{index}"
+              autocomplete="off"
+              spellcheck="false"
+              value={group.url ?? ''}
+              oninput={(e) => patchField({ url: e.currentTarget.value })}
+              placeholder="https://www.gstatic.com/generate_204（可选）…"
+              class="field w-full px-2.5 py-1 font-mono text-xs"
+            />
+          </label>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="text-[11px] text-slate-400 flex items-center gap-1">
+              <Zap size={11} class="text-slate-300 shrink-0" aria-hidden="true" />
+              <span>按指定测速间隔对命中节点发起 URL 测速并自动优选延迟最低的节点</span>
+            </p>
+            <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                name="nodeGroupInterrupt-{index}"
+                checked={Boolean(group.interrupt_exist_connections)}
+                onchange={(e) =>
+                  patchField({ interrupt_exist_connections: e.currentTarget.checked })}
+                class="rounded border-slate-700 bg-slate-900"
+              />
+              <span>切换时中断已有连接</span>
+            </label>
+          </div>
+        </div>
+      {:else}
+        <div class="rounded-lg border border-slate-800/80 bg-slate-900/60 p-2.5 text-xs space-y-2">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+            <label class="block">
+              <span class="mb-1 block text-slate-400 font-medium">默认选中节点 (default)</span>
+              <input
+                type="text"
+                name="nodeGroupDefault-{index}"
+                autocomplete="off"
+                spellcheck="false"
+                value={group.default ?? ''}
+                oninput={(e) => patchField({ default: e.currentTarget.value })}
+                placeholder="留空则取首个命中节点…"
+                class="field w-full px-2.5 py-1 font-mono text-xs"
+              />
+            </label>
+            <label
+              class="inline-flex items-center gap-1.5 text-xs text-slate-300 py-1 cursor-pointer"
+            >
+              <input
+                type="checkbox"
+                name="nodeGroupInterrupt-{index}"
+                checked={Boolean(group.interrupt_exist_connections)}
+                onchange={(e) =>
+                  patchField({ interrupt_exist_connections: e.currentTarget.checked })}
+                class="rounded border-slate-700 bg-slate-900"
+              />
+              <span>切换时中断已有连接</span>
+            </label>
+          </div>
         </div>
       {/if}
 
@@ -354,7 +437,8 @@
           <span class="font-medium text-slate-300" aria-live="polite">
             {#if !isValidRegex}
               <span class="text-rose-400"
-                ><span aria-hidden="true">⚠️</span> 正则表达式语法错误，无法解析</span
+                ><span aria-hidden="true">⚠️</span>
+                {matched.error || '正则表达式语法错误，无法解析'}</span
               >
             {:else if matchedNodes.length === 0}
               <span class="text-amber-400"

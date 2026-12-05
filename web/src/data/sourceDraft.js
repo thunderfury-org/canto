@@ -199,7 +199,8 @@ export function deriveSourceNodes(
   for (const item of effectiveItems) {
     let tag = item.originalTag;
     for (const { re, replacement } of compiledRules) {
-      const replaced = tag.replace(re, replacement);
+      const jsReplacement = replacement.replace(/\$\$|\$0/g, (m) => (m === '$$' ? '$$' : '$&'));
+      const replaced = tag.replace(re, jsReplacement);
       if (replaced.trim() !== '') {
         tag = replaced;
       }
@@ -333,7 +334,7 @@ export function createSourceDraft(source) {
   };
 }
 
-export function sourceSaveBlocker(draft) {
+export function sourceSaveBlocker(draft, source = null) {
   if (!draft || typeof draft !== 'object') {
     return '请填写节点源名称';
   }
@@ -351,7 +352,8 @@ export function sourceSaveBlocker(draft) {
     }
   } else if (draft.type === 'manual') {
     const content = typeof draft.content === 'string' ? draft.content.trim() : '';
-    if (!content) {
+    const hasSeededNodes = Array.isArray(source?.nodes) && source.nodes.length > 0;
+    if (!content && !hasSeededNodes) {
       return '请填写自建节点配置或链接';
     }
   }
@@ -382,8 +384,8 @@ export function sourceSaveBlocker(draft) {
   return '';
 }
 
-export function canSaveSource(draft) {
-  return !sourceSaveBlocker(draft);
+export function canSaveSource(draft, source = null) {
+  return !sourceSaveBlocker(draft, source);
 }
 
 export function cleanSourcePayload(draft) {
@@ -493,10 +495,10 @@ export function isSourceDraftDirty(session, id) {
   return isSourceDirty(entry.draft, entry.saved);
 }
 
-export function canSaveSourceDraft(session, id) {
+export function canSaveSourceDraft(session, id, source = null) {
   const entry = session?.byId?.[id];
   if (!entry || entry.missing) return false;
-  return isSourceDirty(entry.draft, entry.saved) && canSaveSource(entry.draft);
+  return isSourceDirty(entry.draft, entry.saved) && canSaveSource(entry.draft, source);
 }
 
 export function dirtySourceIds(session, sources) {
@@ -566,7 +568,7 @@ export async function commitSourceSave({ fetchImpl, session, sources, id, sent =
   if (!entry) {
     return { ok: false, status: 404, session, sources, errorMessage: '未找到节点源' };
   }
-  const blocker = sent ? '' : sourceSaveBlocker(entry.draft);
+  const blocker = sent ? '' : sourceSaveBlocker(entry.draft, currentSource);
   if (blocker) {
     return {
       ok: false,

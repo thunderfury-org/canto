@@ -7,10 +7,15 @@
     enableClashApi,
     logLevelOptions,
     logOtherText,
+    parseTopLevelModuleJson,
+    sectionJsonText,
     withCacheEnabled,
+    withCacheField,
     withCacheOther,
     withClashField,
     withClashOther,
+    withExperimentalSection,
+    withLogDisabled,
     withLogLevel,
     withLogOther,
     withLogOutput,
@@ -22,8 +27,12 @@
   let {
     log = null,
     experimental = null,
+    ntp = null,
+    certificate = null,
+    services = null,
     onCommitLog = () => {},
     onCommitExperimental = () => {},
+    onCommitTopModule = () => {},
   } = $props();
 
   let logOtherOverride = $state(null);
@@ -40,9 +49,70 @@
   let secretOverride = $state(null);
   let uiOverride = $state(null);
   let downloadOverride = $state(null);
+  let downloadDetourOverride = $state(null);
+  let allowOriginOverride = $state(null);
+  let cachePathOverride = $state(null);
+  let cacheIdOverride = $state(null);
+
+  let advancedOpen = $state({
+    v2ray_api: false,
+    debug: false,
+    ntp: false,
+    certificate: false,
+    services: false,
+  });
+  let advancedOverrides = $state({});
+  let advancedErrors = $state({});
+
   let seenLogOther = '';
   let seenClashOther = '';
   let seenCacheOther = '';
+
+  $effect(() => {
+    log;
+    experimental;
+    ntp;
+    certificate;
+    services;
+    advancedOverrides = {};
+    advancedErrors = {};
+    logOtherOverride = null;
+    logOtherError = '';
+    clashOtherOverride = null;
+    clashOtherError = '';
+    cacheOtherOverride = null;
+    cacheOtherError = '';
+  });
+
+  function commitAdvancedSection(kind) {
+    const raw =
+      advancedOverrides[kind] ??
+      (kind === 'v2ray_api' || kind === 'debug'
+        ? sectionJsonText(experimental?.[kind], '{}')
+        : kind === 'ntp'
+          ? sectionJsonText(ntp, '{}')
+          : kind === 'certificate'
+            ? sectionJsonText(certificate, '{}')
+            : sectionJsonText(services, '[]'));
+    try {
+      if (kind === 'v2ray_api' || kind === 'debug') {
+        const next = withExperimentalSection(experimental, kind, raw);
+        advancedErrors = { ...advancedErrors, [kind]: '' };
+        advancedOverrides = { ...advancedOverrides, [kind]: null };
+        commitExperimental(next);
+      } else {
+        const next = parseTopLevelModuleJson(kind, raw);
+        advancedErrors = { ...advancedErrors, [kind]: '' };
+        advancedOverrides = { ...advancedOverrides, [kind]: null };
+        onCommitTopModule(kind, next);
+      }
+    } catch (err) {
+      advancedErrors = {
+        ...advancedErrors,
+        [kind]: err instanceof Error ? err.message : 'JSON 不合法',
+      };
+    }
+  }
 
   let clash = $derived(
     experimental?.clash_api &&
@@ -213,20 +283,32 @@
         />
       </label>
     </div>
-    <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-      <input
-        type="checkbox"
-        name="logTimestamp"
-        class="rounded border-slate-700 bg-slate-900 text-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
-        checked={log?.timestamp === true}
-        onchange={(event) => commitLog(withLogTimestamp(log, event.currentTarget.checked))}
-      />
-      <span>时间戳</span>
-    </label>
+    <div class="flex flex-wrap items-center gap-5">
+      <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          name="logTimestamp"
+          class="rounded border-slate-700 bg-slate-900 text-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
+          checked={log?.timestamp === true}
+          onchange={(event) => commitLog(withLogTimestamp(log, event.currentTarget.checked))}
+        />
+        <span>时间戳</span>
+      </label>
+      <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          name="logDisabled"
+          class="rounded border-slate-700 bg-slate-900 text-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
+          checked={log?.disabled === true}
+          onchange={(event) => commitLog(withLogDisabled(log, event.currentTarget.checked))}
+        />
+        <span>禁用日志 (disabled)</span>
+      </label>
+    </div>
     <div class="space-y-2">
       <button
         type="button"
-        class="btn btn-ghost"
+        class="btn btn-secondary text-xs px-2.5 py-1"
         aria-expanded={logOtherOpen}
         onclick={() => {
           logOtherOpen = !logOtherOpen;
@@ -372,7 +454,7 @@
               )}
           />
         </label>
-        <label class="block space-y-1 sm:col-span-2">
+        <label class="block space-y-1">
           <span class="text-xs text-slate-400">面板下载地址</span>
           <input
             type="url"
@@ -403,11 +485,85 @@
               )}
           />
         </label>
+        <label class="block space-y-1">
+          <span class="text-xs text-slate-400">下载 Detour (external_ui_download_detour)</span>
+          <input
+            type="text"
+            name="clashExternalUiDownloadDetour"
+            autocomplete="off"
+            spellcheck="false"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            value={downloadDetourOverride ??
+              (typeof clash.external_ui_download_detour === 'string'
+                ? clash.external_ui_download_detour
+                : '')}
+            oninput={(event) => {
+              downloadDetourOverride = event.currentTarget.value;
+            }}
+            onblur={() =>
+              commitText(
+                typeof clash.external_ui_download_detour === 'string'
+                  ? clash.external_ui_download_detour
+                  : '',
+                downloadDetourOverride,
+                () => {
+                  downloadDetourOverride = null;
+                },
+                (value) =>
+                  commitExperimental(
+                    withClashField(experimental, 'external_ui_download_detour', value),
+                  ),
+              )}
+          />
+        </label>
+        <label class="block space-y-1 sm:col-span-2">
+          <span class="text-xs text-slate-400"
+            >CORS 允许来源 (access_control_allow_origin，逗号/空格分隔)</span
+          >
+          <input
+            type="text"
+            name="clashAllowOrigin"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="如 * 或 http://127.0.0.1:9090…"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            value={allowOriginOverride ??
+              (Array.isArray(clash.access_control_allow_origin)
+                ? clash.access_control_allow_origin.join(', ')
+                : '')}
+            oninput={(event) => {
+              allowOriginOverride = event.currentTarget.value;
+            }}
+            onblur={() => {
+              const raw = allowOriginOverride;
+              allowOriginOverride = null;
+              if (raw == null) return;
+              commitExperimental(withClashField(experimental, 'access_control_allow_origin', raw));
+            }}
+          />
+        </label>
+        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer sm:col-span-2">
+          <input
+            type="checkbox"
+            name="clashAllowPrivateNetwork"
+            class="rounded border-slate-700 bg-slate-900"
+            checked={clash.access_control_allow_private_network === true}
+            onchange={(event) =>
+              commitExperimental(
+                withClashField(
+                  experimental,
+                  'access_control_allow_private_network',
+                  event.currentTarget.checked,
+                ),
+              )}
+          />
+          <span>允许私有网络访问 (access_control_allow_private_network)</span>
+        </label>
       </div>
       <div class="space-y-2">
         <button
           type="button"
-          class="btn btn-ghost"
+          class="btn btn-secondary text-xs px-2.5 py-1"
           aria-expanded={clashOtherOpen}
           onclick={() => {
             clashOtherOpen = !clashOtherOpen;
@@ -438,21 +594,109 @@
 
   <section class="bg-slate-900/80 border border-slate-800 rounded-lg p-4 space-y-3">
     <h3 class="text-sm font-semibold text-slate-200">缓存文件</h3>
-    <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-      <input
-        type="checkbox"
-        name="cacheFileEnabled"
-        class="rounded border-slate-700 bg-slate-900 text-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
-        checked={experimental?.cache_file?.enabled === true}
-        onchange={(event) =>
-          commitExperimental(withCacheEnabled(experimental, event.currentTarget.checked))}
-      />
-      <span>启用</span>
-    </label>
+    <div class="flex flex-wrap items-center gap-5">
+      <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          name="cacheFileEnabled"
+          class="rounded border-slate-700 bg-slate-900 text-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
+          checked={experimental?.cache_file?.enabled === true}
+          onchange={(event) =>
+            commitExperimental(withCacheEnabled(experimental, event.currentTarget.checked))}
+        />
+        <span>启用</span>
+      </label>
+      <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          name="cacheStoreFakeip"
+          class="rounded border-slate-700 bg-slate-900"
+          checked={experimental?.cache_file?.store_fakeip === true}
+          onchange={(event) =>
+            commitExperimental(
+              withCacheField(experimental, 'store_fakeip', event.currentTarget.checked),
+            )}
+        />
+        <span>持久化 FakeIP (store_fakeip)</span>
+      </label>
+      <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          name="cacheStoreDns"
+          class="rounded border-slate-700 bg-slate-900"
+          checked={experimental?.cache_file?.store_dns === true}
+          onchange={(event) =>
+            commitExperimental(
+              withCacheField(experimental, 'store_dns', event.currentTarget.checked),
+            )}
+        />
+        <span>持久化 DNS 缓存 (store_dns)</span>
+      </label>
+    </div>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <label class="block space-y-1">
+        <span class="text-xs text-slate-400">缓存文件路径 (path)</span>
+        <input
+          type="text"
+          name="cachePath"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="cache.db…"
+          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+          value={cachePathOverride ??
+            (typeof experimental?.cache_file?.path === 'string'
+              ? experimental.cache_file.path
+              : '')}
+          oninput={(e) => {
+            cachePathOverride = e.currentTarget.value;
+          }}
+          onblur={() =>
+            commitText(
+              typeof experimental?.cache_file?.path === 'string'
+                ? experimental.cache_file.path
+                : '',
+              cachePathOverride,
+              () => {
+                cachePathOverride = null;
+              },
+              (v) => commitExperimental(withCacheField(experimental, 'path', v)),
+            )}
+        />
+      </label>
+      <label class="block space-y-1">
+        <span class="text-xs text-slate-400">缓存实例 ID (cache_id)</span>
+        <input
+          type="text"
+          name="cacheId"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="可选…"
+          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+          value={cacheIdOverride ??
+            (typeof experimental?.cache_file?.cache_id === 'string'
+              ? experimental.cache_file.cache_id
+              : '')}
+          oninput={(e) => {
+            cacheIdOverride = e.currentTarget.value;
+          }}
+          onblur={() =>
+            commitText(
+              typeof experimental?.cache_file?.cache_id === 'string'
+                ? experimental.cache_file.cache_id
+                : '',
+              cacheIdOverride,
+              () => {
+                cacheIdOverride = null;
+              },
+              (v) => commitExperimental(withCacheField(experimental, 'cache_id', v)),
+            )}
+        />
+      </label>
+    </div>
     <div class="space-y-2">
       <button
         type="button"
-        class="btn btn-ghost"
+        class="btn btn-secondary text-xs px-2.5 py-1"
         aria-expanded={cacheOtherOpen}
         onclick={() => {
           cacheOtherOpen = !cacheOtherOpen;
@@ -477,6 +721,66 @@
           <p aria-live="polite" class="text-[11px] text-rose-300">{cacheOtherError}</p>
         {/if}
       {/if}
+    </div>
+  </section>
+
+  <!-- 高级实验分区与 1.14 顶层扩展模块 (JSON 兜底卡) -->
+  <section class="bg-slate-900/80 border border-slate-800 rounded-lg p-4 space-y-3">
+    <div>
+      <h3 class="text-sm font-semibold text-slate-200">高级实验与顶层扩展模块 (JSON)</h3>
+      <p class="text-xs text-slate-400 mt-0.5">
+        用于按需配置 <code>experimental.v2ray_api</code>、<code>experimental.debug</code> 及顶层
+        <code>ntp</code>、<code>certificate</code>、<code>services</code> 模块。
+      </p>
+    </div>
+
+    <div class="space-y-2.5">
+      {#each [{ key: 'v2ray_api', label: 'experimental.v2ray_api', empty: '{}', value: experimental?.v2ray_api }, { key: 'debug', label: 'experimental.debug', empty: '{}', value: experimental?.debug }, { key: 'ntp', label: 'ntp (时间同步)', empty: '{}', value: ntp }, { key: 'certificate', label: 'certificate (自定义证书)', empty: '{}', value: certificate }, { key: 'services', label: 'services (内置服务数组)', empty: '[]', value: services }] as mod}
+        {@const isOpen = advancedOpen[mod.key]}
+        {@const hasData =
+          mod.value != null &&
+          (Array.isArray(mod.value) ? mod.value.length > 0 : Object.keys(mod.value).length > 0)}
+        <div class="rounded border border-slate-800/80 bg-slate-950/50 p-2.5 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 text-xs">
+              <span class="font-mono font-semibold text-slate-200">{mod.label}</span>
+              {#if hasData}
+                <span
+                  class="px-1.5 py-0.5 rounded bg-emerald-950/50 border border-emerald-800/50 text-emerald-300 text-[10px]"
+                  >已配置</span
+                >
+              {/if}
+            </div>
+            <button
+              type="button"
+              class="btn btn-secondary text-xs px-2.5 py-1"
+              aria-expanded={isOpen}
+              onclick={() => {
+                advancedOpen = { ...advancedOpen, [mod.key]: !isOpen };
+              }}
+            >
+              {isOpen ? '收起' : '展开编辑'}
+            </button>
+          </div>
+          {#if isOpen}
+            <textarea
+              name="advanced-{mod.key}"
+              aria-label="{mod.label} JSON"
+              spellcheck="false"
+              class="field w-full h-32 px-3 py-2 text-xs font-mono"
+              value={advancedOverrides[mod.key] ?? sectionJsonText(mod.value, mod.empty)}
+              oninput={(e) => {
+                advancedOverrides = { ...advancedOverrides, [mod.key]: e.currentTarget.value };
+                advancedErrors = { ...advancedErrors, [mod.key]: '' };
+              }}
+              onblur={() => commitAdvancedSection(mod.key)}
+            ></textarea>
+            {#if advancedErrors[mod.key]}
+              <p aria-live="polite" class="text-[11px] text-rose-300">{advancedErrors[mod.key]}</p>
+            {/if}
+          {/if}
+        </div>
+      {/each}
     </div>
   </section>
 </div>

@@ -3,17 +3,23 @@
   import { store } from '../data/store.svelte.js';
   import { getEffectiveNodes } from '../data/sourceDraft.js';
   import {
+    addNodeGroup,
+    addPolicyGroup,
     collidingRuleTags,
     definedRuleTags,
-    migrateLegacyRuleSets,
-    normalizeTemplateContent,
-    referencedRuleTags,
-    writeNodeGroupPattern,
+    findPolicyGroupsUsingNodeGroup,
+    findProfilesUsingTemplate,
+    findRulesUsingPolicyGroup,
     moveNodeGroup,
     moveUserPolicyGroup,
-    findProfilesUsingTemplate,
-    findPolicyGroupsUsingNodeGroup,
-    findRulesUsingPolicyGroup,
+    normalizeTemplateContent,
+    referencedRuleTags,
+    removeNodeGroup,
+    removePolicyGroup as removePolicyGroupDoc,
+    updateNodeGroupField,
+    updatePolicyGroupField,
+    validateTemplateContentLocal,
+    writeNodeGroupPattern,
   } from '../data/templateDocument.js';
   import TemplateCardGrid from '../components/TemplateCardGrid.svelte';
   import NodeGroupsEditor from './NodeGroupsEditor.svelte';
@@ -32,7 +38,9 @@
   import Sparkles from 'lucide-svelte/icons/sparkles';
   import Bookmark from 'lucide-svelte/icons/bookmark';
   import Cable from 'lucide-svelte/icons/cable';
+  import Eye from 'lucide-svelte/icons/eye';
   import SlidersHorizontal from 'lucide-svelte/icons/sliders-horizontal';
+  import X from 'lucide-svelte/icons/x';
 
   let currentSubTab = $derived(store.templateSubTab);
   let saveError = $state('');
@@ -40,6 +48,42 @@
   let saving = $state(false);
   let discarding = $state(false);
   let savedNotice = $state(false);
+  let previewOpen = $state(false);
+  let previewDialogEl = $state(null);
+  let prevPreviewFocus = null;
+  let previewSourceIds = $state([]);
+  let previewCheck = $state(true);
+  let previewLoading = $state(false);
+  let previewError = $state('');
+  let previewResult = $state(null);
+  let ruleSetInlineErrors = $state([]);
+
+  $effect(() => {
+    if (previewOpen) {
+      prevPreviewFocus = document.activeElement;
+      if (
+        previewDialogEl &&
+        typeof previewDialogEl.showModal === 'function' &&
+        !previewDialogEl.open
+      ) {
+        previewDialogEl.showModal();
+      }
+    } else {
+      if (previewDialogEl && typeof previewDialogEl.close === 'function' && previewDialogEl.open) {
+        previewDialogEl.close();
+      }
+      if (
+        prevPreviewFocus &&
+        'focus' in prevPreviewFocus &&
+        typeof prevPreviewFocus.focus === 'function'
+      ) {
+        try {
+          prevPreviewFocus.focus();
+        } catch {}
+        prevPreviewFocus = null;
+      }
+    }
+  });
 
   function selectTemplate(id) {
     if (id === store.selectedTemplateId) return;
@@ -64,7 +108,6 @@
   });
 
   function switchSubTab(subTab) {
-    if (subTab === 'rule_sets') applyLegacyRuleSetMigration();
     store.templateSubTab = subTab;
   }
 
@@ -75,7 +118,6 @@
     const normalized = normalizeTemplateContent(tpl.content);
     const changed = JSON.stringify(normalized) !== JSON.stringify(tpl.content);
     if (changed) tpl.content = normalized;
-    if (store.templateSubTab === 'rule_sets') applyLegacyRuleSetMigration();
     if (changed && store.isAuthenticated && loaded) store.noteProgrammaticRewrite(tpl.id);
   });
 
@@ -102,7 +144,18 @@
     showSavedNotice();
   }
 
+  let localErrors = $derived([
+    ...(store.selectedTemplate?.content
+      ? validateTemplateContentLocal(store.selectedTemplate.content)
+      : []),
+    ...ruleSetInlineErrors,
+  ]);
+
   async function handleSaveTemplate() {
+    if (localErrors.length > 0) {
+      saveError = localErrors[0];
+      return;
+    }
     saving = true;
     saveError = '';
     const ok = await store.saveTemplate(store.selectedTemplateId);
@@ -119,6 +172,10 @@
   }
 
   async function handleForceSave() {
+    if (localErrors.length > 0) {
+      saveError = localErrors[0];
+      return;
+    }
     const ok = await store.confirm({
       title: '强制保存配置模板',
       message: '服务器上的模板已更新。用当前草稿强制保存？',
@@ -131,6 +188,36 @@
     const saved = await store.saveTemplate(store.selectedTemplateId, { force: true });
     saving = false;
     if (saved) showSavedNotice();
+  }
+
+  function openPreviewModal() {
+    previewSourceIds = store.sources.map((s) => s.id);
+    previewError = '';
+    previewResult = null;
+    previewOpen = true;
+    runPreview();
+  }
+
+  function togglePreviewSource(id) {
+    if (previewSourceIds.includes(id)) {
+      previewSourceIds = previewSourceIds.filter((item) => item !== id);
+    } else {
+      previewSourceIds = [...previewSourceIds, id];
+    }
+  }
+
+  async function runPreview() {
+    const id = store.selectedTemplateId;
+    if (!id) return;
+    previewLoading = true;
+    previewError = '';
+    try {
+      previewResult = await store.previewTemplate(id, previewSourceIds, { check: previewCheck });
+    } catch (err) {
+      previewError = err.message || String(err);
+    } finally {
+      previewLoading = false;
+    }
   }
 
   // Collect all available node tags from all sources for live regex matching preview
@@ -150,41 +237,44 @@
     (store.selectedTemplate?.content?.policy_groups || []).map((p) => p.tag).filter(Boolean),
   );
 
-  let directOutbound = $derived(
-    store.selectedTemplate?.content?.policy_groups?.find((o) => o?.type === 'direct'),
+  let directOutbounds = $derived(
+    (store.selectedTemplate?.content?.policy_groups || []).filter((o) => o?.type === 'direct'),
   );
 
-  let availableBaseOutboundTags = $derived(
-    (store.selectedTemplate?.content?.policy_groups || [])
-      .filter((o) => o?.type === 'direct')
-      .map((o) => o.tag)
-      .filter(Boolean),
+  let availableBaseOutboundTags = $derived(directOutbounds.map((o) => o.tag).filter(Boolean));
+
+  let endpointTags = $derived(
+    (store.selectedTemplate?.content?.endpoints || []).map((ep) => ep?.tag).filter(Boolean),
   );
+
+  let policyTagCollisions = $derived.by(() => {
+    const counts = new Map();
+    for (const tag of [...availablePolicyGroupTags, ...availableNodeGroupTags, ...endpointTags]) {
+      counts.set(tag, (counts.get(tag) || 0) + 1);
+    }
+    return [...counts.entries()].filter(([, n]) => n > 1).map(([tag]) => tag);
+  });
 
   let policyCandidateOptions = $derived([
-    ...(directOutbound?.tag
-      ? [{ value: directOutbound.tag, label: directOutbound.tag, type: 'direct' }]
-      : []),
+    ...directOutbounds
+      .filter((d) => d?.tag)
+      .map((d) => ({ value: d.tag, label: d.tag, type: 'direct' })),
     ...availableNodeGroupTags.map((tag) => ({ value: tag, label: tag, type: 'node_group' })),
+    ...endpointTags.map((tag) => ({ value: tag, label: tag, type: 'endpoint' })),
   ]);
 
   let availableRouteOutboundTags = $derived(
-    Array.from(new Set([...availablePolicyGroupTags, ...availableBaseOutboundTags])),
-  );
-
-  let allOutboundTags = $derived(
     Array.from(
       new Set([
         ...availablePolicyGroupTags,
         ...availableNodeGroupTags,
         ...availableBaseOutboundTags,
+        ...endpointTags,
       ]),
     ),
   );
 
-  let endpointTags = $derived(
-    (store.selectedTemplate?.content?.endpoints || []).map((ep) => ep?.tag).filter(Boolean),
-  );
+  let allOutboundTags = $derived(availableRouteOutboundTags);
 
   let dnsServerTags = $derived(
     (store.selectedTemplate?.content?.dns?.servers || [])
@@ -255,29 +345,22 @@
     }
   }
 
-  function applyLegacyRuleSetMigration() {
-    const tpl = store.selectedTemplate;
-    if (!tpl?.content) return;
-    const migrated = migrateLegacyRuleSets(tpl.content);
-    if (JSON.stringify(migrated) === JSON.stringify(tpl.content)) return;
-    tpl.content = migrated;
-    if (store.isAuthenticated && store.templatesLoaded) store.noteProgrammaticRewrite(tpl.id);
-  }
-
   let allDefinedRuleTags = $derived(definedRuleTags(store.selectedTemplate?.content));
   let referencedRuleTagSet = $derived(new Set(referencedRuleTags(store.selectedTemplate?.content)));
   let collidingRuleTagSet = $derived(new Set(collidingRuleTags(store.selectedTemplate?.content)));
 
-  function addPolicyGroup() {
+  function handleAddPolicyGroup() {
     const tpl = store.selectedTemplate;
-    if (!tpl.content.policy_groups) tpl.content.policy_groups = [];
-    const firstCand = availableNodeGroupTags[0] || directOutbound?.tag || '直连';
-    tpl.content.policy_groups.push({
-      tag: '新策略组 ' + (userPolicyGroups.length + 1),
-      type: 'selector',
-      outbounds: [firstCand],
-      default: firstCand,
-    });
+    if (!tpl?.content) return;
+    tpl.content = addPolicyGroup(tpl.content);
+    triggerUpdate();
+  }
+
+  function handleUpdatePolicyGroupField(targetPg, patch) {
+    const tpl = store.selectedTemplate;
+    const idx = tpl?.content?.policy_groups?.indexOf(targetPg) ?? -1;
+    if (idx === -1) return;
+    tpl.content = updatePolicyGroupField(tpl.content, idx, patch);
     triggerUpdate();
   }
 
@@ -288,8 +371,9 @@
     triggerUpdate();
   }
 
-  async function removePolicyGroup(targetPg) {
+  async function handleRemovePolicyGroup(targetPg) {
     const tpl = store.selectedTemplate;
+    if (targetPg?.type === 'direct' && directOutbounds.length <= 1) return;
     const refs = findRulesUsingPolicyGroup(targetPg?.tag, tpl?.content);
     const impacts =
       refs.length > 0
@@ -307,20 +391,27 @@
       confirmText: '删除',
     });
     if (!ok) return;
-    if (tpl.content.policy_groups) {
-      const idx = tpl.content.policy_groups.indexOf(targetPg);
-      if (idx !== -1) {
-        tpl.content.policy_groups.splice(idx, 1);
-        triggerUpdate();
-      }
+    const idx = tpl?.content?.policy_groups?.indexOf(targetPg) ?? -1;
+    if (idx !== -1) {
+      tpl.content = removePolicyGroupDoc(tpl.content, idx);
+      triggerUpdate();
     }
   }
 
-  function handlePolicyGroupOutboundsChange(pg) {
-    if (pg.default && (!pg.outbounds || !pg.outbounds.includes(pg.default))) {
-      pg.default = pg.outbounds?.[0] || '';
-    }
-    triggerUpdate();
+  function handlePolicyGroupOutboundsChange(pg, nextSelected) {
+    const nextOutbounds = Array.isArray(nextSelected)
+      ? nextSelected
+      : Array.isArray(pg?.outbounds)
+        ? pg.outbounds
+        : [];
+    const nextDefault =
+      pg?.default && !nextOutbounds.includes(pg.default)
+        ? nextOutbounds[0] || ''
+        : pg?.default || '';
+    handleUpdatePolicyGroupField(pg, {
+      outbounds: nextOutbounds,
+      ...(pg?.type !== 'urltest' ? { default: nextDefault } : {}),
+    });
   }
 
   function moveNodeGroupItem(fromIdx, toIdx) {
@@ -330,21 +421,23 @@
     triggerUpdate();
   }
 
-  function addNodeGroup() {
+  function handleAddNodeGroup() {
     const tpl = store.selectedTemplate;
-    if (!tpl.content.node_groups) tpl.content.node_groups = [];
-    const newIdx = tpl.content.node_groups.length;
-    const item = {
-      tag: '新节点分组 ' + (newIdx + 1),
-      type: 'urltest',
-      outbounds: ['{.*}'],
-    };
-    tpl.content.node_groups.push(item);
+    if (!tpl?.content) return null;
+    tpl.content = addNodeGroup(tpl.content);
     triggerUpdate();
-    return tpl.content.node_groups[newIdx];
+    const groups = tpl.content.node_groups || [];
+    return groups[groups.length - 1] || null;
   }
 
-  async function removeNodeGroup(idx) {
+  function handleUpdateNodeGroupField(idx, patch) {
+    const tpl = store.selectedTemplate;
+    if (!tpl?.content?.node_groups?.[idx]) return;
+    tpl.content = updateNodeGroupField(tpl.content, idx, patch);
+    triggerUpdate();
+  }
+
+  async function handleRemoveNodeGroup(idx) {
     const tpl = store.selectedTemplate;
     const group = tpl?.content?.node_groups?.[idx];
     const parentGroups = findPolicyGroupsUsingNodeGroup(group?.tag, tpl?.content);
@@ -364,8 +457,8 @@
       confirmText: '删除',
     });
     if (!ok) return;
-    if (tpl.content.node_groups) {
-      tpl.content.node_groups.splice(idx, 1);
+    if (tpl?.content?.node_groups) {
+      tpl.content = removeNodeGroup(tpl.content, idx);
       triggerUpdate();
     }
   }
@@ -427,6 +520,17 @@
     const content = { ...tpl.content };
     if (nextExperimental == null) delete content.experimental;
     else content.experimental = nextExperimental;
+    tpl.content = content;
+    triggerUpdate();
+  }
+
+  function commitTopModule(key, nextValue) {
+    const tpl = store.selectedTemplate;
+    if (!tpl) return;
+    if (!tpl.content) tpl.content = {};
+    const content = { ...tpl.content };
+    if (nextValue == null) delete content[key];
+    else content[key] = nextValue;
     tpl.content = content;
     triggerUpdate();
   }
@@ -538,6 +642,14 @@
             {#if store.isAuthenticated}
               <button
                 type="button"
+                onclick={openPreviewModal}
+                class="btn btn-secondary flex items-center gap-1"
+              >
+                <Eye size={13} aria-hidden="true" />
+                <span>预览编译</span>
+              </button>
+              <button
+                type="button"
                 onclick={handleSaveTemplate}
                 disabled={!currentDraft.dirty || currentDraft.stale || saving || discarding}
                 class="btn btn-primary"
@@ -568,6 +680,26 @@
           </div>
         </div>
       </div>
+
+      {#if localErrors.length > 0}
+        <div
+          aria-live="polite"
+          class="p-2.5 bg-amber-950/50 border border-amber-800/60 rounded text-xs text-amber-200 space-y-1"
+        >
+          <div class="font-semibold flex items-center gap-1.5">
+            <AlertCircle size={13} class="shrink-0" aria-hidden="true" />
+            <span>存在 {localErrors.length} 项配置校验问题，请修复后再保存：</span>
+          </div>
+          <ul class="list-disc pl-5 space-y-0.5 text-[11px] text-amber-100/90">
+            {#each localErrors.slice(0, 5) as errMsg}
+              <li>{errMsg}</li>
+            {/each}
+            {#if localErrors.length > 5}
+              <li>…其余 {localErrors.length - 5} 项请逐一排查</li>
+            {/if}
+          </ul>
+        </div>
+      {/if}
 
       <div class="space-y-3">
         <div
@@ -713,7 +845,7 @@
             role="tab"
             aria-controls="template-tabpanel"
             aria-selected={currentSubTab === 'experimental'}
-            aria-label="其他"
+            aria-label="运行与高级"
             onclick={() => switchSubTab('experimental')}
             class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-colors {currentSubTab ===
             'experimental'
@@ -721,7 +853,7 @@
               : 'text-slate-400 hover:text-slate-200'}"
           >
             <SlidersHorizontal size={13} aria-hidden="true" />
-            <span>其他</span>
+            <span>运行与高级</span>
           </button>
         </div>
 
@@ -730,9 +862,10 @@
             <NodeGroupsEditor
               nodeGroups={store.selectedTemplate.content?.node_groups || []}
               {allAvailableTags}
-              onAdd={addNodeGroup}
+              onAdd={handleAddNodeGroup}
               onUpdate={triggerUpdate}
-              onRemove={removeNodeGroup}
+              onUpdateField={handleUpdateNodeGroupField}
+              onRemove={handleRemoveNodeGroup}
               onMove={moveNodeGroupItem}
               onUpdatePattern={updateNodeGroupPattern}
             />
@@ -740,14 +873,17 @@
 
           {#if currentSubTab === 'policy_groups'}
             <PolicyGroupsEditor
-              {directOutbound}
+              {directOutbounds}
               {userPolicyGroups}
               {policyCandidateOptions}
-              onAdd={addPolicyGroup}
+              collidingTags={policyTagCollisions}
+              onAdd={handleAddPolicyGroup}
               onMove={movePolicyGroupItem}
-              onRemove={removePolicyGroup}
+              onRemove={handleRemovePolicyGroup}
+              onRemoveDirect={handleRemovePolicyGroup}
               onOutboundsChange={handlePolicyGroupOutboundsChange}
-              onUpdate={triggerUpdate}
+              onUpdateField={handleUpdatePolicyGroupField}
+              onUpdateDirectTag={(dItem, tag) => handleUpdatePolicyGroupField(dItem, { tag })}
             />
           {/if}
 
@@ -758,6 +894,9 @@
               {referencedRuleTagSet}
               {collidingRuleTagSet}
               onChange={triggerUpdate}
+              onInlineErrorsChange={(errs) => {
+                ruleSetInlineErrors = errs;
+              }}
             />
           {/if}
 
@@ -786,6 +925,8 @@
             <InboundEditor
               inbounds={store.selectedTemplate.content?.inbounds}
               endpoints={store.selectedTemplate.content?.endpoints}
+              outboundTags={allOutboundTags}
+              templateContent={store.selectedTemplate.content}
               onCommitInbounds={commitInbounds}
               onCommitEndpoints={commitEndpoints}
             />
@@ -795,8 +936,12 @@
             <ExperimentalEditor
               log={store.selectedTemplate.content?.log}
               experimental={store.selectedTemplate.content?.experimental}
+              ntp={store.selectedTemplate.content?.ntp}
+              certificate={store.selectedTemplate.content?.certificate}
+              services={store.selectedTemplate.content?.services}
               onCommitLog={commitLog}
               onCommitExperimental={commitExperimental}
+              onCommitTopModule={commitTopModule}
             />
           {/if}
         </div>
@@ -804,3 +949,147 @@
     </div>
   {/if}
 </div>
+
+<dialog
+  bind:this={previewDialogEl}
+  oncancel={(e) => {
+    e.preventDefault();
+    previewOpen = false;
+  }}
+  onclick={(e) => {
+    if (e.target === previewDialogEl) previewOpen = false;
+  }}
+  aria-label="预览编译结果"
+  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none overscroll-contain border-0 bg-transparent p-4 text-slate-100 backdrop:bg-black/75 open:flex open:items-center open:justify-center"
+>
+  {#if previewOpen}
+    <div
+      class="bg-slate-900 border border-slate-700 rounded-lg w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden"
+    >
+      <div class="flex items-center justify-between px-4 py-3 border-b border-slate-800">
+        <div>
+          <h3 class="text-sm font-semibold text-slate-100">预览编译结果</h3>
+          <p class="text-[11px] text-slate-400">
+            选择参与编译的节点源并执行 sing-box 1.14 展开预览。
+          </p>
+        </div>
+        <button
+          type="button"
+          onclick={() => (previewOpen = false)}
+          class="btn btn-secondary text-xs px-2 py-1"
+          aria-label="关闭预览"
+        >
+          <X size={13} aria-hidden="true" />
+          <span>关闭</span>
+        </button>
+      </div>
+
+      <div class="p-4 space-y-3 overflow-y-auto flex-1 text-xs">
+        {#if currentDraft.dirty}
+          <div class="rounded border border-amber-800/60 bg-amber-950/40 px-3 py-2 text-amber-200">
+            当前正在预览未保存草稿内容；如存在本地校验错误请先修复，持久化请点击页头「保存」。
+          </div>
+        {/if}
+
+        <div class="rounded border border-slate-800 bg-slate-950/60 p-3 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-medium text-slate-300">选择节点源：</span>
+            <label class="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                bind:checked={previewCheck}
+                class="rounded border-slate-700 bg-slate-900"
+              />
+              <span>运行 sing-box check</span>
+            </label>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            {#each store.sources as src}
+              <label
+                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-800 bg-slate-900 text-slate-200 cursor-pointer"
+              >
+                <input
+                  type="checkbox"
+                  checked={previewSourceIds.includes(src.id)}
+                  onchange={() => togglePreviewSource(src.id)}
+                  class="rounded border-slate-700 bg-slate-950"
+                />
+                <span>{src.name}</span>
+              </label>
+            {/each}
+            {#if store.sources.length === 0}
+              <span class="text-slate-500">暂无节点源（将仅展开直连与端点）</span>
+            {/if}
+          </div>
+          <div class="flex justify-end">
+            <button
+              type="button"
+              onclick={runPreview}
+              disabled={previewLoading}
+              class="btn btn-secondary"
+            >
+              {previewLoading ? '编译中…' : '重新编译预览'}
+            </button>
+          </div>
+        </div>
+
+        {#if previewError}
+          <div class="rounded border border-rose-800/70 bg-rose-950/40 p-3 text-rose-200">
+            预览失败：{previewError}
+          </div>
+        {/if}
+
+        {#if previewResult}
+          {#if previewResult.singBoxCheck}
+            {@const check = previewResult.singBoxCheck}
+            <div
+              class="rounded border p-2.5 {check.available === false
+                ? 'border-slate-700 bg-slate-950/70 text-slate-300'
+                : check.ok
+                  ? 'border-emerald-800/60 bg-emerald-950/40 text-emerald-200'
+                  : 'border-rose-800/70 bg-rose-950/50 text-rose-200'}"
+            >
+              {#if check.available === false}
+                <span>环境未安装 sing-box，已跳过 CLI `sing-box check` 校验。</span>
+              {:else if check.ok}
+                <span>`sing-box check` 校验通过。</span>
+              {:else}
+                <div class="space-y-1">
+                  <div class="font-semibold">`sing-box check` 校验失败：</div>
+                  {#if check.stderr}
+                    <pre
+                      class="text-[11px] font-mono whitespace-pre-wrap break-all">{check.stderr}</pre>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/if}
+
+          {#if previewResult.matchedMap && Object.keys(previewResult.matchedMap).length > 0}
+            <div class="rounded border border-slate-800 bg-slate-950/60 p-3 space-y-1.5">
+              <div class="font-medium text-slate-300">节点分组命中映射：</div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono text-[11px]">
+                {#each Object.entries(previewResult.matchedMap) as [groupTag, matched]}
+                  <div class="rounded border border-slate-800 bg-slate-900/70 px-2.5 py-1.5">
+                    <span class="text-slate-200 font-semibold">{groupTag}</span>
+                    <span class="text-slate-400"> → {matched.length} 个节点</span>
+                  </div>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          <div class="space-y-1">
+            <div class="font-medium text-slate-300">编译输出 JSON：</div>
+            <pre
+              class="rounded border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] text-slate-200 overflow-x-auto max-h-80">{JSON.stringify(
+                previewResult.config,
+                null,
+                2,
+              )}</pre>
+          </div>
+        {/if}
+      </div>
+    </div>
+  {/if}
+</dialog>

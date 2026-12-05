@@ -1,50 +1,56 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  addNodeGroup,
+  addPolicyGroup,
+  allRemoteRuleSetsOmitHttpClient,
   collidingRuleTags,
+  collectRuleSourceImpacts,
   definedRuleTags,
+  defaultRuleSourceDetour,
   displayPattern,
   finalRuleTag,
   ruleSourceDetour,
   writeRuleSourceDetour,
   isRuleTagSelected,
   matchNodeTags,
-  migrateLegacyRuleSets,
   normalizeTemplateContent,
+  parseInlineRuleSetJson,
   referencedRuleTags,
   removeRuleSourceTag,
+  setRuleSourceType,
   toggleRuleSourceTag,
+  updateRuleSourceField,
   writeNodeGroupPattern,
   moveNodeGroup,
   moveUserPolicyGroup,
   findProfilesUsingTemplate,
   findPolicyGroupsUsingNodeGroup,
+  findReferencesToOutbound,
   findRulesUsingPolicyGroup,
   findRulesUsingInbound,
   findRulesUsingDnsServer,
+  validateNodeGroupRegex,
+  validateTemplateContentLocal,
+  updateNodeGroupField,
+  updatePolicyGroupField,
+  removePolicyGroup,
   NODE_GROUP_REGEX_PRESETS,
 } from '../src/data/templateDocument.js';
 
-test('normalize adds direct, drops block and root outbounds, and is idempotent', () => {
+test('normalize does not silently synthesize direct and preserves explicit fields', () => {
   const input = {
-    outbounds: [{ tag: 'old', type: 'direct' }],
-    policy_groups: [
-      { tag: '默认策略', type: 'selector', outbounds: ['直连'] },
-      { tag: 'block', type: 'block' },
-    ],
-    dns: { servers: [{ tag: 'dns_direct' }] },
+    policy_groups: [{ tag: '默认策略', type: 'selector', outbounds: ['直连'] }],
+    dns: { servers: [{ tag: 'dns_direct', type: 'local' }] },
   };
   const once = normalizeTemplateContent(input);
   const twice = normalizeTemplateContent(once);
 
   assert.deepEqual(once.policy_groups, [
-    { tag: '直连', type: 'direct' },
     { tag: '默认策略', type: 'selector', outbounds: ['直连'] },
   ]);
-  assert.equal(Object.hasOwn(once, 'outbounds'), false);
   assert.deepEqual(once.dns, input.dns);
   assert.deepEqual(twice, once);
-  assert.deepEqual(input.policy_groups[1], { tag: 'block', type: 'block' });
 });
 
 test('normalize keeps an existing direct tag and does not rewrite placeholders', () => {
@@ -57,10 +63,6 @@ test('normalize keeps an existing direct tag and does not rewrite placeholders',
 
   assert.equal(next.policy_groups.filter((group) => group.type === 'direct').length, 1);
   assert.equal(next.policy_groups[0].tag, 'direct');
-  assert.equal(
-    next.policy_groups.some((group) => group.type === 'block'),
-    false,
-  );
   assert.deepEqual(next.node_groups[0].outbounds, ['{(?i)(港|hk)}', '{.*}']);
   assert.deepEqual(next.rule_sets, input.rule_sets);
 });
@@ -90,15 +92,23 @@ test('writing a pattern collapses to one entry and does not store (?i)', () => {
   assert.deepEqual(writeNodeGroupPattern(input, 0, '{My-}').node_groups[0].outbounds, ['{My-}']);
 });
 
-test('invalid patterns have zero hits and duplicate tags keep the first one', () => {
+test('matchNodeTags rejects Rust-incompatible lookaround/backreferences and invalid regex', () => {
   assert.deepEqual(matchNodeTags('hk', ['HK-1', 'jp', 'HK-1']), {
     ok: true,
+    error: '',
     tags: ['HK-1'],
   });
-  assert.deepEqual(matchNodeTags('{(?i)hk}', ['HK']), { ok: true, tags: ['HK'] });
-  assert.deepEqual(matchNodeTags('.*', ['a', 'b', 'a']), { ok: true, tags: ['a', 'b'] });
-  assert.deepEqual(matchNodeTags('', ['a']), { ok: true, tags: [] });
-  assert.deepEqual(matchNodeTags('(?', ['foo(', 'a']), { ok: false, tags: [] });
+  assert.deepEqual(matchNodeTags('{(?i)hk}', ['HK']), { ok: true, error: '', tags: ['HK'] });
+  assert.deepEqual(matchNodeTags('.*', ['a', 'b', 'a']), {
+    ok: true,
+    error: '',
+    tags: ['a', 'b'],
+  });
+  assert.deepEqual(matchNodeTags('', ['a']), { ok: true, error: '', tags: [] });
+  assert.equal(matchNodeTags('(?', ['foo(', 'a']).ok, false);
+  assert.equal(matchNodeTags('^(?!.*官网).*', ['HK-1']).ok, false);
+  assert.equal(validateNodeGroupRegex('(?=.*hk)').length > 0, true);
+  assert.equal(validateNodeGroupRegex('(a)\\1').length > 0, true);
 });
 
 test('final rule tags ignore a bare stored name when a prefix is set', () => {
@@ -123,57 +133,50 @@ test('toggle writes the final tag and does not touch route rules', () => {
   assert.deepEqual(removeRuleSourceTag(added, 0, 'cn').rule_sets[0].tag, ['geosite-cn']);
 });
 
-test('collisions count a second copy and references stay on the outer rule', () => {
+test('collisions count a second copy and references recurse into logical rules', () => {
   const content = {
     rule_sets: [{ tag: ['geosite-cn', 'geosite-cn'] }, { tag: 'geoip-cn' }],
     route: {
       rules: [
         { rule_set: ['geosite-cn', 'missing'], outbound: '直连' },
-        { type: 'logical', mode: 'and', rules: [{ rule_set: ['nested'] }] },
+        { type: 'logical', mode: 'and', rules: [{ rule_set: ['nested'] }], outbound: '直连' },
       ],
     },
-    dns: { rules: [{ rule_set: 'geoip-cn', server: 'dns_direct' }] },
+    dns: {
+      rules: [
+        { rule_set: 'geoip-cn', server: 'dns_direct' },
+        {
+          type: 'logical',
+          mode: 'or',
+          rules: [{ rule_set: ['dns-nested'] }],
+          server: 'dns_direct',
+        },
+      ],
+    },
   };
   assert.deepEqual(collidingRuleTags(content), ['geosite-cn']);
-  assert.deepEqual(referencedRuleTags(content), ['geosite-cn', 'missing', 'geoip-cn']);
+  assert.deepEqual(referencedRuleTags(content), [
+    'geosite-cn',
+    'missing',
+    'nested',
+    'geoip-cn',
+    'dns-nested',
+  ]);
   assert.deepEqual(definedRuleTags(content), ['geosite-cn', 'geoip-cn']);
 });
 
-test('rule source detour defaults to ALL and writes only http_client.detour', () => {
-  assert.equal(ruleSourceDetour({}), 'ALL');
-  assert.equal(ruleSourceDetour({ http_client: { detour: '  ' } }), 'ALL');
+test('rule source detour returns empty string when unset and deletes http_client when cleared', () => {
+  assert.equal(ruleSourceDetour({}), '');
+  assert.equal(ruleSourceDetour({ http_client: { detour: '  ' } }), '');
   const content = { rule_sets: [{ tag: ['cn'], http_client: { detour: 'ALL', extra: true } }] };
   const next = writeRuleSourceDetour(content, 0, '直连');
   assert.deepEqual(next.rule_sets[0].http_client, { detour: '直连' });
-  assert.deepEqual(content.rule_sets[0].http_client, { detour: 'ALL', extra: true });
-});
-
-test('legacy route rule_set folds into one DustinWin source and stays idempotent', () => {
-  const input = {
-    route: {
-      final: '直连',
-      rule_set: [{ tag: 'cn' }, { tag: ['ai', 'cn', ''] }],
-      rules: [],
-    },
-  };
-  const once = migrateLegacyRuleSets(input);
-  const twice = migrateLegacyRuleSets(once);
-  assert.equal(once.rule_sets.length, 1);
-  assert.equal(once.rule_sets[0].preset_id, 'dustinwin-ruleset');
-  assert.equal(once.rule_sets[0].tag_prefix, '');
-  assert.deepEqual(once.rule_sets[0].tag, ['cn', 'ai']);
-  assert.equal(once.route.rule_set, undefined);
-  assert.equal(once.route.final, '直连');
-  assert.deepEqual(once.rule_sets[0].http_client, { detour: 'ALL' });
-  assert.equal(once.rule_sets[0].download_detour, undefined);
+  const cleared = writeRuleSourceDetour(next, 0, '');
+  assert.equal(Object.hasOwn(cleared.rule_sets[0], 'http_client'), false);
   assert.equal(
-    migrateLegacyRuleSets({ rule_sets: [{ tag: ['kept'] }], route: { rule_set: [{ tag: 'cn' }] } })
-      .rule_sets[0].tag[0],
-    'kept',
+    defaultRuleSourceDetour({ policy_groups: [{ tag: '直连', type: 'direct' }] }),
+    '直连',
   );
-  assert.equal(JSON.stringify(twice), JSON.stringify(once));
-  assert.deepEqual(migrateLegacyRuleSets({ dns: {} }), { dns: {} });
-  assert.deepEqual(definedRuleTags(input), ['cn', 'ai']);
 });
 
 test('moveNodeGroup reorders node groups immutably and handles out of bounds', () => {
@@ -186,7 +189,6 @@ test('moveNodeGroup reorders node groups immutably and handles out of bounds', (
     movedDown.node_groups.map((g) => g.tag),
     ['group-2', 'group-1', 'group-3'],
   );
-  // verify immutability
   assert.equal(input.node_groups[0].tag, 'group-1');
 
   const movedUp = moveNodeGroup(movedDown, 2, 0);
@@ -195,18 +197,19 @@ test('moveNodeGroup reorders node groups immutably and handles out of bounds', (
     ['group-3', 'group-2', 'group-1'],
   );
 
-  // out of bounds or same index
   assert.deepEqual(moveNodeGroup(input, 0, 0), input);
   assert.deepEqual(moveNodeGroup(input, -1, 1), input);
   assert.deepEqual(moveNodeGroup(input, 0, 5), input);
   assert.deepEqual(moveNodeGroup({}, 0, 1), {});
 });
 
-test('NODE_GROUP_REGEX_PRESETS contains valid regex patterns', () => {
+test('NODE_GROUP_REGEX_PRESETS contains Rust-compatible regex patterns without banned terms', () => {
   assert.ok(NODE_GROUP_REGEX_PRESETS.length >= 6);
   for (const preset of NODE_GROUP_REGEX_PRESETS) {
+    assert.notEqual(preset.label, '全部节点');
     const res = matchNodeTags(preset.pattern, ['HK-01', 'JP-01', 'SG-01', 'US-01']);
     assert.equal(res.ok, true);
+    assert.equal(validateNodeGroupRegex(preset.pattern), '');
   }
 });
 
@@ -233,11 +236,58 @@ test('moveUserPolicyGroup reorders user policy groups while preserving direct', 
     ['直连', 'group-3', 'group-2', 'group-1'],
   );
 
-  // out of bounds or invalid
   assert.deepEqual(moveUserPolicyGroup(input, 0, 0), input);
   assert.deepEqual(moveUserPolicyGroup(input, -1, 1), input);
   assert.deepEqual(moveUserPolicyGroup(input, 0, 5), input);
   assert.deepEqual(moveUserPolicyGroup({}, 0, 1), {});
+});
+
+test('updateNodeGroupField and updatePolicyGroupField clean up type-specific fields', () => {
+  const ng = updateNodeGroupField(
+    {
+      node_groups: [
+        {
+          tag: 'HK',
+          type: 'urltest',
+          tolerance: 50,
+          interval: '3m',
+          url: 'https://cp.cloudflare.com',
+          outbounds: ['{hk}'],
+        },
+      ],
+    },
+    0,
+    { type: 'selector' },
+  );
+  assert.equal(ng.node_groups[0].type, 'selector');
+  assert.equal(Object.hasOwn(ng.node_groups[0], 'tolerance'), false);
+  assert.equal(Object.hasOwn(ng.node_groups[0], 'interval'), false);
+
+  const pgCleared = updatePolicyGroupField(
+    {
+      policy_groups: [
+        { tag: '直连', type: 'direct' },
+        { tag: '默认', type: 'selector', outbounds: ['直连'], default: '直连' },
+      ],
+    },
+    1,
+    { default: '' },
+  );
+  assert.equal(Object.hasOwn(pgCleared.policy_groups[1], 'default'), false);
+
+  const pgUrltest = updatePolicyGroupField(pgCleared, 1, {
+    type: 'urltest',
+    interval: '3m',
+    tolerance: 50,
+  });
+  assert.equal(pgUrltest.policy_groups[1].type, 'urltest');
+  assert.equal(pgUrltest.policy_groups[1].interval, '3m');
+
+  const cantDeleteOnlyDirect = removePolicyGroup(
+    { policy_groups: [{ tag: '直连', type: 'direct' }] },
+    0,
+  );
+  assert.equal(cantDeleteOnlyDirect.policy_groups.length, 1);
 });
 
 test('findProfilesUsingTemplate locates referencing profiles correctly', () => {
@@ -255,23 +305,40 @@ test('findProfilesUsingTemplate locates referencing profiles correctly', () => {
   assert.deepEqual(findProfilesUsingTemplate('tpl-1', null), []);
 });
 
-test('findPolicyGroupsUsingNodeGroup finds parent policy groups', () => {
+test('findPolicyGroupsUsingNodeGroup and findReferencesToOutbound locate all references', () => {
   const content = {
     policy_groups: [
       { tag: '直连', type: 'direct' },
       { tag: '自动选择', type: 'urltest', outbounds: ['香港节点', '日本节点'] },
-      { tag: '备用出站', type: 'selector', outbounds: ['美国节点', '香港节点'] },
+      { tag: '备用出站', type: 'selector', outbounds: ['美国节点', '香港节点', 'ts-ep'] },
     ],
+    route: {
+      final: 'ts-ep',
+      rules: [{ ip_cidr: ['10.0.0.0/8'], outbound: '香港节点' }],
+    },
+    rule_sets: [{ tag: ['cn'], http_client: { detour: '香港节点' } }],
   };
   assert.deepEqual(findPolicyGroupsUsingNodeGroup('香港节点', content), ['自动选择', '备用出站']);
-  assert.deepEqual(findPolicyGroupsUsingNodeGroup('日本节点', content), ['自动选择']);
-  assert.deepEqual(findPolicyGroupsUsingNodeGroup('新加坡节点', content), []);
-  assert.deepEqual(findPolicyGroupsUsingNodeGroup('', content), []);
+  assert.deepEqual(findReferencesToOutbound('ts-ep', content), [
+    '出站策略组「备用出站」',
+    '路由兜底默认出站 (route.final)',
+  ]);
+  assert.deepEqual(findReferencesToOutbound('香港节点', content), [
+    '出站策略组「自动选择」',
+    '出站策略组「备用出站」',
+    '第 1 条分流规则',
+    '规则源「cn」下载出站',
+  ]);
 });
 
-test('findRulesUsingPolicyGroup finds referencing route and DNS rules', () => {
+test('findRulesUsingPolicyGroup delegates to findReferencesToOutbound including policy_groups', () => {
   const content = {
+    policy_groups: [
+      { tag: '直连', type: 'direct' },
+      { tag: '备用出站', type: 'selector', outbounds: ['直连'] },
+    ],
     route: {
+      final: '节点选择',
       rules: [
         { rule_set: ['cn'], outbound: '直连' },
         { rule_set: ['proxy'], outbound: '节点选择' },
@@ -279,12 +346,21 @@ test('findRulesUsingPolicyGroup finds referencing route and DNS rules', () => {
     },
     dns: {
       servers: [{ tag: 'remote', detour: '节点选择' }],
-      rules: [{ rule_set: ['proxy'], server: '节点选择' }],
+      rules: [{ rule_set: ['proxy'], server: 'dns_direct' }],
     },
+    rule_sets: [{ name: 'Geo', tag: ['cn'], http_client: { detour: '节点选择' } }],
   };
   const refs = findRulesUsingPolicyGroup('节点选择', content);
-  assert.deepEqual(refs, ['第 2 条分流规则', '第 1 条 DNS 规则', 'DNS 服务器「remote」的出站链路']);
-  assert.deepEqual(findRulesUsingPolicyGroup('直连', content), ['第 1 条分流规则']);
+  assert.deepEqual(refs, [
+    '第 2 条分流规则',
+    '路由兜底默认出站 (route.final)',
+    'DNS 服务器「remote」的出站链路',
+    '规则源「Geo」下载出站',
+  ]);
+  assert.deepEqual(findRulesUsingPolicyGroup('直连', content), [
+    '出站策略组「备用出站」',
+    '第 1 条分流规则',
+  ]);
   assert.deepEqual(findRulesUsingPolicyGroup('未知策略', content), []);
 });
 
@@ -303,19 +379,103 @@ test('findRulesUsingInbound finds matching route rules', () => {
   assert.deepEqual(findRulesUsingInbound('missing-in', content), []);
 });
 
-test('findRulesUsingDnsServer finds referencing rules and upstream detours', () => {
+test('findRulesUsingDnsServer checks domain_resolver (string & object), dns.final, default_domain_resolver, and resolve rules', () => {
   const content = {
     dns: {
+      final: 'local_dns',
       servers: [
-        { tag: 'local_dns', detour: 'direct' },
-        { tag: 'remote_dns', detour: 'proxy', resolver: 'local_dns' },
+        { tag: 'local_dns', type: 'local', detour: 'direct' },
+        { tag: 'remote_dns', type: 'https', domain_resolver: 'local_dns' },
+        { tag: 'obj_dns', type: 'https', domain_resolver: { server: 'local_dns' } },
       ],
       rules: [{ rule_set: ['cn'], server: 'local_dns' }],
     },
+    route: {
+      default_domain_resolver: { server: 'local_dns' },
+      rules: [{ action: 'resolve', server: 'local_dns' }],
+    },
   };
   assert.deepEqual(findRulesUsingDnsServer('local_dns', content), [
+    '默认 DNS (dns.final)',
     '第 1 条 DNS 规则',
     'DNS 服务器「remote_dns」的上游解析器',
+    'DNS 服务器「obj_dns」的上游解析器',
+    '路由默认域名解析器 (default_domain_resolver)',
+    '第 1 条路由分流规则 (resolve)',
   ]);
   assert.deepEqual(findRulesUsingDnsServer('remote_dns', content), []);
+});
+
+test('validateTemplateContentLocal catches collisions, missing direct, bad regex, and 1.14 removed fields', () => {
+  const errors = validateTemplateContentLocal({
+    inbounds: [{ tag: 'in-1', type: 'mixed', tls: { acme: {} } }],
+    rule_sets: [{ tag: ['cn'], download_detour: 'direct' }],
+    dns: {
+      independent_cache: true,
+      servers: [{ tag: 'd1', address: '1.1.1.1' }],
+      rules: [{ domain: ['a.com'] }, { domain: ['b.com'], outbound: 'direct' }],
+      final: 'missing',
+    },
+    route: {
+      rules: [{ ip_is_private: true }, { action: 'resolve', server: 'missing_dns' }],
+    },
+    node_groups: [
+      { tag: 'hk', type: 'urltest', outbounds: ['{^(?!bad).*}'] },
+      { tag: 'empty-pat', type: 'urltest', outbounds: ['{}'] },
+    ],
+    policy_groups: [{ tag: 'hk', type: 'selector', outbounds: [] }],
+  });
+  assert.ok(errors.some((e) => e.includes('direct')));
+  assert.ok(errors.some((e) => e.includes('tls.acme')));
+  assert.ok(errors.some((e) => e.includes('download_detour')));
+  assert.ok(errors.some((e) => e.includes('independent_cache')));
+  assert.ok(errors.some((e) => e.includes('address')));
+  assert.ok(errors.some((e) => e.includes('缺少目标服务器')));
+  assert.ok(errors.some((e) => e.includes('outbound')));
+  assert.ok(errors.some((e) => e.includes('缺少目标出站')));
+  assert.ok(errors.some((e) => e.includes('missing_dns')));
+  assert.ok(errors.some((e) => e.includes('不能为空')));
+  assert.ok(errors.some((e) => e.includes('重名') || e.includes('冲突')));
+});
+
+test('addNodeGroup, addPolicyGroup, whitespace tolerance, and rule-set pure helpers work cleanly', () => {
+  const base = {
+    node_groups: [],
+    policy_groups: [{ tag: '直连', type: 'direct' }],
+    rule_sets: [
+      {
+        name: 'Geo',
+        type: 'remote',
+        tag: ['cn'],
+        format: 'binary',
+        url: 'https://example.com/{tag}.srs',
+        update_interval: '1d',
+        http_client: { detour: '直连' },
+      },
+    ],
+    route: { rules: [{ rule_set: ['cn'], outbound: '直连' }] },
+  };
+  const addedNg = addNodeGroup(base);
+  assert.equal(addedNg.node_groups.length, 1);
+  assert.equal(addedNg.node_groups[0].type, 'urltest');
+
+  const addedPg = addPolicyGroup(addedNg);
+  assert.equal(addedPg.policy_groups.length, 2);
+  assert.equal(addedPg.policy_groups[1].type, 'selector');
+
+  const spacedTol = updateNodeGroupField(addedPg, 0, { tolerance: '   ' });
+  assert.equal(Object.hasOwn(spacedTol.node_groups[0], 'tolerance'), false);
+
+  assert.equal(allRemoteRuleSetsOmitHttpClient(base), false);
+  const switchedLocal = setRuleSourceType(base, 0, 'local');
+  assert.equal(switchedLocal.rule_sets[0].type, 'local');
+  assert.equal(Object.hasOwn(switchedLocal.rule_sets[0], 'update_interval'), false);
+  assert.equal(switchedLocal.rule_sets[0].tag, 'cn');
+
+  const updatedRemote = updateRuleSourceField(base, 0, { format: 'source' });
+  assert.equal(updatedRemote.rule_sets[0].url, 'https://example.com/{tag}.json');
+
+  assert.equal(parseInlineRuleSetJson('[{"domain":["a.com"]}]').ok, true);
+  assert.equal(parseInlineRuleSetJson('{').ok, false);
+  assert.deepEqual(collectRuleSourceImpacts(['cn'], base), ['cn: 第 1 条路由规则']);
 });

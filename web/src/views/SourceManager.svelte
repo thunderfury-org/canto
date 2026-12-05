@@ -107,12 +107,28 @@
   async function handleDeleteSource(src) {
     if (!src) return;
     const boundProfiles = findProfilesUsingSource(src.id, store.profiles);
+    const soleSourceProfiles = boundProfiles.filter((p) => (p.sourceIds || []).length <= 1);
+    if (soleSourceProfiles.length > 0) {
+      await store.confirm({
+        title: '无法直接删除节点源',
+        message: `节点源「${src.name}」是以下订阅的唯一节点源，直接删除会导致订阅为空。请先在「订阅」中解除或更换绑定。`,
+        impacts: {
+          title: `受影响的 ${soleSourceProfiles.length} 个订阅`,
+          items: soleSourceProfiles.map((p) => p.name),
+          warning: '后端会拒绝删除仍为某些订阅唯一数据源的节点源 (409 Conflict)。',
+        },
+        tone: 'warning',
+        confirmText: '知道了',
+        cancelText: '关闭',
+      });
+      return;
+    }
     const impacts =
       boundProfiles.length > 0
         ? {
             title: `被以下 ${boundProfiles.length} 个订阅引用`,
             items: boundProfiles.map((p) => p.name),
-            warning: '删除后这些订阅将失去该节点源的节点！',
+            warning: '删除后这些订阅将不再包含该节点源的节点。',
           }
         : null;
     const ok = await store.confirm({

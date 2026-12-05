@@ -143,7 +143,7 @@
         <div class="text-2xl font-bold text-slate-100 mt-1 font-mono tabular-nums">
           {store.profiles.length}
         </div>
-        <div class="text-xs text-slate-400 mt-1">已发布的订阅链接</div>
+        <div class="text-xs text-slate-400 mt-1">已发布的订阅</div>
       </div>
       <div
         class="w-10 h-10 rounded-md bg-slate-950 border border-slate-800 flex items-center justify-center text-slate-400 group-hover:text-slate-200 group-hover:border-slate-700 transition-colors shrink-0"
@@ -300,7 +300,7 @@
                   type="button"
                   onclick={() => store.navigate('profiles', { id: prof.id })}
                   class="btn btn-secondary text-xs px-2.5 py-1"
-                  title="打开订阅配置抽屉"
+                  title="打开订阅详情"
                 >
                   <Eye size={12} aria-hidden="true" />
                   <span>打开</span>

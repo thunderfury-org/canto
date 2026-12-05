@@ -78,7 +78,7 @@
         }}
         class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md transition-colors font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
         'dashboard'
-          ? 'bg-slate-800 text-slate-300 shadow-sm border border-slate-700/60'
+          ? 'bg-slate-800 text-slate-300 border border-slate-700/60'
           : 'text-slate-400 hover:text-slate-200'}"
       >
         <LayoutDashboard size={14} class="shrink-0" aria-hidden="true" />
@@ -93,21 +93,21 @@
         }}
         class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md transition-colors font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
         'sources'
-          ? 'bg-slate-800 text-slate-300 shadow-sm border border-slate-700/60'
+          ? 'bg-slate-800 text-slate-300 border border-slate-700/60'
           : 'text-slate-400 hover:text-slate-200'}"
       >
         <Network size={14} class="shrink-0" aria-hidden="true" />
         <span>节点源</span>
         {#if store.hasDirtySources}
           <span
-            class="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0"
+            class="h-1.5 w-1.5 rounded-sm bg-amber-400 shrink-0"
             title="有未保存的节点源草稿"
             aria-hidden="true"
           ></span>
           <span class="sr-only">（有未保存修改）</span>
         {/if}
         <span
-          class="text-[10px] sm:text-xs bg-slate-900 text-slate-400 px-1.5 rounded-full border border-slate-800 font-mono tabular-nums whitespace-nowrap"
+          class="text-[10px] sm:text-xs bg-slate-900 text-slate-400 px-1.5 rounded border border-slate-800 font-mono tabular-nums whitespace-nowrap"
         >
           {store.sources.length}
         </span>
@@ -121,21 +121,21 @@
         }}
         class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md transition-colors font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
         'templates'
-          ? 'bg-slate-800 text-slate-300 shadow-sm border border-slate-700/60'
+          ? 'bg-slate-800 text-slate-300 border border-slate-700/60'
           : 'text-slate-400 hover:text-slate-200'}"
       >
         <FileCode2 size={14} class="shrink-0" aria-hidden="true" />
         <span>配置模板</span>
         {#if store.hasDirtyTemplates}
           <span
-            class="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0"
+            class="h-1.5 w-1.5 rounded-sm bg-amber-400 shrink-0"
             title="有未保存的配置模板草稿"
             aria-hidden="true"
           ></span>
           <span class="sr-only">（有未保存修改）</span>
         {/if}
         <span
-          class="text-[10px] sm:text-xs bg-slate-900 text-slate-400 px-1.5 rounded-full border border-slate-800 font-mono tabular-nums whitespace-nowrap"
+          class="text-[10px] sm:text-xs bg-slate-900 text-slate-400 px-1.5 rounded border border-slate-800 font-mono tabular-nums whitespace-nowrap"
         >
           {store.templates.length}
         </span>
@@ -149,13 +149,21 @@
         }}
         class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md transition-colors font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
         'profiles'
-          ? 'bg-slate-800 text-slate-300 shadow-sm border border-slate-700/60'
+          ? 'bg-slate-800 text-slate-300 border border-slate-700/60'
           : 'text-slate-400 hover:text-slate-200'}"
       >
         <Boxes size={14} class="shrink-0" aria-hidden="true" />
         <span>订阅</span>
+        {#if store.hasDirtySubscription}
+          <span
+            class="h-1.5 w-1.5 rounded-sm bg-amber-400 shrink-0"
+            title="有未保存的订阅草稿"
+            aria-hidden="true"
+          ></span>
+          <span class="sr-only">（有未保存修改）</span>
+        {/if}
         <span
-          class="text-[10px] sm:text-xs bg-slate-900 text-slate-400 px-1.5 rounded-full border border-slate-800 font-mono tabular-nums whitespace-nowrap"
+          class="text-[10px] sm:text-xs bg-slate-900 text-slate-400 px-1.5 rounded border border-slate-800 font-mono tabular-nums whitespace-nowrap"
         >
           {store.profiles.length}
         </span>

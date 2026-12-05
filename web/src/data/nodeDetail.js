@@ -142,6 +142,16 @@ export function extractNodeDetails(
     addProtoField('zero_rtt_handshake', '0-RTT 握手', '已启用');
   }
 
+  // SOCKS / HTTP
+  addProtoField('username', '用户名', node?.username);
+
+  // AnyTLS
+  addProtoField('idle_session_check_interval', '会话检查间隔', node?.idle_session_check_interval);
+  addProtoField('idle_session_timeout', '会话超时', node?.idle_session_timeout);
+  if (node?.min_idle_session != null) {
+    addProtoField('min_idle_session', '最小空闲会话', String(node.min_idle_session));
+  }
+
   // WireGuard
   addProtoField('peer_public_key', '对端公钥', node?.peer_public_key);
   addProtoField(
@@ -149,6 +159,14 @@ export function extractNodeDetails(
     '本地地址',
     Array.isArray(node?.local_address) ? node.local_address.join(', ') : node?.local_address,
   );
+  addProtoField(
+    'address',
+    '接口地址',
+    Array.isArray(node?.address) ? node.address.join(', ') : node?.address,
+  );
+  if (Array.isArray(node?.peers) && node.peers.length > 0) {
+    addProtoField('peers', 'Peer 数量', `${node.peers.length}`);
+  }
   addProtoField(
     'reserved',
     '保留字段',

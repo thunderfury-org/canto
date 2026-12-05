@@ -63,7 +63,7 @@
       class="btn btn-secondary shrink-0"
     >
       <Plus size={14} aria-hidden="true" />
-      <span>{creating ? '创建中…' : '新建空白模板'}</span>
+      <span>{creating ? '创建中…' : '新建配置模板'}</span>
     </button>
   </div>
 
@@ -75,7 +75,7 @@
       <FileCode2 size={32} class="mx-auto text-slate-500" aria-hidden="true" />
       <h2 class="text-sm font-semibold text-slate-200">还没有配置模板</h2>
       <p class="text-xs text-slate-400 max-w-md mx-auto">
-        点击右上角「新建空白模板」开始创建第一份模板，定义节点分组、分流策略与规则。
+        点击右上角「新建配置模板」开始创建第一份模板，定义节点分组、分流策略与规则。
       </p>
       <button
         type="button"
