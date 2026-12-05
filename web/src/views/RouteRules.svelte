@@ -227,7 +227,7 @@
   <div class="flex items-center justify-between border-b border-slate-800 pb-3 gap-3">
     <div>
       <h3 class="text-sm font-semibold text-slate-200 flex items-center gap-1.5">
-        <Layers size={15} class="text-slate-400" />
+        <Layers size={15} class="text-slate-400" aria-hidden="true" />
         <span>分流路由规则 (Route Rules)</span>
       </h3>
       <span class="text-xs text-slate-400"
@@ -235,7 +235,7 @@
       >
     </div>
     <button type="button" onclick={openCreate} class="btn btn-secondary shrink-0">
-      <Plus size={13} />
+      <Plus size={13} aria-hidden="true" />
       <span>添加分流规则</span>
     </button>
   </div>
@@ -246,12 +246,13 @@
   >
     <div class="flex flex-wrap items-center gap-x-5 gap-y-2 text-slate-400">
       <span class="text-slate-400 font-medium flex items-center gap-1.5 text-xs">
-        <Globe size={13} class="text-slate-400" />
+        <Globe size={13} class="text-slate-400" aria-hidden="true" />
         <span>全局解析环境:</span>
       </span>
       <label class="flex items-center gap-2">
         <span class="text-slate-500">解析服务器</span>
         <select
+          name="routeResolverServer"
           class="field px-2 py-0.5 text-xs font-mono"
           value={resolver.server || ''}
           onchange={(event) =>
@@ -270,7 +271,10 @@
         <span class="text-slate-500">客户端子网</span>
         <input
           type="text"
-          placeholder="如 114.114.114.114"
+          name="routeClientSubnet"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="如 114.114.114.114…"
           class="field w-36 px-2 py-0.5 text-xs font-mono"
           value={resolver.client_subnet || ''}
           onchange={(event) =>
@@ -283,6 +287,7 @@
     <label class="flex items-center gap-2 text-slate-300 cursor-pointer select-none">
       <input
         type="checkbox"
+        name="routeAutoDetectInterface"
         class="rounded border-slate-700 bg-slate-900 text-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
         checked={route?.auto_detect_interface === true}
         onchange={(event) => onCommit(withAutoDetect(baseRoute(), event.currentTarget.checked))}
@@ -347,7 +352,7 @@
                 ondragstart={(event) => onDragStart(event, rIdx)}
                 ondragend={onDragEnd}
               >
-                <GripVertical size={13} />
+                <GripVertical size={13} aria-hidden="true" />
               </button>
               <span class="tabular-nums font-semibold text-[11px] text-slate-400"
                 >{String(rIdx + 1).padStart(2, '0')}</span
@@ -401,7 +406,7 @@
               class="flex md:w-52 shrink-0 cursor-pointer items-center gap-1.5 border-0 bg-transparent text-left font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e08a2c]"
               onclick={() => openEdit(rIdx)}
             >
-              <span class="text-slate-600 shrink-0 select-none">↳</span>
+              <span class="text-slate-600 shrink-0 select-none" aria-hidden="true">↳</span>
               {#if summary.resultText}
                 <span
                   class="inline-flex items-center px-2 py-0.5 rounded text-[11px] border {TONE_CLASS[
@@ -424,7 +429,7 @@
                 onclick={() => openEdit(rIdx)}
                 class="btn btn-ghost btn-icon p-1"
               >
-                <Pencil size={13} />
+                <Pencil size={13} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -434,7 +439,7 @@
                 onclick={() => move(rIdx, -1)}
                 class="btn btn-ghost btn-icon p-1"
               >
-                <ArrowUp size={13} />
+                <ArrowUp size={13} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -444,7 +449,7 @@
                 onclick={() => move(rIdx, 1)}
                 class="btn btn-ghost btn-icon p-1"
               >
-                <ArrowDown size={13} />
+                <ArrowDown size={13} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -453,7 +458,7 @@
                 onclick={() => removeAt(rIdx)}
                 class="btn btn-ghost btn-icon btn-danger p-1"
               >
-                <Trash2 size={13} />
+                <Trash2 size={13} aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -466,7 +471,10 @@
       class="flex flex-col md:flex-row md:items-center gap-2 md:gap-3 px-3 py-2.5 bg-slate-950/70 border-t border-dashed border-slate-800/90 text-xs font-mono"
     >
       <div class="flex items-center gap-2 flex-1 min-w-0">
-        <div class="w-14 flex items-center justify-start md:justify-center shrink-0 text-slate-500">
+        <div
+          class="w-14 flex items-center justify-start md:justify-center shrink-0 text-slate-500"
+          aria-hidden="true"
+        >
           <span class="text-slate-600 font-bold text-sm select-none">↳</span>
         </div>
         <div class="flex-1 min-w-0">
@@ -477,8 +485,10 @@
         </div>
       </div>
       <div class="w-full md:w-52 shrink-0 flex items-center gap-2 pl-7 md:pl-0">
-        <span class="text-slate-600 shrink-0 select-none">→</span>
+        <span class="text-slate-600 shrink-0 select-none" aria-hidden="true">→</span>
         <select
+          name="routeFinal"
+          aria-label="兜底策略"
           class="field cursor-pointer px-2.5 py-1 text-xs font-mono font-medium w-full md:w-auto {route?.final ===
             '直连' || route?.final === 'direct'
             ? 'text-slate-400'
@@ -507,6 +517,8 @@
   >
     {#if drawer.draft.logical}
       <textarea
+        name="routeLogicalRuleJson"
+        aria-label="逻辑规则 JSON"
         bind:value={drawer.draft.rawText}
         spellcheck="false"
         class="w-full h-[28rem] bg-slate-950 border border-slate-800 rounded px-3 py-2 text-xs font-mono text-slate-200"
@@ -529,6 +541,7 @@
           {#each RESULT_MODES as mode}
             <button
               type="button"
+              aria-pressed={drawer.draft.resultMode === mode.id}
               onclick={() => chooseResult(mode.id)}
               class="px-3 py-1.5 text-xs font-mono cursor-pointer {drawer.draft.resultMode ===
               mode.id
@@ -541,6 +554,8 @@
         </div>
         {#if drawer.draft.resultMode === 'outbound'}
           <select
+            name="routeRuleOutbound"
+            aria-label="流向出站"
             class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
             value={drawer.draft.outbound}
             onchange={(event) => {
@@ -559,6 +574,7 @@
       <section class="space-y-2">
         <button
           type="button"
+          aria-expanded={drawer.draft.otherExpanded}
           class="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
           onclick={() => {
             drawer.draft.otherExpanded = !drawer.draft.otherExpanded;
@@ -568,6 +584,8 @@
         </button>
         {#if drawer.draft.otherExpanded}
           <textarea
+            name="routeOtherJson"
+            aria-label="其他字段 JSON"
             bind:value={drawer.draft.otherText}
             spellcheck="false"
             class="field w-full h-36 px-3 py-2 text-xs font-mono"

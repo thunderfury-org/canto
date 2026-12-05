@@ -316,13 +316,13 @@
     <div class="flex items-center justify-between border-b border-slate-800 pb-3 gap-3">
       <div>
         <h3 class="text-sm font-semibold text-slate-200 flex items-center gap-1.5">
-          <Radio size={15} class="text-slate-400" />
+          <Radio size={15} class="text-slate-400" aria-hidden="true" />
           <span>上游 DNS 服务器</span>
         </h3>
         <span class="text-xs text-slate-400">配置协议、上游地址、出站 detour 和域名解析</span>
       </div>
       <button type="button" onclick={openServerCreate} class="btn btn-secondary shrink-0">
-        <Plus size={13} />
+        <Plus size={13} aria-hidden="true" />
         <span>添加 DNS 服务器</span>
       </button>
     </div>
@@ -393,7 +393,7 @@
                 onclick={() => openServerEdit(index)}
                 class="btn btn-ghost btn-icon"
               >
-                <Pencil size={13} />
+                <Pencil size={13} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -402,7 +402,7 @@
                 onclick={() => removeServer(index)}
                 class="btn btn-ghost btn-icon btn-danger"
               >
-                <Trash2 size={13} />
+                <Trash2 size={13} aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -420,7 +420,7 @@
         >
       </div>
       <button type="button" onclick={openRuleCreate} class="btn btn-secondary shrink-0">
-        <Plus size={13} />
+        <Plus size={13} aria-hidden="true" />
         <span>添加 DNS 规则</span>
       </button>
     </div>
@@ -431,6 +431,7 @@
       <label class="flex items-center gap-2 text-slate-400">
         <span class="text-slate-500">解析策略</span>
         <select
+          name="dnsStrategy"
           class="bg-slate-900 border border-slate-800 rounded px-2 py-0.5 text-xs font-mono text-slate-200 cursor-pointer"
           value={dns?.strategy || ''}
           onchange={(event) => onCommit(withDnsStrategy(baseDns(), event.currentTarget.value))}
@@ -447,6 +448,7 @@
         <label class="flex items-center gap-2 text-slate-300 cursor-pointer select-none">
           <input
             type="checkbox"
+            name="dnsFlag-{flag.key}"
             class="rounded border-slate-700 bg-slate-900 text-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
             checked={dns?.[flag.key] === true}
             onchange={(event) =>
@@ -498,9 +500,9 @@
                 ondragstart={(event) => onDragStart(event, rIdx)}
                 ondragend={onDragEnd}
               >
-                <GripVertical size={13} />
+                <GripVertical size={13} aria-hidden="true" />
               </button>
-              <span class="font-mono text-[11px] text-slate-400"
+              <span class="font-mono tabular-nums text-[11px] text-slate-400"
                 >{String(rIdx + 1).padStart(2, '0')}</span
               >
             </div>
@@ -562,7 +564,7 @@
                 onclick={() => openRuleEdit(rIdx)}
                 class="btn btn-ghost btn-icon"
               >
-                <Pencil size={13} />
+                <Pencil size={13} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -572,7 +574,7 @@
                 onclick={() => move(rIdx, -1)}
                 class="btn btn-ghost btn-icon"
               >
-                <ArrowUp size={13} />
+                <ArrowUp size={13} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -582,7 +584,7 @@
                 onclick={() => move(rIdx, 1)}
                 class="btn btn-ghost btn-icon"
               >
-                <ArrowDown size={13} />
+                <ArrowDown size={13} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -591,7 +593,7 @@
                 onclick={() => removeAt(rIdx)}
                 class="btn btn-ghost btn-icon btn-danger"
               >
-                <Trash2 size={13} />
+                <Trash2 size={13} aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -600,7 +602,12 @@
       <div
         class="flex items-center gap-3 px-3 py-2.5 bg-slate-950/70 border-t border-dashed border-slate-800/90 text-xs"
       >
-        <div class="w-14 flex items-center justify-center shrink-0 text-slate-600">↳</div>
+        <div
+          class="w-14 flex items-center justify-center shrink-0 text-slate-600"
+          aria-hidden="true"
+        >
+          ↳
+        </div>
         <div class="flex-1 min-w-0">
           <span class="text-slate-300 font-medium">兜底服务器</span>
           <span class="text-slate-500 text-[11px] ml-2 hidden sm:inline"
@@ -608,8 +615,10 @@
           >
         </div>
         <div class="w-52 shrink-0 flex items-center gap-2">
-          <span class="text-slate-600 shrink-0">→</span>
+          <span class="text-slate-600 shrink-0" aria-hidden="true">→</span>
           <select
+            name="dnsFinal"
+            aria-label="兜底 DNS 服务器"
             class="bg-slate-900 border border-slate-800 rounded px-2.5 py-1 text-xs font-mono cursor-pointer {missingTag(
               dns?.final,
               namedServerTags,
@@ -648,6 +657,9 @@
         <span class="text-xs text-slate-300">标签</span>
         <input
           type="text"
+          name="dnsServerTag"
+          autocomplete="off"
+          spellcheck="false"
           bind:value={drawer.draft.tag}
           class="field w-full px-2 py-1.5 text-xs font-mono text-slate-100"
         />
@@ -655,6 +667,7 @@
       <label class="block space-y-1">
         <span class="text-xs text-slate-300">协议</span>
         <select
+          name="dnsServerType"
           bind:value={drawer.draft.type}
           class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
         >
@@ -669,6 +682,9 @@
         <span class="text-xs text-slate-300">地址</span>
         <input
           type="text"
+          name="dnsServerAddress"
+          autocomplete="off"
+          spellcheck="false"
           bind:value={drawer.draft.server}
           class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
         />
@@ -676,6 +692,7 @@
       <label class="block space-y-1">
         <span class="text-xs text-slate-300">Detour</span>
         <select
+          name="dnsServerDetour"
           bind:value={drawer.draft.detour}
           class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
         >
@@ -690,6 +707,7 @@
       <label class="block space-y-1">
         <span class="text-xs text-slate-300">域名解析</span>
         <select
+          name="dnsServerDomainResolver"
           bind:value={drawer.draft.domainResolver}
           class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
         >
@@ -707,6 +725,8 @@
       </label>
     {:else if drawer.draft.logical}
       <textarea
+        name="dnsLogicalRuleJson"
+        aria-label="逻辑规则 JSON"
         bind:value={drawer.draft.rawText}
         spellcheck="false"
         class="w-full h-[28rem] bg-slate-950 border border-slate-800 rounded px-3 py-2 text-xs font-mono text-slate-200"
@@ -729,6 +749,7 @@
           {#each DNS_RESULT_MODES as mode}
             <button
               type="button"
+              aria-pressed={drawer.draft.resultMode === mode.id}
               onclick={() => chooseResult(mode.id)}
               class="px-3 py-1.5 text-xs font-mono cursor-pointer {drawer.draft.resultMode ===
               mode.id
@@ -741,6 +762,8 @@
         </div>
         {#if drawer.draft.resultMode === 'server'}
           <select
+            name="dnsRuleServer"
+            aria-label="解析 DNS 服务器"
             class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
             value={drawer.draft.server}
             onchange={(event) => {
@@ -756,6 +779,8 @@
           </select>
         {:else if drawer.draft.resultMode === 'predefined'}
           <select
+            name="dnsRuleRcode"
+            aria-label="预定义 Rcode"
             class="field w-full px-2 py-1.5 text-xs font-mono text-amber-200"
             value={drawer.draft.rcode}
             onchange={(event) => {
@@ -777,6 +802,7 @@
       <section class="space-y-2">
         <button
           type="button"
+          aria-expanded={drawer.draft.otherExpanded}
           class="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
           onclick={() => {
             drawer.draft.otherExpanded = !drawer.draft.otherExpanded;
@@ -786,6 +812,8 @@
         </button>
         {#if drawer.draft.otherExpanded}
           <textarea
+            name="dnsOtherJson"
+            aria-label="其他字段 JSON"
             bind:value={drawer.draft.otherText}
             spellcheck="false"
             class="field w-full h-36 px-3 py-2 text-xs font-mono"

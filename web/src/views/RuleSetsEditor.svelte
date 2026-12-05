@@ -446,7 +446,7 @@
       </p>
     </div>
     <button type="button" onclick={addProvider} class="btn btn-secondary shrink-0">
-      <Plus size={13} />
+      <Plus size={13} aria-hidden="true" />
       <span>添加规则源</span>
     </button>
   </div>
@@ -454,6 +454,7 @@
   <!-- Provider Cards List -->
   {#if presetsLoadError}
     <div
+      aria-live="polite"
       class="px-3 py-2 rounded border border-amber-800/60 bg-amber-950/30 text-[11px] text-amber-300"
     >
       {presetsLoadError}
@@ -478,7 +479,7 @@
       <div
         class="bg-slate-900/90 border {providerCollisions.length > 0
           ? 'border-amber-600/70'
-          : 'border-slate-800'} rounded-lg overflow-hidden transition-all"
+          : 'border-slate-800'} rounded-lg overflow-hidden transition-colors"
       >
         <!-- Card Header -->
         <div
@@ -493,30 +494,33 @@
               aria-label={isExpanded ? '折叠此源' : '展开此源'}
             >
               {#if isExpanded}
-                <ChevronDown size={15} />
+                <ChevronDown size={15} aria-hidden="true" />
               {:else}
-                <ChevronRight size={15} />
+                <ChevronRight size={15} aria-hidden="true" />
               {/if}
             </button>
 
             <!-- Provider Name -->
             <input
               type="text"
+              name="ruleSourceName-{pIdx}"
+              autocomplete="off"
               bind:value={p.name}
               oninput={() => onChange()}
               aria-label="规则源名称"
-              placeholder="规则源名称 (如 SagerNet GeoSite)"
+              placeholder="规则源名称 (如 SagerNet GeoSite)…"
               class="field w-48 px-2.5 py-1 text-xs font-semibold sm:w-56"
             />
 
             <!-- Quick Preset Switcher -->
             <select
+              name="ruleSourcePreset-{pIdx}"
               value={p.preset_id || ''}
               aria-label="选择规则源预设"
               onchange={(e) => handleProviderPresetChange(pIdx, e.currentTarget.value)}
               class="bg-slate-900 border border-slate-800 rounded px-2 py-1 text-xs text-emerald-300 font-mono"
             >
-              <option value="">(选择或套用预设...)</option>
+              <option value="">(选择或套用预设…)</option>
               {#each presets as pr}
                 <option value={pr.id}>{pr.name}</option>
               {/each}
@@ -524,7 +528,7 @@
 
             <!-- Enabled Rules Count Badge -->
             <span
-              class="px-2 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-800 font-mono text-[11px]"
+              class="px-2 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-800 font-mono tabular-nums text-[11px]"
             >
               已选 <span class="text-emerald-400 font-bold"
                 >{Array.isArray(p.tag) ? p.tag.length : p.tag ? 1 : 0}</span
@@ -534,9 +538,9 @@
             <!-- Collision Warning Badge -->
             {#if providerCollisions.length > 0}
               <span
-                class="px-2 py-0.5 rounded bg-amber-950/80 text-amber-300 border border-amber-800 font-mono text-[11px] flex items-center gap-1"
+                class="px-2 py-0.5 rounded bg-amber-950/80 text-amber-300 border border-amber-800 font-mono tabular-nums text-[11px] flex items-center gap-1"
               >
-                <AlertCircle size={11} class="text-amber-400" />
+                <AlertCircle size={11} class="text-amber-400" aria-hidden="true" />
                 <span>{providerCollisions.length} 个 Tag 重名冲突</span>
               </span>
             {/if}
@@ -549,7 +553,7 @@
               class="btn btn-secondary btn-danger"
               aria-label="删除此规则源"
             >
-              <Trash2 size={13} />
+              <Trash2 size={13} aria-hidden="true" />
               <span>删除</span>
             </button>
           </div>
@@ -563,38 +567,55 @@
               class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end bg-slate-950/40 p-2.5 rounded-lg border border-slate-800/60"
             >
               <div class="md:col-span-5 space-y-1">
-                <span class="text-[11px] text-slate-400 flex items-center gap-1 font-sans">
-                  <Globe size={11} class="text-slate-400" />
+                <label
+                  for="rule-source-url-{pIdx}"
+                  class="text-[11px] text-slate-400 flex items-center gap-1 font-sans"
+                >
+                  <Globe size={11} class="text-slate-400" aria-hidden="true" />
                   <span>仓库地址 / 分支 / 目录 (owner/repo#branch/path)</span>
-                </span>
+                </label>
                 <input
+                  id="rule-source-url-{pIdx}"
+                  name="ruleSourceUrl-{pIdx}"
                   type="text"
+                  autocomplete="off"
+                  spellcheck="false"
                   bind:value={p.source_url}
                   oninput={() => onChange()}
-                  placeholder="例如: SagerNet/sing-geosite#rule-set 或 MetaCubeX/meta-rules-dat#sing/geo/geosite"
+                  placeholder="例如: SagerNet/sing-geosite#rule-set 或 MetaCubeX/meta-rules-dat#sing/geo/geosite…"
                   class="field w-full px-2.5 py-1 text-xs font-mono"
                 />
               </div>
 
               <div class="md:col-span-2 space-y-1">
-                <span
+                <label
+                  for="rule-source-prefix-{pIdx}"
                   class="text-[11px] text-slate-400 font-sans block"
                   title="为本源所有规则 Tag 添加前缀，避免与其它规则源（如 IP 源与域名源）发生同名冲突"
                 >
                   Tag 前缀 (命名空间)
-                </span>
+                </label>
                 <input
+                  id="rule-source-prefix-{pIdx}"
+                  name="ruleSourcePrefix-{pIdx}"
                   type="text"
+                  autocomplete="off"
+                  spellcheck="false"
                   bind:value={p.tag_prefix}
                   oninput={() => onChange()}
-                  placeholder="例如: geosite- 或 geoip-"
+                  placeholder="例如: geosite- 或 geoip-…"
                   class="field w-full px-2 py-1 text-xs font-mono text-amber-200"
                 />
               </div>
 
               <div class="md:col-span-2 space-y-1">
-                <span class="text-[11px] text-slate-400 font-sans block">资产格式</span>
+                <label
+                  for="rule-source-format-{pIdx}"
+                  class="text-[11px] text-slate-400 font-sans block">资产格式</label
+                >
                 <select
+                  id="rule-source-format-{pIdx}"
+                  name="ruleSourceFormat-{pIdx}"
                   bind:value={p.format}
                   onchange={() => onChange()}
                   class="field w-full px-2 py-1 text-xs text-slate-200 font-mono"
@@ -605,8 +626,13 @@
               </div>
 
               <div class="md:col-span-1 space-y-1">
-                <span class="text-[11px] text-slate-400 font-sans block">下载 Detour</span>
+                <label
+                  for="rule-source-detour-{pIdx}"
+                  class="text-[11px] text-slate-400 font-sans block">下载 Detour</label
+                >
                 <select
+                  id="rule-source-detour-{pIdx}"
+                  name="ruleSourceDetour-{pIdx}"
                   value={ruleSourceDetour(p)}
                   onchange={(event) => {
                     content = writeRuleSourceDetour(content, pIdx, event.currentTarget.value);
@@ -631,8 +657,12 @@
                   disabled={inspectState.inspecting}
                   class="btn btn-secondary w-full"
                 >
-                  <RefreshCw size={12} class={inspectState.inspecting ? 'animate-spin' : ''} />
-                  <span>{inspectState.inspecting ? '探测中...' : '同步规则清单'}</span>
+                  <RefreshCw
+                    size={12}
+                    aria-hidden="true"
+                    class={inspectState.inspecting ? 'animate-spin' : ''}
+                  />
+                  <span>{inspectState.inspecting ? '探测中…' : '同步规则清单'}</span>
                 </button>
               </div>
             </div>
@@ -640,11 +670,12 @@
             <!-- Collision Warning Banner -->
             {#if providerCollisions.length > 0}
               <div
+                aria-live="polite"
                 class="p-2.5 bg-amber-950/60 border border-amber-800/80 rounded-lg text-xs text-amber-200 flex items-start gap-2 font-mono"
               >
-                <AlertCircle size={14} class="text-amber-400 shrink-0 mt-0.5" />
+                <AlertCircle size={14} class="text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
-                  <span class="font-bold">⚠️ 检测到重名冲突：</span>
+                  <span class="font-bold"><span aria-hidden="true">⚠️</span> 检测到重名冲突：</span>
                   <span
                     >当前源以下 Tag 与其它规则源冲突：[{providerCollisions.join(
                       ', ',
@@ -656,9 +687,10 @@
 
             {#if inspectState.error}
               <div
+                aria-live="polite"
                 class="p-2.5 bg-rose-950/60 border border-rose-800/60 rounded text-xs text-rose-300 flex items-center gap-2"
               >
-                <AlertCircle size={14} class="shrink-0" />
+                <AlertCircle size={14} class="shrink-0" aria-hidden="true" />
                 <span>{inspectState.error}</span>
               </div>
             {/if}
@@ -669,15 +701,26 @@
             >
               <!-- Search & Add Input with instant autocomplete -->
               <div class="relative flex-1">
-                <Search size={13} class="absolute left-2.5 top-2.5 text-slate-500" />
+                <Search
+                  size={13}
+                  aria-hidden="true"
+                  class="absolute left-2.5 top-2.5 text-slate-500"
+                />
                 <input
                   type="text"
+                  name="ruleSourceSearch-{pIdx}"
+                  autocomplete="off"
+                  spellcheck="false"
                   value={inspectState.searchQuery}
                   oninput={(e) => {
                     const current = providerInspectStates[providerKey] || inspectState;
                     providerInspectStates = {
                       ...providerInspectStates,
-                      [providerKey]: { ...current, searchQuery: e.currentTarget.value },
+                      [providerKey]: {
+                        ...current,
+                        searchQuery: e.currentTarget.value,
+                        searchDropdownOpen: true,
+                      },
                     };
                   }}
                   onfocus={() => {
@@ -698,7 +741,17 @@
                     }, 200);
                   }}
                   onkeydown={(e) => {
-                    if (e.key === 'Enter' && inspectState.searchQuery.trim()) {
+                    if (e.key === 'Escape') {
+                      const current = providerInspectStates[providerKey];
+                      if (current?.searchDropdownOpen) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        providerInspectStates = {
+                          ...providerInspectStates,
+                          [providerKey]: { ...current, searchDropdownOpen: false },
+                        };
+                      }
+                    } else if (e.key === 'Enter' && inspectState.searchQuery.trim()) {
                       const q = inspectState.searchQuery.trim().toLowerCase();
                       const matched = (inspectState.rules || []).find((r) =>
                         r.tag.toLowerCase().includes(q),
@@ -716,7 +769,7 @@
                     }
                   }}
                   aria-label="搜索并快速添加规则"
-                  placeholder="智能搜索并快速添加规则 (如 bilibili, openai, steam, apple)... 回车添加"
+                  placeholder="智能搜索并快速添加规则 (如 bilibili, openai, steam, apple)… 回车添加"
                   class="field w-full rounded py-1.5 pl-8 pr-3 text-xs font-mono"
                 />
 
@@ -762,8 +815,8 @@
                   onclick={() => openBrowseModal(pIdx)}
                   class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium flex items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer"
                 >
-                  <Bookmark size={13} class="text-slate-400" />
-                  <span>浏览全库 (共 {inspectState.rules.length} 条)</span>
+                  <Bookmark size={13} class="text-slate-400" aria-hidden="true" />
+                  <span class="tabular-nums">浏览全库 (共 {inspectState.rules.length} 条)</span>
                 </button>
               {/if}
             </div>
@@ -773,7 +826,7 @@
               class="bg-slate-950/70 border border-slate-800/80 rounded-lg p-3 space-y-2 text-xs"
             >
               <div class="flex items-center justify-between">
-                <span class="text-slate-300 font-medium font-sans">
+                <span class="text-slate-300 font-medium font-sans tabular-nums">
                   本源已启用规则池 ({Array.isArray(p.tag) ? p.tag.length : p.tag ? 1 : 0} 个规则):
                 </span>
                 {#if (Array.isArray(p.tag) ? p.tag.length : 0) > 0}
@@ -805,8 +858,9 @@
                       onclick={() => removeProviderTag(pIdx, t)}
                       class="text-slate-500 hover:text-rose-400 ml-0.5 cursor-pointer"
                       title="移除此规则"
+                      aria-label="移除规则 {t}"
                     >
-                      ×
+                      <span aria-hidden="true">×</span>
                     </button>
                   </span>
                 {/each}
@@ -824,10 +878,10 @@
 
     {#if !content?.rule_sets || content.rule_sets.length === 0}
       <div class="bg-slate-900/40 border border-slate-800 rounded-lg p-8 text-center space-y-2">
-        <Bookmark size={24} class="mx-auto text-slate-600" />
+        <Bookmark size={24} class="mx-auto text-slate-600" aria-hidden="true" />
         <p class="text-xs text-slate-400">尚未添加任何规则源</p>
         <button type="button" onclick={addProvider} class="btn btn-secondary">
-          <Plus size={13} />
+          <Plus size={13} aria-hidden="true" />
           <span>添加第一个规则源</span>
         </button>
       </div>
@@ -846,7 +900,7 @@
     if (e.target === browseDialogEl) closeBrowseModal();
   }}
   aria-labelledby="ruleset-browse-title"
-  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none border-0 bg-transparent p-3 sm:p-5 text-slate-100 backdrop:bg-black/80 open:flex open:items-center open:justify-center"
+  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none overscroll-contain border-0 bg-transparent p-3 sm:p-5 text-slate-100 backdrop:bg-black/80 open:flex open:items-center open:justify-center"
 >
   {#if browseModal.open && browseModal.providerIdx !== -1}
     {@const pIdx = browseModal.providerIdx}
@@ -872,9 +926,12 @@
         class="p-3.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2"
       >
         <div class="flex items-center gap-2">
-          <Bookmark size={16} class="text-slate-400" />
+          <Bookmark size={16} class="text-slate-400" aria-hidden="true" />
           <div>
-            <h4 id="ruleset-browse-title" class="text-sm font-bold text-slate-100 font-sans">
+            <h4
+              id="ruleset-browse-title"
+              class="text-sm font-bold text-slate-100 font-sans tabular-nums"
+            >
               规则全库 — {p?.name || '规则源'} (共 {allRules.length} 条)
             </h4>
             <p class="text-[11px] text-slate-400 font-sans">
@@ -892,7 +949,7 @@
           aria-label="关闭"
           title="关闭"
         >
-          <X size={16} />
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
 
@@ -900,15 +957,18 @@
       <div class="p-3 bg-slate-950/60 border-b border-slate-800 space-y-2">
         <div class="flex flex-col sm:flex-row items-center gap-2">
           <div class="relative flex-1 w-full">
-            <Search size={13} class="absolute left-2.5 top-2.5 text-slate-500" />
+            <Search size={13} aria-hidden="true" class="absolute left-2.5 top-2.5 text-slate-500" />
             <input
               type="text"
+              name="browseModalSearch"
+              autocomplete="off"
+              spellcheck="false"
               bind:value={browseModal.search}
               aria-label="按规则名模糊检索"
               oninput={() => {
                 modalDisplayLimit = 240;
               }}
-              placeholder="按规则名模糊检索..."
+              placeholder="按规则名模糊检索…"
               class="field w-full rounded py-1.5 pl-8 pr-3 text-xs font-mono"
             />
           </div>
@@ -922,7 +982,7 @@
                   }
                 }
               }}
-              class="btn btn-secondary"
+              class="btn btn-secondary tabular-nums"
             >
               全选当前过滤 ({modalFilteredRules.length})
             </button>
@@ -937,6 +997,7 @@
           {#each ALPHABET_LIST as letter}
             <button
               type="button"
+              aria-pressed={browseModal.letterFilter === letter}
               onclick={() => {
                 browseModal.letterFilter = letter;
                 modalDisplayLimit = 240;
@@ -952,7 +1013,7 @@
       </div>
 
       <!-- Modal Rules Grid -->
-      <div class="flex-1 overflow-y-auto p-3.5 space-y-2">
+      <div class="flex-1 overflow-y-auto overscroll-contain p-3.5 space-y-2">
         {#if modalFilteredRules.length === 0}
           <div class="py-12 text-center text-slate-500 font-mono text-xs">
             没有找到匹配的规则条目
@@ -965,8 +1026,9 @@
               {@const isRef = referencedRuleTagSet.has(finalRuleTag(p?.tag_prefix, r.tag))}
               <button
                 type="button"
+                aria-pressed={isChecked}
                 onclick={() => toggleProviderTag(pIdx, r.tag)}
-                class="px-2.5 py-2 rounded-lg border text-left transition-all flex items-center justify-between gap-1.5 cursor-pointer {isChecked
+                class="px-2.5 py-2 rounded-lg border text-left transition-colors [content-visibility:auto] flex items-center justify-between gap-1.5 cursor-pointer {isChecked
                   ? 'bg-emerald-950/40 border-emerald-500/70 text-emerald-200'
                   : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-slate-700'}"
               >
@@ -985,9 +1047,9 @@
                     >
                   {/if}
                   {#if isChecked}
-                    <CheckSquare size={14} class="text-emerald-400" />
+                    <CheckSquare size={14} class="text-emerald-400" aria-hidden="true" />
                   {:else}
-                    <Square size={14} class="text-slate-600" />
+                    <Square size={14} class="text-slate-600" aria-hidden="true" />
                   {/if}
                 </div>
               </button>
@@ -1001,7 +1063,7 @@
                 onclick={() => {
                   modalDisplayLimit += 240;
                 }}
-                class="btn btn-secondary font-mono"
+                class="btn btn-secondary font-mono tabular-nums"
               >
                 加载更多 (+240 条，已显示 {visibleModalRules.length} / {modalFilteredRules.length})
               </button>
@@ -1021,7 +1083,7 @@
 
       <!-- Modal Footer -->
       <div class="p-3 bg-slate-950 border-t border-slate-800 flex items-center justify-between">
-        <span class="text-slate-300 font-mono">
+        <span class="text-slate-300 font-mono tabular-nums">
           当前规则源已启用 <span class="text-emerald-400 font-bold"
             >{Array.isArray(p?.tag) ? p.tag.length : 0}</span
           > 条规则

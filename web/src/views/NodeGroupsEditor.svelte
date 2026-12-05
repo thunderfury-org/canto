@@ -100,7 +100,7 @@
       onclick={handleAdd}
       class="btn btn-secondary shrink-0 self-start sm:self-auto"
     >
-      <Plus size={13} />
+      <Plus size={13} aria-hidden="true" />
       <span>添加节点分组</span>
     </button>
   </div>
@@ -110,22 +110,23 @@
     class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 rounded-lg border border-slate-800/80 bg-slate-900/60 p-2.5 text-xs"
   >
     <!-- Metrics Badges -->
-    <div class="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+    <div class="flex flex-wrap items-center gap-1.5 font-mono tabular-nums text-[11px]">
       <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-medium">
         全部 {nodeGroupStats.total}
       </span>
       <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-600">
-        ⚡ 测速 {nodeGroupStats.urltestCount}
+        <span aria-hidden="true">⚡</span> 测速 {nodeGroupStats.urltestCount}
       </span>
       <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-600">
-        👆 手动 {nodeGroupStats.selectorCount}
+        <span aria-hidden="true">👆</span> 手动 {nodeGroupStats.selectorCount}
       </span>
       <span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300">
         覆盖 {nodeGroupStats.uniqueMatchedCount} / {nodeGroupStats.totalAvailableCount} 节点
       </span>
       {#if nodeGroupStats.zeroMatchCount > 0}
         <span class="px-2 py-0.5 rounded bg-amber-950/60 text-amber-300 border border-amber-800/40">
-          ⚠️ {nodeGroupStats.zeroMatchCount} 个空命中
+          <span aria-hidden="true">⚠️</span>
+          {nodeGroupStats.zeroMatchCount} 个空命中
         </span>
       {/if}
     </div>
@@ -133,12 +134,19 @@
     <!-- Filter Search & Accordion Toggle -->
     <div class="flex items-center gap-2">
       <div class="relative flex-1 sm:w-48">
-        <Search size={12} class="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
+        <Search
+          size={12}
+          aria-hidden="true"
+          class="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500"
+        />
         <input
           type="text"
+          name="nodeGroupSearch"
+          autocomplete="off"
+          spellcheck="false"
           bind:value={nodeGroupSearch}
           aria-label="搜索节点分组或正则"
-          placeholder="搜索分组或正则..."
+          placeholder="搜索分组或正则…"
           class="field w-full pl-7 pr-6 py-1 text-xs"
         />
         {#if nodeGroupSearch}
@@ -148,13 +156,14 @@
             class="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
             aria-label="清空搜索"
           >
-            <X size={11} />
+            <X size={11} aria-hidden="true" />
           </button>
         {/if}
       </div>
 
       <button
         type="button"
+        aria-pressed={allExpanded}
         onclick={toggleAllExpand}
         class="btn btn-secondary text-xs px-2.5 py-1 shrink-0 flex items-center gap-1"
       >

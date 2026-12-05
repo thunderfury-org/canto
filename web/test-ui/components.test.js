@@ -41,7 +41,7 @@ describe('MultiSelect', () => {
       },
     });
 
-    await fireEvent.click(screen.getByText('选择节点分组...'));
+    await fireEvent.click(screen.getByText('选择节点分组…'));
 
     const popover = container.querySelector('.max-w-lg');
     expect(popover).not.toBeNull();
@@ -53,8 +53,8 @@ describe('MultiSelect', () => {
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenLastCalledWith(['香港节点']);
 
-    await fireEvent.keyDown(screen.getByPlaceholderText('搜索分组或出站...'), { key: 'Escape' });
-    expect(screen.queryByPlaceholderText('搜索分组或出站...')).toBeNull();
+    await fireEvent.keyDown(screen.getByPlaceholderText('搜索分组或出站…'), { key: 'Escape' });
+    expect(screen.queryByPlaceholderText('搜索分组或出站…')).toBeNull();
   });
 });
 

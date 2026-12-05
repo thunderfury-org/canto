@@ -148,7 +148,7 @@
       <p class="text-xs text-slate-400 mt-1">选一份配置模板和节点源，得到一条链接。</p>
     </div>
     <button type="button" onclick={openCreate} disabled={!ready} class="btn btn-secondary shrink-0">
-      <Plus size={14} />
+      <Plus size={14} aria-hidden="true" />
       <span>新建订阅</span>
     </button>
   </div>
@@ -179,7 +179,7 @@
 
   {#if store.profiles.length === 0}
     <div class="bg-slate-900/80 border border-dashed border-slate-800 rounded-lg p-12 text-center">
-      <Boxes size={28} class="mx-auto text-slate-500" />
+      <Boxes size={28} class="mx-auto text-slate-500" aria-hidden="true" />
       <h2 class="mt-3 text-sm font-semibold text-slate-200">还没有订阅</h2>
       <p class="mt-1 text-xs text-slate-400">保存后才会生成链接。</p>
     </div>
@@ -236,10 +236,10 @@
               class="btn btn-secondary text-xs px-2.5 py-1 flex items-center gap-1.5"
             >
               {#if copiedId === item.id}
-                <Check size={13} />
-                <span>已复制链接</span>
+                <Check size={13} aria-hidden="true" />
+                <span aria-live="polite">已复制链接</span>
               {:else}
-                <Copy size={13} />
+                <Copy size={13} aria-hidden="true" />
                 <span>复制链接</span>
               {/if}
             </button>
@@ -248,7 +248,7 @@
               onclick={() => openEditor(item.id)}
               class="btn btn-secondary text-xs px-2.5 py-1 flex items-center gap-1.5"
             >
-              <Pencil size={13} />
+              <Pencil size={13} aria-hidden="true" />
               <span>编辑</span>
             </button>
             <button
@@ -258,7 +258,7 @@
               title="删除订阅"
               aria-label="删除订阅 {item.name}"
             >
-              <Trash2 size={13} />
+              <Trash2 size={13} aria-hidden="true" />
               <span>删除</span>
             </button>
           </div>
@@ -279,6 +279,8 @@
           <span class="text-xs text-slate-400">名称</span>
           <input
             type="text"
+            name="profileName"
+            autocomplete="off"
             value={draft.name}
             oninput={(event) => patch({ name: event.currentTarget.value })}
             aria-label="订阅名称"
@@ -289,6 +291,8 @@
           <span class="text-xs text-slate-400">说明</span>
           <input
             type="text"
+            name="profileDescription"
+            autocomplete="off"
             value={draft.description}
             oninput={(event) => patch({ description: event.currentTarget.value })}
             aria-label="用途说明"
@@ -306,10 +310,10 @@
               class="btn btn-secondary shrink-0"
             >
               {#if copiedId === published.id}
-                <Check size={13} />
-                <span>已复制</span>
+                <Check size={13} aria-hidden="true" />
+                <span aria-live="polite">已复制</span>
               {:else}
-                <Copy size={13} />
+                <Copy size={13} aria-hidden="true" />
                 <span>复制链接</span>
               {/if}
             </button>
@@ -396,24 +400,24 @@
                 class="btn btn-secondary text-xs px-2.5 py-1 flex items-center gap-1.5"
                 title={dirty ? '先保存或放弃修改' : '重新生成 Token，旧链接立刻失效'}
               >
-                <RefreshCw size={13} />
+                <RefreshCw size={13} aria-hidden="true" />
                 <span>重置链接</span>
               </button>
             {/if}
           </div>
           <div class="flex items-center gap-2">
             {#if blocker && dirty}
-              <p class="text-xs text-slate-400">{blocker}</p>
+              <p aria-live="polite" class="text-xs text-slate-400">{blocker}</p>
             {/if}
             {#if store.profileSaveError}
-              <p class="text-xs text-rose-300">{store.profileSaveError}</p>
+              <p aria-live="polite" class="text-xs text-rose-300">{store.profileSaveError}</p>
             {/if}
             {#if dirty}
               <button type="button" onclick={discard} class="btn btn-secondary">放弃</button>
             {/if}
             {#if savable}
               <button type="button" onclick={save} disabled={saving} class="btn btn-primary">
-                {saving ? '保存中' : '保存'}
+                {saving ? '保存中…' : '保存'}
               </button>
             {/if}
           </div>

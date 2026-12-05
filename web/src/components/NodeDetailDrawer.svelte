@@ -120,10 +120,13 @@
       </div>
       <input
         id="drawer-custom-name"
+        name="customTag"
         type="text"
+        autocomplete="off"
+        spellcheck="false"
         value={customName}
         oninput={(e) => oncustomnamechange(details.summary.originalTag, e.currentTarget.value)}
-        placeholder="例如：香港专线 A（留空回退批量替换规则）"
+        placeholder="例如：香港专线 A（留空回退批量替换规则）…"
         class="field w-full px-2.5 py-1.5 text-xs font-mono"
       />
       <span class="text-[11px] text-slate-500 block leading-normal">
@@ -138,7 +141,7 @@
     <div class="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2.5">
       <div class="flex items-center justify-between">
         <h3 class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-          <Cable size={13} class="text-slate-400" />
+          <Cable size={13} class="text-slate-400" aria-hidden="true" />
           <span>基础连接参数</span>
         </h3>
         <span
@@ -156,7 +159,9 @@
         </div>
         <div class="bg-slate-900/70 p-2 rounded border border-slate-800/60">
           <span class="text-[10px] text-slate-400 font-sans block">端口</span>
-          <span class="text-slate-200 select-all">{details.connection.port ?? '—'}</span>
+          <span class="text-slate-200 tabular-nums select-all"
+            >{details.connection.port ?? '—'}</span
+          >
         </div>
         {#if details.connection.serverPorts}
           <div class="col-span-full bg-slate-900/70 p-2 rounded border border-slate-800/60">
@@ -189,7 +194,7 @@
       <div class="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2.5">
         <div class="flex items-center justify-between">
           <h3 class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-            <KeyRound size={13} class="text-amber-400" />
+            <KeyRound size={13} class="text-amber-400" aria-hidden="true" />
             <span>认证凭据（默认掩码保护）</span>
           </h3>
         </div>
@@ -209,10 +214,10 @@
                     title={isRevealed ? '隐藏明文' : '显示明文'}
                   >
                     {#if isRevealed}
-                      <EyeOff size={11} />
+                      <EyeOff size={11} aria-hidden="true" />
                       <span>隐藏</span>
                     {:else}
-                      <Eye size={11} />
+                      <Eye size={11} aria-hidden="true" />
                       <span>明文</span>
                     {/if}
                   </button>
@@ -225,10 +230,10 @@
                     title="复制原始凭据"
                   >
                     {#if isCopied}
-                      <Check size={11} class="text-emerald-400" />
-                      <span>已复制</span>
+                      <Check size={11} class="text-emerald-400" aria-hidden="true" />
+                      <span aria-live="polite">已复制</span>
                     {:else}
-                      <Copy size={11} />
+                      <Copy size={11} aria-hidden="true" />
                       <span>复制</span>
                     {/if}
                   </button>
@@ -242,7 +247,7 @@
                 {/if}
               </div>
               {#if copyFailedKey === cred.key}
-                <p class="text-[11px] text-amber-400">
+                <p aria-live="polite" class="text-[11px] text-amber-400">
                   当前环境不支持剪贴板写入，请展开明文后手动选中复制。
                 </p>
               {/if}
@@ -257,7 +262,7 @@
       <div class="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2.5">
         <div class="flex items-center justify-between">
           <h3 class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-            <Shield size={13} class="text-emerald-400" />
+            <Shield size={13} class="text-emerald-400" aria-hidden="true" />
             <span>TLS / Reality / uTLS 传输加密</span>
           </h3>
         </div>
@@ -342,7 +347,9 @@
           {#if details.transport.maxEarlyData != null}
             <div class="bg-slate-900/70 p-2 rounded border border-slate-800/60">
               <span class="text-[10px] text-slate-400 font-sans block">最大早期数据</span>
-              <span class="text-slate-200 select-all">{details.transport.maxEarlyData} 字节</span>
+              <span class="text-slate-200 tabular-nums select-all"
+                >{details.transport.maxEarlyData} 字节</span
+              >
             </div>
           {/if}
         </div>
@@ -361,13 +368,15 @@
           {#if details.multiplex.maxConnections != null}
             <div class="bg-slate-900/70 p-2 rounded border border-slate-800/60">
               <span class="text-[10px] text-slate-400 font-sans block">最大连接数</span>
-              <span class="text-slate-200 select-all">{details.multiplex.maxConnections}</span>
+              <span class="text-slate-200 tabular-nums select-all"
+                >{details.multiplex.maxConnections}</span
+              >
             </div>
           {/if}
           {#if details.multiplex.minStreams != null || details.multiplex.maxStreams != null}
             <div class="bg-slate-900/70 p-2 rounded border border-slate-800/60">
               <span class="text-[10px] text-slate-400 font-sans block">流数量限制</span>
-              <span class="text-slate-200 select-all">
+              <span class="text-slate-200 tabular-nums select-all">
                 {details.multiplex.minStreams ?? 0} ~ {details.multiplex.maxStreams ?? '无限制'}
               </span>
             </div>
@@ -381,7 +390,7 @@
   <section class="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2.5">
     <div class="flex items-center justify-between">
       <div class="flex items-center gap-1.5">
-        <FileJson size={13} class="text-slate-400" />
+        <FileJson size={13} class="text-slate-400" aria-hidden="true" />
         <h3 class="text-xs font-semibold text-slate-200">sing-box 出站 JSON</h3>
       </div>
       <button
@@ -395,10 +404,10 @@
         title="复制完整 sing-box 出站 JSON"
       >
         {#if copiedMap['outbound_json']}
-          <Check size={12} class="text-emerald-400" />
-          <span>已复制 JSON</span>
+          <Check size={12} class="text-emerald-400" aria-hidden="true" />
+          <span aria-live="polite">已复制 JSON</span>
         {:else}
-          <Copy size={12} />
+          <Copy size={12} aria-hidden="true" />
           <span>复制 JSON</span>
         {/if}
       </button>
@@ -409,7 +418,9 @@
         : '已过滤节点展示原始标签'}）。
     </span>
     {#if copyFailedKey === 'outbound_json'}
-      <p class="text-[11px] text-amber-400">当前环境不支持剪贴板写入，请选中下方 JSON 手动复制。</p>
+      <p aria-live="polite" class="text-[11px] text-amber-400">
+        当前环境不支持剪贴板写入，请选中下方 JSON 手动复制。
+      </p>
     {/if}
     <pre
       class="bg-slate-900/90 p-3 rounded border border-slate-800/80 text-[11px] font-mono text-slate-200 overflow-x-auto max-h-64 leading-relaxed select-all">{outboundJson}</pre>

@@ -7,7 +7,8 @@
   let {
     options = [],
     selected = $bindable([]),
-    placeholder = '选择节点分组...',
+    placeholder = '选择节点分组…',
+    ariaLabel = '',
     onChange = () => {},
   } = $props();
 
@@ -138,6 +139,8 @@
           onclick={toggleOpen}
           aria-expanded={isOpen}
           aria-haspopup="listbox"
+          aria-controls="multiselect-list-{instanceId}"
+          aria-label={ariaLabel || undefined}
           class="w-full text-left text-xs text-slate-500 select-none py-0.5 bg-transparent border-0 cursor-pointer"
         >
           {placeholder}
@@ -159,7 +162,7 @@
               title="移除此分组"
               aria-label="移除 {item}"
             >
-              &times;
+              <span aria-hidden="true">&times;</span>
             </button>
           </span>
         {/each}
@@ -171,17 +174,23 @@
       onclick={toggleOpen}
       aria-expanded={isOpen}
       aria-haspopup="listbox"
-      aria-label={isOpen ? '收起选项列表' : '展开选项列表'}
+      aria-controls="multiselect-list-{instanceId}"
+      aria-label={ariaLabel
+        ? `${ariaLabel}：${isOpen ? '收起选项列表' : '展开选项列表'}`
+        : isOpen
+          ? '收起选项列表'
+          : '展开选项列表'}
       class="flex items-center gap-1.5 shrink-0 ml-1 mt-0.5 text-slate-500 hover:text-slate-300 bg-transparent border-0 p-0.5 rounded cursor-pointer"
     >
       {#if selected && selected.length > 0}
         <span
-          class="text-[10px] font-mono text-slate-400 bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800"
+          class="text-[10px] font-mono tabular-nums text-slate-400 bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800"
           >共 {selected.length} 项</span
         >
       {/if}
       <ChevronDown
         size={13}
+        aria-hidden="true"
         class="transition-transform duration-150 {isOpen ? 'rotate-180 text-slate-300' : ''}"
       />
     </button>
@@ -197,12 +206,15 @@
     >
       <!-- Search Input -->
       <div class="relative">
-        <Search size={13} class="absolute left-2.5 top-2.5 text-slate-500" />
+        <Search size={13} aria-hidden="true" class="absolute left-2.5 top-2.5 text-slate-500" />
         <input
           type="text"
+          name="multiselect-search"
+          autocomplete="off"
+          spellcheck="false"
           bind:value={searchTerm}
           aria-label="搜索分组或出站"
-          placeholder="搜索分组或出站..."
+          placeholder="搜索分组或出站…"
           class="field w-full rounded py-1 pl-8 pr-2.5 text-xs font-mono"
         />
       </div>
@@ -211,7 +223,9 @@
       <div
         class="flex items-center justify-between text-[11px] text-slate-400 px-1 border-b border-slate-800 pb-1.5"
       >
-        <span class="font-mono">已选 {selected.length} / {normalizedOptions.length}</span>
+        <span class="font-mono tabular-nums"
+          >已选 {selected.length} / {normalizedOptions.length}</span
+        >
         <div class="flex items-center gap-2">
           <button
             type="button"
@@ -220,7 +234,7 @@
           >
             全选
           </button>
-          <span class="text-slate-700">|</span>
+          <span class="text-slate-700" aria-hidden="true">|</span>
           <button
             type="button"
             onclick={clearAll}
@@ -233,31 +247,23 @@
 
       <!-- Options List -->
       <div
-        class="max-h-[420px] overflow-y-auto space-y-0.5 pr-1 [scrollbar-width:thin] [scrollbar-color:var(--color-slate-600)_transparent]"
+        id="multiselect-list-{instanceId}"
+        role="listbox"
+        aria-multiselectable="true"
+        class="max-h-[420px] overflow-y-auto overscroll-contain space-y-0.5 pr-1 [scrollbar-width:thin] [scrollbar-color:var(--color-slate-600)_transparent]"
       >
         {#each filteredOptions as opt (opt.value)}
           {@const isChecked = selected.includes(opt.value)}
-          <div
-            role="checkbox"
-            aria-checked={isChecked}
-            tabindex="0"
-            onclick={(e) => toggleOption(opt.value, e)}
-            onkeydown={(e) => {
-              if (e.key === ' ' || e.key === 'Enter') {
-                e.preventDefault();
-                toggleOption(opt.value, e);
-              }
-            }}
-            class="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-slate-800/80 cursor-pointer text-xs transition-colors select-none {isChecked
+          <label
+            class="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-slate-800/80 cursor-pointer text-xs transition-colors select-none [content-visibility:auto] {isChecked
               ? 'bg-slate-800/50 text-slate-100'
               : 'text-slate-400'}"
           >
             <input
               type="checkbox"
               checked={isChecked}
-              tabindex="-1"
-              aria-hidden="true"
-              class="pointer-events-none rounded border-slate-700 bg-slate-950 text-slate-300 focus:ring-0 focus:ring-offset-0"
+              onchange={(e) => toggleOption(opt.value, e)}
+              class="rounded border-slate-700 bg-slate-950 text-slate-300 cursor-pointer"
             />
             <span
               class="font-mono flex-1 truncate text-xs {isChecked
@@ -277,7 +283,7 @@
                 >分组</span
               >
             {/if}
-          </div>
+          </label>
         {/each}
         {#if filteredOptions.length === 0}
           <div class="py-4 text-center text-slate-500 text-xs font-mono">无匹配节点分组</div>

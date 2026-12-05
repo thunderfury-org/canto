@@ -35,7 +35,7 @@
       onclick={() => onAdd()}
       class="btn btn-secondary shrink-0 self-start sm:self-auto"
     >
-      <Plus size={13} />
+      <Plus size={13} aria-hidden="true" />
       <span>添加出站策略组</span>
     </button>
   </div>
@@ -44,7 +44,7 @@
   <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-3.5 space-y-2.5">
     <div class="flex items-center justify-between">
       <div class="flex items-center gap-1.5 text-xs text-slate-200 font-semibold">
-        <Shield size={14} class="text-slate-400" />
+        <Shield size={14} class="text-slate-400" aria-hidden="true" />
         <span>系统内置基础出站 (Base Outbounds)</span>
       </div>
       <span class="text-[11px] text-slate-500"
@@ -64,13 +64,17 @@
             direct
           </span>
           <div class="flex items-center gap-1.5 flex-1 min-w-0">
-            <span class="text-slate-400 text-xs shrink-0">标签:</span>
+            <label for="direct-outbound-tag" class="text-slate-400 text-xs shrink-0">标签:</label>
             <input
+              id="direct-outbound-tag"
+              name="directOutboundTag"
               type="text"
+              autocomplete="off"
+              spellcheck="false"
               bind:value={directOutbound.tag}
               oninput={() => onUpdate()}
               aria-label="直连出站标签"
-              placeholder="直连"
+              placeholder="直连…"
               title="编辑直连出站标签"
               class="field flex-1 px-2 py-1 text-xs font-mono font-medium"
             />
@@ -79,7 +83,7 @@
             class="flex items-center gap-1 text-[11px] text-slate-500 shrink-0 font-mono"
             title="系统核心直连出站，不可删除"
           >
-            <Lock size={12} class="text-slate-500" />
+            <Lock size={12} class="text-slate-500" aria-hidden="true" />
             <span>内置不可删</span>
           </div>
         </div>
@@ -108,10 +112,13 @@
               <td class="py-2.5 px-3.5">
                 <input
                   type="text"
+                  name="policyGroupTag-{pgIdx}"
+                  autocomplete="off"
+                  spellcheck="false"
                   bind:value={pg.tag}
                   oninput={() => onUpdate()}
                   aria-label="策略组标签"
-                  placeholder="策略组标签"
+                  placeholder="策略组标签…"
                   class="field w-full px-2.5 py-1 text-xs font-semibold font-mono"
                 />
               </td>
@@ -121,7 +128,8 @@
                 <MultiSelect
                   options={policyCandidateOptions}
                   bind:selected={pg.outbounds}
-                  placeholder="选择包含的节点分组..."
+                  placeholder="选择包含的节点分组…"
+                  ariaLabel="{pg.tag || '策略组'} 包含节点分组"
                   onChange={() => onOutboundsChange(pg)}
                 />
               </td>
@@ -129,6 +137,7 @@
               <!-- Default selection -->
               <td class="py-2.5 px-3">
                 <select
+                  name="policyGroupDefault-{pgIdx}"
                   bind:value={pg.default}
                   onchange={() => onUpdate()}
                   aria-label="默认选中出站"
@@ -152,7 +161,7 @@
                     title="上移"
                     aria-label="上移"
                   >
-                    <ArrowUp size={13} />
+                    <ArrowUp size={13} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -162,7 +171,7 @@
                     title="下移"
                     aria-label="下移"
                   >
-                    <ArrowDown size={13} />
+                    <ArrowDown size={13} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -171,7 +180,7 @@
                     title="删除此策略组"
                     aria-label="删除此策略组"
                   >
-                    <Trash2 size={13} />
+                    <Trash2 size={13} aria-hidden="true" />
                   </button>
                 </div>
               </td>

@@ -79,12 +79,12 @@
   oncancel={handleCancel}
   onclick={handleBackdropClick}
   aria-label={title}
-  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none border-0 bg-transparent p-0 text-slate-100 backdrop:bg-slate-950/70 open:flex open:justify-end"
+  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none overscroll-contain border-0 bg-transparent p-0 text-slate-100 backdrop:bg-slate-950/70 open:flex open:justify-end"
 >
   <div
     bind:this={panelEl}
     tabindex="-1"
-    class="{widthClass} h-full bg-slate-900 border-l border-slate-800 flex flex-col outline-none"
+    class="{widthClass} h-full bg-slate-900 border-l border-slate-800 flex flex-col focus-visible:outline-2 focus-visible:outline-[#e08a2c] focus-visible:outline-offset-[-2px]"
   >
     <div class="flex items-center justify-between px-4 py-3 border-b border-slate-800 shrink-0">
       <h2 class="text-sm font-semibold text-slate-100">{title}</h2>
@@ -95,11 +95,11 @@
         onclick={requestClose}
         class="btn btn-ghost btn-icon"
       >
-        <X size={16} />
+        <X size={16} aria-hidden="true" />
       </button>
     </div>
 
-    <div class="flex-1 overflow-y-auto px-4 py-4 {bodyClass}">
+    <div class="flex-1 overflow-y-auto overscroll-contain px-4 py-4 {bodyClass}">
       {@render children?.()}
     </div>
 
@@ -109,7 +109,7 @@
       <div
         class="px-4 py-3 border-t border-slate-800 flex items-center justify-between gap-3 shrink-0"
       >
-        <div class="text-[11px] min-w-0">
+        <div class="text-[11px] min-w-0" aria-live="polite">
           {#if problem}
             <span class="text-rose-300">{problem}</span>
           {:else if hint}

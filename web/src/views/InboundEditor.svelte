@@ -213,7 +213,7 @@
     <div class="flex items-center justify-between border-b border-slate-800 pb-3 gap-3">
       <div>
         <h3 class="text-sm font-semibold text-slate-200 flex items-center gap-1.5">
-          <Cable size={15} class="text-slate-400" />
+          <Cable size={15} class="text-slate-400" aria-hidden="true" />
           <span>入站</span>
         </h3>
         <span class="text-xs text-slate-400">
@@ -222,7 +222,7 @@
         </span>
       </div>
       <button type="button" onclick={openInboundCreate} class="btn btn-secondary shrink-0">
-        <Plus size={13} />
+        <Plus size={13} aria-hidden="true" />
         <span>添加入站</span>
       </button>
     </div>
@@ -271,7 +271,7 @@
                 onclick={() => openInboundEdit(index)}
                 class="btn btn-ghost btn-icon"
               >
-                <Pencil size={13} />
+                <Pencil size={13} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -280,7 +280,7 @@
                 onclick={() => removeInbound(index)}
                 class="btn btn-ghost btn-icon btn-danger"
               >
-                <Trash2 size={13} />
+                <Trash2 size={13} aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -293,12 +293,12 @@
     <div class="flex items-center justify-between border-b border-slate-800 pb-3 gap-3">
       <div>
         <h3 class="text-sm font-semibold text-slate-200 flex items-center gap-1.5">
-          <Waypoints size={15} class="text-slate-400" />
+          <Waypoints size={15} class="text-slate-400" aria-hidden="true" />
           <span>端点</span>
         </h3>
       </div>
       <button type="button" onclick={openEndpointCreate} class="btn btn-secondary shrink-0">
-        <Plus size={13} />
+        <Plus size={13} aria-hidden="true" />
         <span>添加端点</span>
       </button>
     </div>
@@ -347,7 +347,7 @@
                 onclick={() => openEndpointEdit(index)}
                 class="btn btn-ghost btn-icon"
               >
-                <Pencil size={13} />
+                <Pencil size={13} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -356,7 +356,7 @@
                 onclick={() => removeEndpoint(index)}
                 class="btn btn-ghost btn-icon btn-danger"
               >
-                <Trash2 size={13} />
+                <Trash2 size={13} aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -380,6 +380,9 @@
       <span class="text-xs text-slate-300">标签</span>
       <input
         type="text"
+        name="entryTag"
+        autocomplete="off"
+        spellcheck="false"
         bind:value={drawer.draft.tag}
         class="field w-full px-2 py-1.5 text-xs font-mono text-slate-100"
       />
@@ -389,6 +392,7 @@
       <label class="block space-y-1">
         <span class="text-xs text-slate-300">类型</span>
         <select
+          name="inboundType"
           class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
           value={drawer.draft.type}
           onchange={onInboundType}
@@ -405,6 +409,9 @@
           <span class="text-xs text-slate-300">接口名</span>
           <input
             type="text"
+            name="inboundInterfaceName"
+            autocomplete="off"
+            spellcheck="false"
             bind:value={drawer.draft.interfaceName}
             oninput={() => {
               drawer.draft.interfaceOwned = true;
@@ -416,6 +423,9 @@
           <span class="text-xs text-slate-300">地址</span>
           <input
             type="text"
+            name="inboundAddress"
+            autocomplete="off"
+            spellcheck="false"
             bind:value={drawer.draft.addressText}
             oninput={() => {
               drawer.draft.addressOwned = true;
@@ -427,6 +437,8 @@
           <span class="text-xs text-slate-300">MTU</span>
           <input
             type="text"
+            name="inboundMtu"
+            autocomplete="off"
             inputmode="numeric"
             bind:value={drawer.draft.mtu}
             oninput={() => {
@@ -438,6 +450,7 @@
         <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
           <input
             type="checkbox"
+            name="inboundAutoRoute"
             class="rounded border-slate-700 bg-slate-900 text-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
             checked={drawer.draft.autoRoute === true}
             onchange={(event) => {
@@ -450,6 +463,7 @@
         <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
           <input
             type="checkbox"
+            name="inboundStrictRoute"
             class="rounded border-slate-700 bg-slate-900 text-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
             checked={drawer.draft.strictRoute === true}
             onchange={(event) => {
@@ -464,6 +478,9 @@
           <span class="text-xs text-slate-300">监听地址</span>
           <input
             type="text"
+            name="inboundListen"
+            autocomplete="off"
+            spellcheck="false"
             bind:value={drawer.draft.listen}
             oninput={() => {
               drawer.draft.listenOwned = true;
@@ -475,6 +492,8 @@
           <span class="text-xs text-slate-300">监听端口</span>
           <input
             type="text"
+            name="inboundListenPort"
+            autocomplete="off"
             inputmode="numeric"
             bind:value={drawer.draft.listenPort}
             oninput={() => {
@@ -490,6 +509,7 @@
       <label class="block space-y-1">
         <span class="text-xs text-slate-300">类型</span>
         <select
+          name="endpointType"
           class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
           value={drawer.draft.type}
           onchange={onEndpointType}
@@ -506,7 +526,9 @@
           <span class="text-xs text-slate-300">Auth Key</span>
           <input
             type="password"
+            name="endpointAuthKey"
             autocomplete="off"
+            spellcheck="false"
             bind:value={drawer.draft.authKey}
             oninput={() => {
               drawer.draft.authOwned = true;
@@ -517,6 +539,7 @@
         <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
           <input
             type="checkbox"
+            name="endpointAcceptRoutes"
             class="rounded border-slate-700 bg-slate-900 text-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
             checked={drawer.draft.acceptRoutes === true}
             onchange={(event) => {
@@ -531,7 +554,9 @@
           <span class="text-xs text-slate-300">私钥</span>
           <input
             type="password"
+            name="endpointPrivateKey"
             autocomplete="off"
+            spellcheck="false"
             bind:value={drawer.draft.privateKey}
             oninput={() => {
               drawer.draft.privateOwned = true;
@@ -543,6 +568,9 @@
           <span class="text-xs text-slate-300">地址</span>
           <input
             type="text"
+            name="endpointAddress"
+            autocomplete="off"
+            spellcheck="false"
             bind:value={drawer.draft.addressText}
             oninput={() => {
               drawer.draft.addressOwned = true;
@@ -554,6 +582,8 @@
           <span class="text-xs text-slate-300">监听端口</span>
           <input
             type="text"
+            name="endpointListenPort"
+            autocomplete="off"
             inputmode="numeric"
             bind:value={drawer.draft.listenPort}
             oninput={() => {
@@ -566,6 +596,8 @@
           <span class="text-xs text-slate-300">MTU</span>
           <input
             type="text"
+            name="endpointMtu"
+            autocomplete="off"
             inputmode="numeric"
             bind:value={drawer.draft.mtu}
             oninput={() => {
@@ -582,6 +614,7 @@
     <section class="space-y-2">
       <button
         type="button"
+        aria-expanded={drawer.draft.otherExpanded}
         class="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
         onclick={() => {
           drawer.draft.otherExpanded = !drawer.draft.otherExpanded;
@@ -591,6 +624,8 @@
       </button>
       {#if drawer.draft.otherExpanded}
         <textarea
+          name="entryOtherJson"
+          aria-label="其他字段 JSON"
           bind:value={drawer.draft.otherText}
           spellcheck="false"
           class="field w-full h-36 px-3 py-2 text-xs font-mono"

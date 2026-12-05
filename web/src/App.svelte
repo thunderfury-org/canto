@@ -62,17 +62,23 @@
 <div
   class="min-h-screen bg-[#1b1d1f] text-slate-100 flex flex-col font-sans selection:bg-slate-600 selection:text-slate-100"
 >
+  <a
+    href="#main-content"
+    class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 btn btn-primary"
+  >
+    跳到主内容
+  </a>
   {#if store.authPhase === AUTH_CHECKING}
     <header class="px-4 py-3">
-      <span class="font-semibold tracking-tight text-slate-100">Canto</span>
+      <span class="font-semibold tracking-tight text-slate-100" translate="no">Canto</span>
     </header>
-    <div class="flex-1"></div>
+    <div id="main-content" tabindex="-1" class="flex-1"></div>
   {:else if store.authPhase !== AUTH_ENTERED}
     <AuthGate />
   {:else}
     <Navbar />
 
-    <main class="flex-1 max-w-7xl w-full mx-auto p-4 md:p-6 scroll-pt-20">
+    <main id="main-content" tabindex="-1" class="flex-1 max-w-7xl w-full mx-auto p-4 md:p-6">
       {#if store.currentTab === 'dashboard'}
         <DashboardView />
       {:else if store.currentTab === 'templates'}

@@ -48,7 +48,7 @@
   >
     <div class="min-w-0">
       <h1 class="text-base font-semibold text-slate-100 flex items-center gap-2">
-        <FileCode2 size={18} class="text-slate-300" />
+        <FileCode2 size={18} class="text-slate-300" aria-hidden="true" />
         <span>配置模板</span>
       </h1>
       <p class="text-xs text-slate-400 mt-1">
@@ -62,8 +62,8 @@
       disabled={creating}
       class="btn btn-secondary shrink-0"
     >
-      <Plus size={14} />
-      <span>{creating ? '创建中...' : '新建空白模板'}</span>
+      <Plus size={14} aria-hidden="true" />
+      <span>{creating ? '创建中…' : '新建空白模板'}</span>
     </button>
   </div>
 
@@ -72,7 +72,7 @@
     <div
       class="bg-slate-900/80 border border-dashed border-slate-800 rounded-lg p-12 text-center space-y-3"
     >
-      <FileCode2 size={32} class="mx-auto text-slate-500" />
+      <FileCode2 size={32} class="mx-auto text-slate-500" aria-hidden="true" />
       <h2 class="text-sm font-semibold text-slate-200">还没有配置模板</h2>
       <p class="text-xs text-slate-400 max-w-md mx-auto">
         点击右上角「新建空白模板」开始创建第一份模板，定义节点分组、分流策略与规则。
@@ -83,7 +83,7 @@
         disabled={creating}
         class="btn btn-secondary mt-2"
       >
-        <Plus size={14} />
+        <Plus size={14} aria-hidden="true" />
         <span>立即创建</span>
       </button>
     </div>
@@ -100,7 +100,7 @@
         {@const dnsN = dnsServersCount(tpl)}
 
         <div
-          class="bg-slate-900/80 border border-slate-800 hover:border-slate-700/80 rounded-lg p-3.5 sm:p-4 transition-all flex flex-col md:flex-row md:items-center justify-between gap-4 group"
+          class="bg-slate-900/80 border border-slate-800 hover:border-slate-700/80 rounded-lg p-3.5 sm:p-4 transition-colors flex flex-col md:flex-row md:items-center justify-between gap-4 group"
         >
           <!-- Left: Summary, Metadata & Metrics -->
           <div class="space-y-1.5 min-w-0 flex-1">
@@ -144,7 +144,9 @@
 
             <!-- Metrics Summary & Bound Profiles -->
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-1 text-xs">
-              <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-400">
+              <div
+                class="flex flex-wrap items-center gap-1.5 text-[11px] font-mono tabular-nums text-slate-400"
+              >
                 <span><strong class="text-slate-200 font-semibold">{rulesN}</strong> 规则</span>
                 <span class="text-slate-600" aria-hidden="true">·</span>
                 <span><strong class="text-slate-200 font-semibold">{pgN}</strong> 策略</span>
@@ -158,7 +160,7 @@
                 <div
                   class="text-slate-500 flex items-center gap-1.5 text-xs pl-1 sm:border-l sm:border-slate-800"
                 >
-                  <Boxes size={12} class="text-slate-500 shrink-0" />
+                  <Boxes size={12} class="text-slate-500 shrink-0" aria-hidden="true" />
                   <span>
                     已关联订阅:
                     <span class="text-slate-300 font-medium">
@@ -179,7 +181,7 @@
               title="克隆为副本"
               aria-label="克隆模板 {tpl.name}"
             >
-              <Copy size={13} />
+              <Copy size={13} aria-hidden="true" />
               <span>克隆</span>
             </button>
             <button
@@ -189,7 +191,7 @@
               title="编辑模板配置"
               aria-label="编辑模板配置 {tpl.name}"
             >
-              <Pencil size={13} />
+              <Pencil size={13} aria-hidden="true" />
               <span>编辑</span>
             </button>
             <button
@@ -199,7 +201,7 @@
               title="删除模板"
               aria-label="删除模板 {tpl.name}"
             >
-              <Trash2 size={13} />
+              <Trash2 size={13} aria-hidden="true" />
               <span>删除</span>
             </button>
           </div>

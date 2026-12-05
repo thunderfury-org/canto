@@ -155,7 +155,7 @@
     >
       <div class="min-w-0">
         <h1 class="text-base font-semibold text-slate-100 flex items-center gap-2">
-          <Network size={18} class="text-slate-300" />
+          <Network size={18} class="text-slate-300" aria-hidden="true" />
           <span>节点源</span>
         </h1>
         <p class="text-xs text-slate-400 mt-1">
@@ -165,7 +165,7 @@
 
       <div class="flex items-center gap-2 shrink-0">
         <button type="button" onclick={openCreate} class="btn btn-secondary">
-          <Plus size={14} />
+          <Plus size={14} aria-hidden="true" />
           <span>添加节点源</span>
         </button>
       </div>
@@ -173,22 +173,28 @@
 
     {#if actionError}
       <div
+        aria-live="polite"
         class="text-xs px-3 py-2 rounded bg-rose-950/40 border border-rose-800/40 text-rose-300 flex items-center gap-2"
       >
-        <AlertCircle size={14} class="shrink-0" />
+        <AlertCircle size={14} class="shrink-0" aria-hidden="true" />
         <span>{actionError}</span>
       </div>
     {/if}
 
     <!-- Search Filter -->
-    <div class="flex items-center gap-2 bg-slate-900/60 p-2 rounded-lg border border-slate-800">
-      <Search size={14} class="text-slate-400 ml-1" />
+    <div
+      class="field-group flex items-center gap-2 bg-slate-900/60 p-2 rounded-lg border border-slate-800"
+    >
+      <Search size={14} class="text-slate-400 ml-1" aria-hidden="true" />
       <input
         type="text"
+        name="sourceSearch"
+        autocomplete="off"
+        spellcheck="false"
         bind:value={searchKeyword}
         aria-label="搜索节点源名称或地址"
-        placeholder="搜索节点源名称或地址..."
-        class="bg-transparent text-xs text-slate-200 placeholder-slate-500 w-full focus-visible:outline-2 focus-visible:outline-[#e08a2c] focus-visible:outline-offset-2"
+        placeholder="搜索节点源名称或地址…"
+        class="bg-transparent text-xs text-slate-200 placeholder-slate-500 w-full focus:outline-none"
       />
       {#if searchKeyword}
         <button
@@ -197,7 +203,7 @@
           class="text-slate-500 hover:text-slate-300 p-1"
           aria-label="清空搜索"
         >
-          <X size={12} />
+          <X size={12} aria-hidden="true" />
         </button>
       {/if}
     </div>
@@ -208,11 +214,11 @@
         <div
           class="bg-slate-900/80 border border-dashed border-slate-800 rounded-lg p-12 text-center space-y-2"
         >
-          <Network size={28} class="mx-auto text-slate-600" />
+          <Network size={28} class="mx-auto text-slate-600" aria-hidden="true" />
           <h2 class="text-sm font-semibold text-slate-200">还没有节点源</h2>
           <p class="text-xs text-slate-400">添加外部节点源地址或手动录入自建节点。</p>
           <button type="button" onclick={openCreate} class="btn btn-secondary mt-2">
-            <Plus size={14} />
+            <Plus size={14} aria-hidden="true" />
             <span>添加节点源</span>
           </button>
         </div>
@@ -229,7 +235,7 @@
         {@const dirty = store.draftEpoch >= 0 && store.isSourceDirty(src.id)}
         {@const missing = store.draftEpoch >= 0 && store.isSourceMissing(src.id)}
         <div
-          class="bg-slate-900/80 border border-slate-800 hover:border-slate-700/80 rounded-lg p-3.5 sm:p-4 transition-all"
+          class="bg-slate-900/80 border border-slate-800 hover:border-slate-700/80 rounded-lg p-3.5 sm:p-4 transition-colors"
         >
           <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <!-- Left: Source Summary -->
@@ -270,10 +276,10 @@
                 >
                   {src.status === 'error' ? 'error' : src.status || 'active'}
                 </span>
-                <span class="text-xs text-slate-400 font-mono">
+                <span class="text-xs text-slate-400 font-mono tabular-nums">
                   {formatNodeCount(getEffectiveNodes(src).length, src.nodes?.length || 0)}
                 </span>
-                <span class="text-[11px] text-slate-500">
+                <span class="text-[11px] text-slate-500 tabular-nums">
                   更新于 {formatDateTime(src.lastUpdated)}
                 </span>
               </div>
@@ -286,14 +292,14 @@
 
               {#if src.lastError}
                 <div class="text-xs text-rose-400 flex items-center gap-1">
-                  <span>⚠️</span>
+                  <span aria-hidden="true">⚠️</span>
                   <span>{src.lastError}</span>
                 </div>
               {/if}
 
               {#if boundProfiles.length > 0}
                 <div class="text-xs text-slate-500 flex items-center gap-1.5 pt-0.5">
-                  <Boxes size={12} class="text-slate-500 shrink-0" />
+                  <Boxes size={12} class="text-slate-500 shrink-0" aria-hidden="true" />
                   <span>
                     已关联订阅:
                     <span class="text-slate-300 font-medium">
@@ -313,7 +319,7 @@
                 title="进入节点源详情工作台"
                 aria-label="编辑节点源 {src.name}"
               >
-                <Pencil size={13} />
+                <Pencil size={13} aria-hidden="true" />
                 <span>编辑</span>
               </button>
               <button
@@ -324,7 +330,11 @@
                 title="重新拉取并解析原始节点"
                 aria-label="刷新节点源 {src.name}"
               >
-                <RefreshCw size={13} class={refreshingId === src.id ? 'animate-spin' : ''} />
+                <RefreshCw
+                  size={13}
+                  aria-hidden="true"
+                  class={refreshingId === src.id ? 'animate-spin' : ''}
+                />
                 <span>刷新</span>
               </button>
               <button
@@ -334,7 +344,7 @@
                 title="删除此节点源"
                 aria-label="删除节点源 {src.name}"
               >
-                <Trash2 size={13} />
+                <Trash2 size={13} aria-hidden="true" />
                 <span>删除</span>
               </button>
             </div>
@@ -348,19 +358,19 @@
     <div
       class="bg-slate-900/90 border border-slate-800 rounded-lg p-8 text-center text-xs text-slate-400 font-mono"
     >
-      正在加载节点源...
+      正在加载节点源…
     </div>
   {:else}
     <div class="bg-slate-900/90 border border-slate-800 rounded-lg p-8 text-center space-y-3">
-      <Network size={28} class="mx-auto text-slate-400" />
-      <h2 class="text-sm font-semibold text-slate-100">未找到对应的节点源</h2>
+      <Network size={28} class="mx-auto text-slate-400" aria-hidden="true" />
+      <h1 class="text-sm font-semibold text-slate-100">未找到对应的节点源</h1>
       <p class="text-xs text-slate-400">该节点源可能已被删除或链接无效。</p>
       <button
         type="button"
         onclick={() => selectSource(null)}
         class="btn btn-secondary inline-flex items-center gap-1.5"
       >
-        <ArrowLeft size={13} />
+        <ArrowLeft size={13} aria-hidden="true" />
         <span>返回节点源列表</span>
       </button>
     </div>
@@ -385,7 +395,7 @@
     title="添加新节点源"
     bodyClass="space-y-4 text-xs"
     problem={createBlocker}
-    confirmText={creating ? '创建中...' : '确认并导入'}
+    confirmText={creating ? '创建中…' : '确认并导入'}
     confirmDisabled={!createSavable || creating}
     dirty={createDirty}
     discardTitle="放弃未保存的内容？"
@@ -397,9 +407,11 @@
       <label for="src-name-input" class="block text-slate-300 font-medium mb-1"> 节点源名称 </label>
       <input
         id="src-name-input"
+        name="newSourceName"
         type="text"
+        autocomplete="off"
         bind:value={createDraft.name}
-        placeholder="例如：备用专线 或 阿里云日本自建"
+        placeholder="例如：备用专线 或 阿里云日本自建…"
         class="field w-full px-3 py-1.5 text-xs font-semibold"
       />
     </div>
@@ -409,6 +421,7 @@
       <div class="grid grid-cols-2 gap-2">
         <button
           type="button"
+          aria-pressed={createDraft.type === 'subscription'}
           onclick={() => (createDraft.type = 'subscription')}
           class="p-2 rounded border text-center transition-colors cursor-pointer {createDraft.type ===
           'subscription'
@@ -419,6 +432,7 @@
         </button>
         <button
           type="button"
+          aria-pressed={createDraft.type === 'manual'}
           onclick={() => (createDraft.type = 'manual')}
           class="p-2 rounded border text-center transition-colors cursor-pointer {createDraft.type ===
           'manual'
@@ -437,9 +451,12 @@
         </label>
         <input
           id="src-url-input"
-          type="text"
+          name="newSourceUrl"
+          type="url"
+          autocomplete="off"
+          spellcheck="false"
           bind:value={createDraft.url}
-          placeholder="https://airport.com/api/v1/client/subscribe?token=xxx"
+          placeholder="https://airport.com/api/v1/client/subscribe?token=xxx…"
           class="field w-full px-3 py-1.5 text-xs font-mono"
         />
         <span class="text-[11px] text-slate-500 block pt-0.5">
@@ -454,16 +471,21 @@
         </label>
         <textarea
           id="src-content-input"
+          name="newSourceContent"
+          spellcheck="false"
           bind:value={createDraft.content}
           rows="6"
-          placeholder="粘贴 vless://... 节点分享链接、Clash YAML 或 sing-box outbound 原生 JSON 结构"
+          placeholder="粘贴 vless://… 节点分享链接、Clash YAML 或 sing-box outbound 原生 JSON 结构…"
           class="field w-full p-2.5 text-xs font-mono leading-relaxed"
         ></textarea>
       </div>
     {/if}
 
     {#if createError}
-      <div class="text-xs px-3 py-2 rounded bg-rose-950/40 border border-rose-800/40 text-rose-300">
+      <div
+        aria-live="polite"
+        class="text-xs px-3 py-2 rounded bg-rose-950/40 border border-rose-800/40 text-rose-300"
+      >
         {createError}
       </div>
     {/if}
