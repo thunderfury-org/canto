@@ -1,5 +1,5 @@
 <script>
-  import { createStableKeyResolver } from '../data/listUtils.js';
+  import { createListKeyTracker } from '../data/listUtils.js';
   import MultiSelect from '../components/MultiSelect.svelte';
   import ArrowDown from 'lucide-svelte/icons/arrow-down';
   import ArrowUp from 'lucide-svelte/icons/arrow-up';
@@ -22,12 +22,31 @@
     onUpdateDirectTag = () => {},
   } = $props();
 
-  const getPolicyGroupKey = createStableKeyResolver('policy_group');
+  const directKeyTracker = createListKeyTracker('direct_outbound');
+  const policyGroupKeyTracker = createListKeyTracker('policy_group');
 
   let directList = $derived(Array.isArray(directOutbounds) ? directOutbounds : []);
+  let directKeys = $derived(directKeyTracker.sync(directList));
+  let userPolicyKeys = $derived(policyGroupKeyTracker.sync(userPolicyGroups));
 
   function patchGroup(pg, patch) {
     onUpdateField(pg, patch);
+  }
+
+  function handleMove(fromIndex, toIndex) {
+    policyGroupKeyTracker.noteMove(fromIndex, toIndex);
+    onMove(fromIndex, toIndex);
+  }
+
+  function handleRemove(pg, idx) {
+    policyGroupKeyTracker.noteRemove(idx);
+    onRemove(pg);
+  }
+
+  function handleRemoveDirect(dItem, dIdx) {
+    if (!onRemoveDirect) return;
+    directKeyTracker.noteRemove(dIdx);
+    onRemoveDirect(dItem);
   }
 </script>
 
@@ -68,7 +87,7 @@
       </div>
     {:else}
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-        {#each directList as dItem, dIdx (getPolicyGroupKey(dItem, dIdx))}
+        {#each directList as dItem, dIdx (directKeys[dIdx])}
           <div
             class="flex flex-wrap items-center gap-2.5 bg-slate-950/70 border border-slate-800/90 rounded-lg p-2.5"
           >
@@ -98,7 +117,7 @@
             {#if directList.length > 1 && onRemoveDirect}
               <button
                 type="button"
-                onclick={() => onRemoveDirect(dItem)}
+                onclick={() => handleRemoveDirect(dItem, dIdx)}
                 class="btn btn-secondary btn-danger text-xs px-2 py-1"
                 title="删除多余直连出站"
               >
@@ -135,7 +154,7 @@
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-800/60 font-mono">
-          {#each userPolicyGroups as pg, pgIdx (getPolicyGroupKey(pg, pgIdx))}
+          {#each userPolicyGroups as pg, pgIdx (userPolicyKeys[pgIdx])}
             {@const hasCollision = collidingTags.includes(pg.tag)}
             {@const hasNoCandidates = !(pg.outbounds && pg.outbounds.length > 0)}
             <tr class="hover:bg-slate-950/30 transition-colors align-top">
@@ -257,7 +276,7 @@
                 <div class="flex flex-wrap items-center justify-center gap-1">
                   <button
                     type="button"
-                    onclick={() => onMove(pgIdx, pgIdx - 1)}
+                    onclick={() => handleMove(pgIdx, pgIdx - 1)}
                     disabled={pgIdx === 0}
                     class="btn btn-secondary text-xs px-2 py-1 disabled:opacity-30"
                     title="上移"
@@ -268,7 +287,7 @@
                   </button>
                   <button
                     type="button"
-                    onclick={() => onMove(pgIdx, pgIdx + 1)}
+                    onclick={() => handleMove(pgIdx, pgIdx + 1)}
                     disabled={pgIdx === userPolicyGroups.length - 1}
                     class="btn btn-secondary text-xs px-2 py-1 disabled:opacity-30"
                     title="下移"
@@ -279,7 +298,7 @@
                   </button>
                   <button
                     type="button"
-                    onclick={() => onRemove(pg)}
+                    onclick={() => handleRemove(pg, pgIdx)}
                     class="btn btn-secondary btn-danger text-xs px-2 py-1"
                     title="删除此策略组"
                     aria-label="删除此策略组"

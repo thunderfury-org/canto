@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createStableKeyResolver, formatDateTime } from '../src/data/listUtils.js';
+import {
+  createListKeyTracker,
+  createStableKeyResolver,
+  formatDateTime,
+} from '../src/data/listUtils.js';
 
 test('createStableKeyResolver preserves identity across reordering and deletion', () => {
   const resolveKey = createStableKeyResolver('group');
@@ -13,6 +17,44 @@ test('createStableKeyResolver preserves identity across reordering and deletion'
   assert.equal(resolveKey(a, 1), keyA);
   assert.equal(resolveKey(b, 0), keyB);
   assert.equal(resolveKey(null, 2), 'group_idx_2');
+});
+
+test('createListKeyTracker keeps keys stable across cloneJson edits, move, remove, and add', () => {
+  const tracker = createListKeyTracker('node_group');
+  const list1 = [{ tag: 'HK' }, { tag: 'JP' }, { tag: 'US' }];
+  const keys1 = tracker.sync(list1);
+  assert.equal(keys1.length, 3);
+  assert.equal(new Set(keys1).size, 3);
+
+  // Immutable edit (cloneJson creates brand new objects) keeps exact keys
+  const list2 = [{ tag: 'HK-2' }, { tag: 'JP' }, { tag: 'US' }];
+  const keys2 = tracker.sync(list2);
+  assert.deepEqual(keys2, keys1);
+
+  // Move 0 -> 2 with cloned array moves key[0] to index 2
+  tracker.noteMove(0, 2);
+  const list3 = [{ tag: 'JP' }, { tag: 'US' }, { tag: 'HK-2' }];
+  const keys3 = tracker.sync(list3);
+  assert.deepEqual(keys3, [keys1[1], keys1[2], keys1[0]]);
+
+  // Pending remove cancelled (length unchanged on next edit) keeps current keys
+  tracker.noteRemove(1);
+  const list4 = [{ tag: 'JP' }, { tag: 'US-edited' }, { tag: 'HK-2' }];
+  const keys4 = tracker.sync(list4);
+  assert.deepEqual(keys4, keys3);
+
+  // Confirmed remove at index 1 removes keys3[1]
+  tracker.noteRemove(1);
+  const list5 = [{ tag: 'JP' }, { tag: 'HK-2' }];
+  const keys5 = tracker.sync(list5);
+  assert.deepEqual(keys5, [keys3[0], keys3[2]]);
+
+  // Add new item preallocates a key matching synced last item
+  const added = { tag: 'SG' };
+  const newKey = tracker.keyForNewItem(added);
+  const list6 = [{ tag: 'JP' }, { tag: 'HK-2' }, added];
+  const keys6 = tracker.sync(list6);
+  assert.deepEqual(keys6, [keys5[0], keys5[1], newKey]);
 });
 
 test('formatDateTime formats ISO strings and falls back for empty values', () => {
