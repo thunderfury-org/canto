@@ -435,9 +435,10 @@
 <div class="space-y-4">
   {#if saveError || store.templateSaveError}
     <div
+      aria-live="polite"
       class="p-2.5 bg-rose-950/60 border border-rose-800/60 rounded text-xs text-rose-300 flex items-center gap-2"
     >
-      <AlertCircle size={14} class="shrink-0" />
+      <AlertCircle size={14} class="shrink-0" aria-hidden="true" />
       <span>{saveError || store.templateSaveError}</span>
     </div>
   {/if}
@@ -448,19 +449,19 @@
         <div
           class="bg-slate-900/90 border border-slate-800 rounded-lg p-8 text-center text-xs text-slate-400 font-mono"
         >
-          正在加载配置模板...
+          正在加载配置模板…
         </div>
       {:else}
         <div class="bg-slate-900/90 border border-slate-800 rounded-lg p-8 text-center space-y-3">
-          <FileCode2 size={28} class="mx-auto text-slate-400" />
-          <h2 class="text-sm font-semibold text-slate-100">未找到对应的配置模板</h2>
+          <FileCode2 size={28} class="mx-auto text-slate-400" aria-hidden="true" />
+          <h1 class="text-sm font-semibold text-slate-100">未找到对应的配置模板</h1>
           <p class="text-xs text-slate-400">该模板可能已被删除或链接无效。</p>
           <button
             type="button"
             onclick={() => selectTemplate(null)}
             class="btn btn-secondary inline-flex items-center gap-1.5"
           >
-            <ArrowLeft size={13} />
+            <ArrowLeft size={13} aria-hidden="true" />
             <span>返回模板列表</span>
           </button>
         </div>
@@ -487,40 +488,47 @@
           onclick={() => selectTemplate(null)}
           class="text-xs text-slate-400 hover:text-slate-100 transition-colors flex items-center gap-1.5 py-1 px-2 rounded hover:bg-slate-800/60 -ml-2 cursor-pointer"
         >
-          <ArrowLeft size={14} />
+          <ArrowLeft size={14} aria-hidden="true" />
           <span>返回模板列表</span>
         </button>
       </div>
 
       <div class="bg-slate-900/90 border border-slate-800 rounded-lg p-3.5 space-y-3">
+        <h1 class="sr-only">编辑配置模板：{store.selectedTemplate.name || '未命名模板'}</h1>
         <div class="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
           <div class="min-w-0 flex-1 space-y-1.5">
             <input
               type="text"
+              name="templateName"
+              autocomplete="off"
               bind:value={store.selectedTemplate.name}
               oninput={triggerUpdate}
               aria-label="模板名称"
-              placeholder="模板名称"
+              placeholder="模板名称…"
               class="field w-full px-2.5 py-1 text-base font-semibold"
             />
             <input
               type="text"
+              name="templateDescription"
+              autocomplete="off"
               bind:value={store.selectedTemplate.description}
               oninput={triggerUpdate}
               aria-label="用途说明"
-              placeholder="用途说明"
+              placeholder="用途说明…"
               class="field w-full px-2.5 py-1 text-xs text-slate-300"
             />
           </div>
 
           <div class="flex flex-wrap items-center gap-2 shrink-0 md:self-center">
-            {#if currentDraft.dirty}
-              <span class="text-xs text-amber-300 font-mono">● 未保存</span>
-            {:else if savedNotice}
-              <span class="text-xs text-emerald-400 flex items-center gap-1 font-mono">
-                <Check size={13} /> 已保存
-              </span>
-            {/if}
+            <span aria-live="polite" class="inline-flex items-center gap-1">
+              {#if currentDraft.dirty}
+                <span class="text-xs text-amber-300 font-mono">● 未保存</span>
+              {:else if savedNotice}
+                <span class="text-xs text-emerald-400 flex items-center gap-1 font-mono">
+                  <Check size={13} aria-hidden="true" /> 已保存
+                </span>
+              {/if}
+            </span>
             {#if currentDraft.stale}
               <span class="text-xs text-amber-200">服务器上的模板已更新</span>
             {/if}
@@ -534,7 +542,7 @@
                 disabled={!currentDraft.dirty || currentDraft.stale || saving || discarding}
                 class="btn btn-primary"
               >
-                {saving ? '保存中' : '保存'}
+                {saving ? '保存中…' : '保存'}
               </button>
               {#if currentDraft.dirty}
                 <button
@@ -568,206 +576,230 @@
           aria-label="模板分区"
         >
           <button
+            id="template-tab-node_groups"
             type="button"
             role="tab"
+            aria-controls="template-tabpanel"
             aria-selected={currentSubTab === 'node_groups'}
             aria-label="节点分组，{store.selectedTemplate.content?.node_groups?.length || 0} 项"
             onclick={() => switchSubTab('node_groups')}
-            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-all {currentSubTab ===
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-colors {currentSubTab ===
             'node_groups'
               ? 'bg-slate-800 text-slate-200 border border-slate-700/60'
               : 'text-slate-400 hover:text-slate-200'}"
           >
-            <Layers size={13} />
+            <Layers size={13} aria-hidden="true" />
             <span>节点分组</span>
-            <span class="font-mono text-slate-500 bg-slate-950 px-1 rounded" aria-hidden="true"
-              >{store.selectedTemplate.content?.node_groups?.length || 0}</span
+            <span
+              class="font-mono tabular-nums text-slate-500 bg-slate-950 px-1 rounded"
+              aria-hidden="true">{store.selectedTemplate.content?.node_groups?.length || 0}</span
             >
           </button>
 
           <button
+            id="template-tab-policy_groups"
             type="button"
             role="tab"
+            aria-controls="template-tabpanel"
             aria-selected={currentSubTab === 'policy_groups'}
             aria-label="出站策略组，{userPolicyGroups.length} 项"
             onclick={() => switchSubTab('policy_groups')}
-            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-all {currentSubTab ===
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-colors {currentSubTab ===
             'policy_groups'
               ? 'bg-slate-800 text-slate-200 border border-slate-700/60'
               : 'text-slate-400 hover:text-slate-200'}"
           >
-            <Sparkles size={13} />
+            <Sparkles size={13} aria-hidden="true" />
             <span>出站策略组</span>
-            <span class="font-mono text-slate-500 bg-slate-950 px-1 rounded" aria-hidden="true"
-              >{userPolicyGroups.length}</span
+            <span
+              class="font-mono tabular-nums text-slate-500 bg-slate-950 px-1 rounded"
+              aria-hidden="true">{userPolicyGroups.length}</span
             >
           </button>
 
           <button
+            id="template-tab-rule_sets"
             type="button"
             role="tab"
+            aria-controls="template-tabpanel"
             aria-selected={currentSubTab === 'rule_sets'}
             aria-label="规则集，{allDefinedRuleTags.length} 项"
             onclick={() => switchSubTab('rule_sets')}
-            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-all {currentSubTab ===
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-colors {currentSubTab ===
             'rule_sets'
               ? 'bg-slate-800 text-slate-200 border border-slate-700/60'
               : 'text-slate-400 hover:text-slate-200'}"
           >
-            <Bookmark size={13} />
+            <Bookmark size={13} aria-hidden="true" />
             <span>规则集</span>
-            <span class="font-mono text-slate-500 bg-slate-950 px-1 rounded" aria-hidden="true"
-              >{allDefinedRuleTags.length}</span
+            <span
+              class="font-mono tabular-nums text-slate-500 bg-slate-950 px-1 rounded"
+              aria-hidden="true">{allDefinedRuleTags.length}</span
             >
           </button>
 
           <button
+            id="template-tab-dns"
             type="button"
             role="tab"
+            aria-controls="template-tabpanel"
             aria-selected={currentSubTab === 'dns'}
             aria-label="DNS 服务器与分流，{store.selectedTemplate.content?.dns?.servers?.length ||
               0} 项"
             onclick={() => switchSubTab('dns')}
-            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-all {currentSubTab ===
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-colors {currentSubTab ===
             'dns'
               ? 'bg-slate-800 text-slate-200 border border-slate-700/60'
               : 'text-slate-400 hover:text-slate-200'}"
           >
-            <Radio size={13} />
+            <Radio size={13} aria-hidden="true" />
             <span>DNS 服务器与分流</span>
-            <span class="font-mono text-slate-500 bg-slate-950 px-1 rounded" aria-hidden="true"
-              >{store.selectedTemplate.content?.dns?.servers?.length || 0}</span
+            <span
+              class="font-mono tabular-nums text-slate-500 bg-slate-950 px-1 rounded"
+              aria-hidden="true">{store.selectedTemplate.content?.dns?.servers?.length || 0}</span
             >
           </button>
 
           <button
+            id="template-tab-route"
             type="button"
             role="tab"
+            aria-controls="template-tabpanel"
             aria-selected={currentSubTab === 'route'}
             aria-label="路由分流规则，{store.selectedTemplate.content?.route?.rules?.length ||
               0} 项"
             onclick={() => switchSubTab('route')}
-            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-all {currentSubTab ===
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-colors {currentSubTab ===
             'route'
               ? 'bg-slate-800 text-slate-200 border border-slate-700/60'
               : 'text-slate-400 hover:text-slate-200'}"
           >
-            <Layers size={13} />
+            <Layers size={13} aria-hidden="true" />
             <span>路由分流规则</span>
-            <span class="font-mono text-slate-500 bg-slate-950 px-1 rounded" aria-hidden="true"
-              >{store.selectedTemplate.content?.route?.rules?.length || 0}</span
+            <span
+              class="font-mono tabular-nums text-slate-500 bg-slate-950 px-1 rounded"
+              aria-hidden="true">{store.selectedTemplate.content?.route?.rules?.length || 0}</span
             >
           </button>
 
           <button
+            id="template-tab-inbounds"
             type="button"
             role="tab"
+            aria-controls="template-tabpanel"
             aria-selected={currentSubTab === 'inbounds'}
             aria-label="入站与端点，{(store.selectedTemplate.content?.inbounds?.length || 0) +
               (store.selectedTemplate.content?.endpoints?.length || 0)} 项"
             onclick={() => switchSubTab('inbounds')}
-            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-all {currentSubTab ===
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-colors {currentSubTab ===
             'inbounds'
               ? 'bg-slate-800 text-slate-200 border border-slate-700/60'
               : 'text-slate-400 hover:text-slate-200'}"
           >
-            <Cable size={13} />
+            <Cable size={13} aria-hidden="true" />
             <span>入站与端点</span>
-            <span class="font-mono text-slate-500 bg-slate-950 px-1 rounded" aria-hidden="true">
+            <span
+              class="font-mono tabular-nums text-slate-500 bg-slate-950 px-1 rounded"
+              aria-hidden="true"
+            >
               {(store.selectedTemplate.content?.inbounds?.length || 0) +
                 (store.selectedTemplate.content?.endpoints?.length || 0)}
             </span>
           </button>
 
           <button
+            id="template-tab-experimental"
             type="button"
             role="tab"
+            aria-controls="template-tabpanel"
             aria-selected={currentSubTab === 'experimental'}
             aria-label="其他"
             onclick={() => switchSubTab('experimental')}
-            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-all {currentSubTab ===
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-colors {currentSubTab ===
             'experimental'
               ? 'bg-slate-800 text-slate-200 border border-slate-700/60'
               : 'text-slate-400 hover:text-slate-200'}"
           >
-            <SlidersHorizontal size={13} />
+            <SlidersHorizontal size={13} aria-hidden="true" />
             <span>其他</span>
           </button>
         </div>
 
-        {#if currentSubTab === 'node_groups'}
-          <NodeGroupsEditor
-            nodeGroups={store.selectedTemplate.content?.node_groups || []}
-            {allAvailableTags}
-            onAdd={addNodeGroup}
-            onUpdate={triggerUpdate}
-            onRemove={removeNodeGroup}
-            onMove={moveNodeGroupItem}
-            onUpdatePattern={updateNodeGroupPattern}
-          />
-        {/if}
+        <div id="template-tabpanel" role="tabpanel" aria-labelledby="template-tab-{currentSubTab}">
+          {#if currentSubTab === 'node_groups'}
+            <NodeGroupsEditor
+              nodeGroups={store.selectedTemplate.content?.node_groups || []}
+              {allAvailableTags}
+              onAdd={addNodeGroup}
+              onUpdate={triggerUpdate}
+              onRemove={removeNodeGroup}
+              onMove={moveNodeGroupItem}
+              onUpdatePattern={updateNodeGroupPattern}
+            />
+          {/if}
 
-        {#if currentSubTab === 'policy_groups'}
-          <PolicyGroupsEditor
-            {directOutbound}
-            {userPolicyGroups}
-            {policyCandidateOptions}
-            onAdd={addPolicyGroup}
-            onMove={movePolicyGroupItem}
-            onRemove={removePolicyGroup}
-            onOutboundsChange={handlePolicyGroupOutboundsChange}
-            onUpdate={triggerUpdate}
-          />
-        {/if}
+          {#if currentSubTab === 'policy_groups'}
+            <PolicyGroupsEditor
+              {directOutbound}
+              {userPolicyGroups}
+              {policyCandidateOptions}
+              onAdd={addPolicyGroup}
+              onMove={movePolicyGroupItem}
+              onRemove={removePolicyGroup}
+              onOutboundsChange={handlePolicyGroupOutboundsChange}
+              onUpdate={triggerUpdate}
+            />
+          {/if}
 
-        {#if currentSubTab === 'rule_sets'}
-          <RuleSetsEditor
-            bind:content={store.selectedTemplate.content}
-            outboundTags={allOutboundTags}
-            {referencedRuleTagSet}
-            {collidingRuleTagSet}
-            onChange={triggerUpdate}
-          />
-        {/if}
+          {#if currentSubTab === 'rule_sets'}
+            <RuleSetsEditor
+              bind:content={store.selectedTemplate.content}
+              outboundTags={allOutboundTags}
+              {referencedRuleTagSet}
+              {collidingRuleTagSet}
+              onChange={triggerUpdate}
+            />
+          {/if}
 
-        {#if currentSubTab === 'route'}
-          <RouteRules
-            route={store.selectedTemplate.content?.route}
-            policyTags={availablePolicyGroupTags}
-            nodeGroupTags={availableNodeGroupTags}
-            {endpointTags}
-            ruleTags={allDefinedRuleTags}
-            {dnsServerTags}
-            onCommit={commitRoute}
-          />
-        {/if}
+          {#if currentSubTab === 'route'}
+            <RouteRules
+              route={store.selectedTemplate.content?.route}
+              policyTags={availablePolicyGroupTags}
+              nodeGroupTags={availableNodeGroupTags}
+              {endpointTags}
+              ruleTags={allDefinedRuleTags}
+              {dnsServerTags}
+              onCommit={commitRoute}
+            />
+          {/if}
 
-        {#if currentSubTab === 'dns'}
-          <DnsEditor
-            dns={store.selectedTemplate.content?.dns}
-            outboundTags={availableRouteOutboundTags}
-            ruleTags={allDefinedRuleTags}
-            onCommit={commitDns}
-          />
-        {/if}
+          {#if currentSubTab === 'dns'}
+            <DnsEditor
+              dns={store.selectedTemplate.content?.dns}
+              outboundTags={availableRouteOutboundTags}
+              ruleTags={allDefinedRuleTags}
+              onCommit={commitDns}
+            />
+          {/if}
 
-        {#if currentSubTab === 'inbounds'}
-          <InboundEditor
-            inbounds={store.selectedTemplate.content?.inbounds}
-            endpoints={store.selectedTemplate.content?.endpoints}
-            onCommitInbounds={commitInbounds}
-            onCommitEndpoints={commitEndpoints}
-          />
-        {/if}
+          {#if currentSubTab === 'inbounds'}
+            <InboundEditor
+              inbounds={store.selectedTemplate.content?.inbounds}
+              endpoints={store.selectedTemplate.content?.endpoints}
+              onCommitInbounds={commitInbounds}
+              onCommitEndpoints={commitEndpoints}
+            />
+          {/if}
 
-        {#if currentSubTab === 'experimental'}
-          <ExperimentalEditor
-            log={store.selectedTemplate.content?.log}
-            experimental={store.selectedTemplate.content?.experimental}
-            onCommitLog={commitLog}
-            onCommitExperimental={commitExperimental}
-          />
-        {/if}
+          {#if currentSubTab === 'experimental'}
+            <ExperimentalEditor
+              log={store.selectedTemplate.content?.log}
+              experimental={store.selectedTemplate.content?.experimental}
+              onCommitLog={commitLog}
+              onCommitExperimental={commitExperimental}
+            />
+          {/if}
+        </div>
       </div>
     </div>
   {/if}

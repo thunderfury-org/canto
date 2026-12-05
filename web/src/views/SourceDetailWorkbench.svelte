@@ -202,7 +202,7 @@
       onclick={() => onBack()}
       class="text-xs text-slate-400 hover:text-slate-100 transition-colors flex items-center gap-1.5 py-1 px-2 rounded hover:bg-slate-800/60 -ml-2 cursor-pointer"
     >
-      <ArrowLeft size={14} />
+      <ArrowLeft size={14} aria-hidden="true" />
       <span>返回节点源列表</span>
     </button>
 
@@ -212,16 +212,17 @@
       class="btn btn-secondary btn-danger text-xs px-2.5 py-1 flex items-center gap-1.5"
       title="删除此节点源"
     >
-      <Trash2 size={13} />
+      <Trash2 size={13} aria-hidden="true" />
       <span>删除</span>
     </button>
   </div>
 
   {#if actionError || store.sourceSaveError}
     <div
+      aria-live="polite"
       class="p-2.5 bg-rose-950/60 border border-rose-800/60 rounded text-xs text-rose-300 flex items-center gap-2"
     >
-      <AlertCircle size={14} class="shrink-0" />
+      <AlertCircle size={14} class="shrink-0" aria-hidden="true" />
       <span>{actionError || store.sourceSaveError}</span>
     </div>
   {/if}
@@ -258,7 +259,7 @@
 
         {#if boundProfiles.length > 0}
           <div class="text-xs text-slate-500 flex items-center gap-1.5">
-            <Boxes size={12} class="text-slate-500 shrink-0" />
+            <Boxes size={12} class="text-slate-500 shrink-0" aria-hidden="true" />
             <span>
               已关联订阅:
               <span class="text-slate-300 font-medium">
@@ -270,25 +271,27 @@
 
         {#if activeSource.lastError}
           <div class="text-xs text-rose-400 flex items-center gap-1">
-            <span>⚠️</span>
+            <span aria-hidden="true">⚠️</span>
             <span>{activeSource.lastError}</span>
           </div>
         {/if}
       </div>
 
       <div class="flex flex-wrap items-center gap-2 shrink-0 md:self-center">
-        {#if detailDirty}
-          <span class="text-xs text-amber-300 font-mono">● 未保存</span>
-        {:else if savedNotice}
-          <span class="text-xs text-emerald-400 flex items-center gap-1 font-mono">
-            <Check size={13} /> 已保存
-          </span>
-        {/if}
+        <span aria-live="polite" class="inline-flex items-center gap-1">
+          {#if detailDirty}
+            <span class="text-xs text-amber-300 font-mono">● 未保存</span>
+          {:else if savedNotice}
+            <span class="text-xs text-emerald-400 flex items-center gap-1 font-mono">
+              <Check size={13} aria-hidden="true" /> 已保存
+            </span>
+          {/if}
+        </span>
         {#if detailMissing}
           <span class="text-xs text-rose-300">节点源已不在服务器上</span>
         {/if}
         {#if detailDirty && detailBlocker}
-          <span class="text-xs text-rose-300 font-mono">{detailBlocker}</span>
+          <span aria-live="polite" class="text-xs text-rose-300 font-mono">{detailBlocker}</span>
         {/if}
 
         <button
@@ -298,8 +301,12 @@
           class="btn btn-secondary"
           title="按已保存的来源配置重新拉取或解析原始节点"
         >
-          <RefreshCw size={13} class={refreshingId === activeSource.id ? 'animate-spin' : ''} />
-          <span>{refreshingId === activeSource.id ? '刷新中...' : '刷新'}</span>
+          <RefreshCw
+            size={13}
+            aria-hidden="true"
+            class={refreshingId === activeSource.id ? 'animate-spin' : ''}
+          />
+          <span>{refreshingId === activeSource.id ? '刷新中…' : '刷新'}</span>
         </button>
 
         <button
@@ -308,7 +315,7 @@
           disabled={(!detailDirty && !detailMissing) || saving || discarding}
           class="btn btn-secondary"
         >
-          {discarding ? '恢复中...' : '放弃'}
+          {discarding ? '恢复中…' : '放弃'}
         </button>
 
         <button
@@ -317,7 +324,7 @@
           disabled={!detailSavable || saving || discarding}
           class="btn btn-primary"
         >
-          {saving ? '保存中...' : '保存'}
+          {saving ? '保存中…' : '保存'}
         </button>
       </div>
     </div>
@@ -330,10 +337,12 @@
         <label for="detail-src-name" class="block text-slate-300 font-medium"> 节点源名称 </label>
         <input
           id="detail-src-name"
+          name="sourceName"
           type="text"
+          autocomplete="off"
           value={activeDraft.name}
           oninput={(event) => patchActiveDraft({ name: event.currentTarget.value })}
-          placeholder="例如：主力机场 或 香港自建专线"
+          placeholder="例如：主力机场 或 香港自建专线…"
           class="field w-full px-3 py-1.5 text-xs font-semibold"
         />
       </div>
@@ -343,6 +352,7 @@
         <div class="grid grid-cols-2 gap-2">
           <button
             type="button"
+            aria-pressed={activeDraft.type === 'subscription'}
             onclick={() => patchActiveDraft({ type: 'subscription' })}
             class="py-1.5 px-2.5 rounded border text-center transition-colors cursor-pointer {activeDraft.type ===
             'subscription'
@@ -353,6 +363,7 @@
           </button>
           <button
             type="button"
+            aria-pressed={activeDraft.type === 'manual'}
             onclick={() => patchActiveDraft({ type: 'manual' })}
             class="py-1.5 px-2.5 rounded border text-center transition-colors cursor-pointer {activeDraft.type ===
             'manual'
@@ -372,10 +383,13 @@
         </label>
         <input
           id="detail-src-url"
-          type="text"
+          name="sourceUrl"
+          type="url"
+          autocomplete="off"
+          spellcheck="false"
           value={activeDraft.url}
           oninput={(event) => patchActiveDraft({ url: event.currentTarget.value })}
-          placeholder="https://airport.com/api/v1/client/subscribe?token=xxx"
+          placeholder="https://airport.com/api/v1/client/subscribe?token=xxx…"
           class="field w-full px-3 py-1.5 text-xs font-mono"
         />
         <span class="text-[11px] text-slate-500 block">
@@ -390,10 +404,12 @@
         </label>
         <textarea
           id="detail-src-content"
+          name="sourceContent"
+          spellcheck="false"
           rows="6"
           value={activeDraft.content}
           oninput={(event) => patchActiveDraft({ content: event.currentTarget.value })}
-          placeholder="粘贴 vless://... 节点分享链接、Clash YAML 或 sing-box outbound 原生 JSON 结构"
+          placeholder="粘贴 vless://… 节点分享链接、Clash YAML 或 sing-box outbound 原生 JSON 结构…"
           class="field w-full p-2.5 text-xs font-mono leading-relaxed"
         ></textarea>
         <span class="text-[11px] text-slate-500 block">
@@ -450,16 +466,21 @@
           </div>
           <input
             id="detail-src-include"
+            name="sourceIncludePattern"
             type="text"
+            autocomplete="off"
+            spellcheck="false"
             value={activeDraft.includePattern}
             oninput={(event) => patchActiveDraft({ includePattern: event.currentTarget.value })}
-            placeholder="例如：(?i)(港|hk|香港)（留空放行全部）"
+            placeholder="例如：(?i)(港|hk|香港)（留空放行全部）…"
             class="field w-full px-3 py-1.5 text-xs font-mono {includeRegexError
               ? 'border-rose-600 focus-visible:outline-rose-500'
               : ''}"
           />
           {#if includeRegexError}
-            <span class="text-[11px] text-rose-400 block">{includeRegexError}</span>
+            <span aria-live="polite" class="text-[11px] text-rose-400 block"
+              >{includeRegexError}</span
+            >
           {:else}
             <span class="text-[11px] text-slate-500 block">
               仅保留原始标签命中该正则的节点；留空则不限制。
@@ -474,16 +495,21 @@
           </div>
           <input
             id="detail-src-exclude"
+            name="sourceExcludePattern"
             type="text"
+            autocomplete="off"
+            spellcheck="false"
             value={activeDraft.excludePattern}
             oninput={(event) => patchActiveDraft({ excludePattern: event.currentTarget.value })}
-            placeholder="例如：(?i)(官网|到期|剩余|traffic)（留空不排除）"
+            placeholder="例如：(?i)(官网|到期|剩余|traffic)（留空不排除）…"
             class="field w-full px-3 py-1.5 text-xs font-mono {excludeRegexError
               ? 'border-rose-600 focus-visible:outline-rose-500'
               : ''}"
           />
           {#if excludeRegexError}
-            <span class="text-[11px] text-rose-400 block">{excludeRegexError}</span>
+            <span aria-live="polite" class="text-[11px] text-rose-400 block"
+              >{excludeRegexError}</span
+            >
           {:else}
             <span class="text-[11px] text-slate-500 block">
               筛除原始标签命中该正则的节点（如流量、到期、广告提示项）。
@@ -494,9 +520,10 @@
 
       {#if rawNodes.length > 0 && detailEffectiveCount === 0}
         <div
+          aria-live="polite"
           class="p-2.5 rounded bg-amber-950/40 border border-amber-800/50 text-amber-300 text-xs flex items-center gap-2"
         >
-          <AlertCircle size={14} class="shrink-0" />
+          <AlertCircle size={14} class="shrink-0" aria-hidden="true" />
           <span
             >当前过滤规则已过滤全部节点（生效节点数为 0）。保存后下游配置编译将安全回退直连出站。</span
           >
@@ -526,10 +553,13 @@
         </div>
         <input
           id="detail-src-prefix"
+          name="sourcePrefix"
           type="text"
+          autocomplete="off"
+          spellcheck="false"
           value={activeDraft.prefix}
           oninput={(event) => patchActiveDraft({ prefix: event.currentTarget.value })}
-          placeholder="例如：[主力] 或 香港专线- （支持保留尾部空格）"
+          placeholder="例如：[主力] 或 香港专线- （支持保留尾部空格）…"
           class="field w-full px-3 py-1.5 text-xs font-mono"
         />
       </div>
@@ -543,7 +573,7 @@
             onclick={handleAddRenameRule}
             class="btn btn-secondary text-xs px-2.5 py-1 flex items-center gap-1.5"
           >
-            <Plus size={13} />
+            <Plus size={13} aria-hidden="true" />
             <span>添加规则</span>
           </button>
         </div>
@@ -563,7 +593,8 @@
               {@const ruleErr = validateRenameRegex(rule.pattern)}
               <div class="p-3 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="text-xs font-mono font-semibold text-slate-400">规则 #{idx + 1}</span
+                  <span class="text-xs font-mono tabular-nums font-semibold text-slate-400"
+                    >规则 #{idx + 1}</span
                   >
                   <div class="flex items-center gap-1.5">
                     <button
@@ -574,7 +605,7 @@
                       title="上移此规则"
                       aria-label="上移规则 {idx + 1}"
                     >
-                      <ArrowUp size={12} />
+                      <ArrowUp size={12} aria-hidden="true" />
                       <span>上移</span>
                     </button>
                     <button
@@ -585,7 +616,7 @@
                       title="下移此规则"
                       aria-label="下移规则 {idx + 1}"
                     >
-                      <ArrowDown size={12} />
+                      <ArrowDown size={12} aria-hidden="true" />
                       <span>下移</span>
                     </button>
                     <button
@@ -595,7 +626,7 @@
                       title="删除此规则"
                       aria-label="删除规则 {idx + 1}"
                     >
-                      <Trash2 size={12} />
+                      <Trash2 size={12} aria-hidden="true" />
                       <span>删除</span>
                     </button>
                   </div>
@@ -608,17 +639,22 @@
                     </label>
                     <input
                       id="detail-rename-pat-{idx}"
+                      name="renamePattern-{idx}"
                       type="text"
+                      autocomplete="off"
+                      spellcheck="false"
                       value={rule.pattern}
                       oninput={(e) =>
                         handleUpdateRenameRule(idx, { pattern: e.currentTarget.value })}
-                      placeholder="例如：(?i)hk-(\\d+) 或 专线"
+                      placeholder="例如：(?i)hk-(\\d+) 或 专线…"
                       class="field w-full px-2.5 py-1 text-xs font-mono {ruleErr
                         ? 'border-rose-600 focus-visible:outline-rose-500'
                         : ''}"
                     />
                     {#if ruleErr}
-                      <span class="text-[10px] text-rose-400 block">{ruleErr}</span>
+                      <span aria-live="polite" class="text-[10px] text-rose-400 block"
+                        >{ruleErr}</span
+                      >
                     {/if}
                   </div>
                   <div class="space-y-1">
@@ -627,11 +663,14 @@
                     </label>
                     <input
                       id="detail-rename-rep-{idx}"
+                      name="renameReplacement-{idx}"
                       type="text"
+                      autocomplete="off"
+                      spellcheck="false"
                       value={rule.replacement}
                       oninput={(e) =>
                         handleUpdateRenameRule(idx, { replacement: e.currentTarget.value })}
-                      placeholder="例如：香港 $1"
+                      placeholder="例如：香港 $1…"
                       class="field w-full px-2.5 py-1 text-xs font-mono"
                     />
                   </div>
@@ -647,11 +686,12 @@
   <!-- Stale Custom Renames Banner -->
   {#if staleCustomTags.length > 0}
     <div
+      aria-live="polite"
       class="p-3 rounded-lg border border-amber-800/60 bg-amber-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
     >
       <div class="flex items-center gap-2 min-w-0">
-        <AlertCircle size={15} class="text-amber-400 shrink-0" />
-        <span class="text-xs text-amber-200">
+        <AlertCircle size={15} class="text-amber-400 shrink-0" aria-hidden="true" />
+        <span class="text-xs text-amber-200 tabular-nums">
           检测到 {staleCustomTags.length} 条已失效的单节点改名映射（对应原始节点已不存在）
         </span>
       </div>
@@ -660,7 +700,7 @@
         onclick={handlePruneStaleMappings}
         class="btn btn-secondary text-xs px-2.5 py-1 flex items-center gap-1.5 shrink-0"
       >
-        <Trash2 size={12} />
+        <Trash2 size={12} aria-hidden="true" />
         <span>一键清理失效映射</span>
       </button>
     </div>
@@ -673,16 +713,17 @@
     >
       <div class="flex items-center gap-3 flex-wrap">
         <div class="flex items-center gap-1.5">
-          <Server size={15} class="text-slate-400 shrink-0" />
+          <Server size={15} class="text-slate-400 shrink-0" aria-hidden="true" />
           <h2 class="text-sm font-semibold text-slate-100">节点列表</h2>
         </div>
 
         <!-- Tab Switcher: 全部 / 生效 / 已过滤 -->
         <div
-          class="flex items-center gap-1 bg-slate-950 p-0.5 rounded border border-slate-800 text-xs"
+          class="flex items-center gap-1 bg-slate-950 p-0.5 rounded border border-slate-800 text-xs tabular-nums"
         >
           <button
             type="button"
+            aria-pressed={nodeTab === 'all'}
             onclick={() => (nodeTab = 'all')}
             class="px-2.5 py-1 rounded transition-colors cursor-pointer {nodeTab === 'all'
               ? 'bg-slate-800 text-slate-100 font-medium'
@@ -692,6 +733,7 @@
           </button>
           <button
             type="button"
+            aria-pressed={nodeTab === 'effective'}
             onclick={() => (nodeTab = 'effective')}
             class="px-2.5 py-1 rounded transition-colors cursor-pointer {nodeTab === 'effective'
               ? 'bg-slate-800 text-slate-100 font-medium'
@@ -701,6 +743,7 @@
           </button>
           <button
             type="button"
+            aria-pressed={nodeTab === 'filtered'}
             onclick={() => (nodeTab = 'filtered')}
             class="px-2.5 py-1 rounded transition-colors cursor-pointer {nodeTab === 'filtered'
               ? 'bg-slate-800 text-slate-100 font-medium'
@@ -712,15 +755,18 @@
       </div>
 
       <div
-        class="flex items-center gap-2 bg-slate-950 px-2.5 py-1.5 rounded border border-slate-800 sm:w-80"
+        class="field-group flex items-center gap-2 bg-slate-950 px-2.5 py-1.5 rounded border border-slate-800 sm:w-80"
       >
-        <Search size={13} class="text-slate-400 shrink-0" />
+        <Search size={13} class="text-slate-400 shrink-0" aria-hidden="true" />
         <input
           type="text"
+          name="nodeSearch"
+          autocomplete="off"
+          spellcheck="false"
           bind:value={nodeSearch}
           aria-label="搜索节点标签、协议、服务器或端口"
-          placeholder="搜索标签、协议、服务器或端口..."
-          class="bg-transparent text-xs text-slate-200 placeholder-slate-500 w-full focus:outline-hidden font-mono"
+          placeholder="搜索标签、协议、服务器或端口…"
+          class="bg-transparent text-xs text-slate-200 placeholder-slate-500 w-full focus:outline-none font-mono"
         />
         {#if nodeSearch}
           <button
@@ -729,7 +775,7 @@
             class="text-slate-500 hover:text-slate-300 p-0.5"
             aria-label="清空节点搜索"
           >
-            <X size={12} />
+            <X size={12} aria-hidden="true" />
           </button>
         {/if}
       </div>
@@ -764,24 +810,20 @@
           <tbody class="divide-y divide-slate-800/40 font-mono text-[11px]">
             {#each displayNodes as { node, originalTag, finalTag, effective, reason } (`${originalTag}::${finalTag}`)}
               <tr
-                class="transition-colors cursor-pointer {effective
+                class="transition-colors [content-visibility:auto] {effective
                   ? 'hover:bg-slate-900/60'
                   : 'opacity-60 bg-slate-950/40 hover:opacity-80 hover:bg-slate-900/40'}"
-                onclick={() => (selectedOriginalTag = originalTag)}
               >
                 <td
                   class="py-2.5 px-4 font-sans font-medium flex items-center gap-1.5 {effective
                     ? 'text-slate-100'
                     : 'text-slate-400'}"
                 >
-                  <Server size={11} class="text-slate-500 shrink-0" />
+                  <Server size={11} class="text-slate-500 shrink-0" aria-hidden="true" />
                   <div class="min-w-0">
                     <button
                       type="button"
-                      onclick={(e) => {
-                        e.stopPropagation();
-                        selectedOriginalTag = originalTag;
-                      }}
+                      onclick={() => (selectedOriginalTag = originalTag)}
                       class="text-left break-all hover:underline cursor-pointer bg-transparent border-0 p-0 {effective
                         ? 'text-slate-100 font-semibold'
                         : 'text-slate-400'}"

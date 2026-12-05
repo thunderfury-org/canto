@@ -52,19 +52,22 @@
     class="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center md:justify-between gap-2 md:gap-4"
   >
     <div class="flex items-center justify-between w-full md:w-auto gap-3">
-      <span class="font-semibold tracking-tight text-slate-100 text-sm md:text-base">Canto</span>
+      <span class="font-semibold tracking-tight text-slate-100 text-sm md:text-base" translate="no"
+        >Canto</span
+      >
       <button
         type="button"
         onclick={handleLogout}
         class="btn btn-ghost btn-icon md:hidden"
         aria-label="退出"
       >
-        <LogOut size={14} />
+        <LogOut size={14} aria-hidden="true" />
       </button>
     </div>
 
     <!-- Navigation Tabs -->
     <nav
+      aria-label="主导航"
       class="flex items-center bg-slate-950/70 p-1 rounded-lg border border-slate-800 text-xs sm:text-sm overflow-x-auto no-scrollbar w-full md:w-auto justify-between sm:justify-start gap-1"
     >
       <a
@@ -73,12 +76,12 @@
           e.preventDefault();
           store.navigate('dashboard');
         }}
-        class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md transition-all font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
+        class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md transition-colors font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
         'dashboard'
           ? 'bg-slate-800 text-slate-300 shadow-sm border border-slate-700/60'
           : 'text-slate-400 hover:text-slate-200'}"
       >
-        <LayoutDashboard size={14} class="shrink-0" />
+        <LayoutDashboard size={14} class="shrink-0" aria-hidden="true" />
         <span>仪表盘</span>
       </a>
 
@@ -88,22 +91,23 @@
           e.preventDefault();
           store.navigate('sources', {});
         }}
-        class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md transition-all font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
+        class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md transition-colors font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
         'sources'
           ? 'bg-slate-800 text-slate-300 shadow-sm border border-slate-700/60'
           : 'text-slate-400 hover:text-slate-200'}"
       >
-        <Network size={14} class="shrink-0" />
+        <Network size={14} class="shrink-0" aria-hidden="true" />
         <span>节点源</span>
         {#if store.hasDirtySources}
           <span
             class="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0"
             title="有未保存的节点源草稿"
-            aria-label="有未保存修改"
+            aria-hidden="true"
           ></span>
+          <span class="sr-only">（有未保存修改）</span>
         {/if}
         <span
-          class="text-[10px] sm:text-xs bg-slate-900 text-slate-400 px-1.5 rounded-full border border-slate-800 font-mono whitespace-nowrap"
+          class="text-[10px] sm:text-xs bg-slate-900 text-slate-400 px-1.5 rounded-full border border-slate-800 font-mono tabular-nums whitespace-nowrap"
         >
           {store.sources.length}
         </span>
@@ -115,22 +119,23 @@
           e.preventDefault();
           store.navigate('templates', {});
         }}
-        class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md transition-all font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
+        class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md transition-colors font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
         'templates'
           ? 'bg-slate-800 text-slate-300 shadow-sm border border-slate-700/60'
           : 'text-slate-400 hover:text-slate-200'}"
       >
-        <FileCode2 size={14} class="shrink-0" />
+        <FileCode2 size={14} class="shrink-0" aria-hidden="true" />
         <span>配置模板</span>
         {#if store.hasDirtyTemplates}
           <span
             class="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0"
             title="有未保存的配置模板草稿"
-            aria-label="有未保存修改"
+            aria-hidden="true"
           ></span>
+          <span class="sr-only">（有未保存修改）</span>
         {/if}
         <span
-          class="text-[10px] sm:text-xs bg-slate-900 text-slate-400 px-1.5 rounded-full border border-slate-800 font-mono whitespace-nowrap"
+          class="text-[10px] sm:text-xs bg-slate-900 text-slate-400 px-1.5 rounded-full border border-slate-800 font-mono tabular-nums whitespace-nowrap"
         >
           {store.templates.length}
         </span>
@@ -142,15 +147,15 @@
           e.preventDefault();
           store.navigate('profiles', {});
         }}
-        class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md transition-all font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
+        class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md transition-colors font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
         'profiles'
           ? 'bg-slate-800 text-slate-300 shadow-sm border border-slate-700/60'
           : 'text-slate-400 hover:text-slate-200'}"
       >
-        <Boxes size={14} class="shrink-0" />
+        <Boxes size={14} class="shrink-0" aria-hidden="true" />
         <span>订阅</span>
         <span
-          class="text-[10px] sm:text-xs bg-slate-900 text-slate-400 px-1.5 rounded-full border border-slate-800 font-mono whitespace-nowrap"
+          class="text-[10px] sm:text-xs bg-slate-900 text-slate-400 px-1.5 rounded-full border border-slate-800 font-mono tabular-nums whitespace-nowrap"
         >
           {store.profiles.length}
         </span>
@@ -163,13 +168,13 @@
       class="btn btn-ghost btn-icon hidden md:inline-flex"
       aria-label="退出"
     >
-      <LogOut size={14} />
+      <LogOut size={14} aria-hidden="true" />
     </button>
   </div>
 </header>
 
 {#if exitError}
-  <p class="max-w-7xl mx-auto px-4 pt-2 text-xs text-rose-400">{exitError}</p>
+  <p aria-live="polite" class="max-w-7xl mx-auto px-4 pt-2 text-xs text-rose-400">{exitError}</p>
 {/if}
 
 <!-- Logout / Navigation with unsaved drafts -->
@@ -183,16 +188,16 @@
     if (e.target === leaveDialogEl && !logoutBusy) store.cancelLeave();
   }}
   aria-labelledby="leave-modal-title"
-  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none border-0 bg-transparent p-4 text-slate-100 backdrop:bg-black/70 open:flex open:items-center open:justify-center"
+  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none overscroll-contain border-0 bg-transparent p-4 text-slate-100 backdrop:bg-black/70 open:flex open:items-center open:justify-center"
 >
   {#if store.leaveOpen}
     <div class="bg-slate-900 border border-slate-700 rounded max-w-md w-full p-5 text-slate-100">
-      <h3 id="leave-modal-title" class="text-sm font-semibold text-slate-100">
+      <h2 id="leave-modal-title" class="text-sm font-semibold text-slate-100">
         {leavePrompt(store.pendingKind())?.title || ''}
-      </h3>
+      </h2>
       <p class="mt-2 text-xs text-slate-400">{leavePrompt(store.pendingKind())?.body || ''}</p>
       {#if store.profileSaveError || store.templateSaveError || store.sourceSaveError}
-        <p class="mt-3 text-xs text-rose-400">
+        <p aria-live="polite" class="mt-3 text-xs text-rose-400">
           {store.profileSaveError || store.templateSaveError || store.sourceSaveError}
         </p>
       {/if}
@@ -220,7 +225,7 @@
           disabled={logoutBusy}
           class="btn btn-primary"
         >
-          {logoutBusy ? '保存中' : '保存'}
+          {logoutBusy ? '保存中…' : '保存'}
         </button>
       </div>
     </div>

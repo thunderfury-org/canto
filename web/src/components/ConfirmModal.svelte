@@ -73,7 +73,7 @@
   onclick={handleBackdropClick}
   onkeydown={handleKeydown}
   aria-labelledby="confirm-modal-title"
-  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none border-0 bg-transparent p-4 text-slate-100 backdrop:bg-black/70 open:flex open:items-center open:justify-center"
+  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none overscroll-contain border-0 bg-transparent p-4 text-slate-100 backdrop:bg-black/70 open:flex open:items-center open:justify-center"
 >
   {#if store.confirmState.open}
     <div
@@ -82,17 +82,17 @@
       <!-- Title & Icon -->
       <div class="flex items-center gap-2">
         {#if store.confirmState.tone === 'danger'}
-          <span class="text-rose-400 shrink-0">
-            <AlertTriangle size={18} />
+          <span class="text-rose-400 shrink-0" aria-hidden="true">
+            <AlertTriangle size={18} aria-hidden="true" />
           </span>
         {:else if store.confirmState.tone === 'warning'}
-          <span class="text-amber-400 shrink-0">
-            <AlertTriangle size={18} />
+          <span class="text-amber-400 shrink-0" aria-hidden="true">
+            <AlertTriangle size={18} aria-hidden="true" />
           </span>
         {/if}
-        <h3 id="confirm-modal-title" class="text-sm font-semibold text-slate-100">
+        <h2 id="confirm-modal-title" class="text-sm font-semibold text-slate-100">
           {store.confirmState.title}
-        </h3>
+        </h2>
       </div>
 
       <!-- Message -->
@@ -112,7 +112,7 @@
           <div class="max-h-36 overflow-y-auto space-y-1 text-xs font-mono text-slate-300">
             {#each impacts.items as item}
               <div class="flex items-start gap-1.5 break-all">
-                <span class="text-slate-500 shrink-0 select-none">·</span>
+                <span class="text-slate-500 shrink-0 select-none" aria-hidden="true">·</span>
                 <span>{item}</span>
               </div>
             {/each}

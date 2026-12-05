@@ -43,7 +43,7 @@
 </script>
 
 <div
-  class="rounded-lg border transition-all duration-150 {isExpanded
+  class="rounded-lg border transition-colors duration-150 {isExpanded
     ? 'border-slate-500 bg-slate-900/95 ring-1 ring-slate-400/30'
     : 'border-slate-800/90 bg-slate-900/70 hover:border-slate-700/80 hover:bg-slate-900/90'}"
 >
@@ -59,7 +59,7 @@
         title="向上移动"
         aria-label="向上移动"
       >
-        <ArrowUp size={13} />
+        <ArrowUp size={13} aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -69,7 +69,7 @@
         title="向下移动"
         aria-label="向下移动"
       >
-        <ArrowDown size={13} />
+        <ArrowDown size={13} aria-hidden="true" />
       </button>
     </div>
 
@@ -89,10 +89,10 @@
           : 'bg-slate-800 text-slate-200 border border-slate-600'}"
       >
         {#if group.type === 'urltest'}
-          <Zap size={11} class="text-slate-300" />
+          <Zap size={11} class="text-slate-300" aria-hidden="true" />
           <span>自动测速</span>
         {:else}
-          <MousePointerClick size={11} class="text-slate-300" />
+          <MousePointerClick size={11} class="text-slate-300" aria-hidden="true" />
           <span>手动选择</span>
         {/if}
       </span>
@@ -114,7 +114,9 @@
 
       <!-- URLTest parameters summary -->
       {#if group.type === 'urltest'}
-        <span class="hidden md:inline-flex text-[11px] font-mono text-slate-500 shrink-0">
+        <span
+          class="hidden md:inline-flex text-[11px] font-mono tabular-nums text-slate-500 shrink-0"
+        >
           {group.tolerance ?? 50}ms · {group.interval || '3m'}
         </span>
       {/if}
@@ -126,7 +128,8 @@
       <button
         type="button"
         onclick={() => onToggleExpand()}
-        class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono font-medium cursor-pointer transition-colors {isValidRegex
+        aria-expanded={isExpanded}
+        class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono tabular-nums font-medium cursor-pointer transition-colors {isValidRegex
           ? matchedNodes.length > 0
             ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-800/50 hover:bg-emerald-900/60'
             : 'bg-amber-950/60 text-amber-300 border border-amber-800/50 hover:bg-amber-900/60'
@@ -134,6 +137,7 @@
         title="点击查看匹配详情"
       >
         <span
+          aria-hidden="true"
           class="h-1.5 w-1.5 rounded-full {isValidRegex
             ? matchedNodes.length > 0
               ? 'bg-emerald-400'
@@ -156,13 +160,14 @@
         type="button"
         onclick={() => onToggleExpand()}
         class="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800/80 transition-colors"
+        aria-expanded={isExpanded}
         aria-label={isExpanded ? '收起配置' : '展开配置'}
         title={isExpanded ? '收起配置' : '展开配置'}
       >
         {#if isExpanded}
-          <ChevronUp size={15} />
+          <ChevronUp size={15} aria-hidden="true" />
         {:else}
-          <ChevronDown size={15} />
+          <ChevronDown size={15} aria-hidden="true" />
         {/if}
       </button>
 
@@ -174,7 +179,7 @@
         title="删除此节点分组"
         aria-label="删除此节点分组"
       >
-        <Trash2 size={14} />
+        <Trash2 size={14} aria-hidden="true" />
       </button>
     </div>
   </div>
@@ -191,10 +196,13 @@
           </label>
           <input
             id="node-tag-{index}"
+            name="nodeGroupTag-{index}"
             type="text"
+            autocomplete="off"
+            spellcheck="false"
             bind:value={group.tag}
             oninput={() => onUpdate()}
-            placeholder="分组名称，如：香港节点"
+            placeholder="分组名称，如：香港节点…"
             class="field w-full px-2.5 py-1.5 text-xs font-mono font-semibold"
           />
         </div>
@@ -206,6 +214,7 @@
           </label>
           <select
             id="node-type-{index}"
+            name="nodeGroupType-{index}"
             bind:value={group.type}
             onchange={() => onUpdate()}
             class="field w-full px-2.5 py-1.5 text-xs font-mono font-semibold cursor-pointer"
@@ -224,9 +233,12 @@
               <span class="mb-1 block text-slate-400 font-medium">容差 (ms)</span>
               <input
                 type="number"
+                name="nodeGroupTolerance-{index}"
+                inputmode="numeric"
+                autocomplete="off"
                 bind:value={group.tolerance}
                 oninput={() => onUpdate()}
-                placeholder="50"
+                placeholder="50…"
                 class="field w-full px-2.5 py-1 font-mono text-xs"
               />
             </label>
@@ -234,15 +246,18 @@
               <span class="mb-1 block text-slate-400 font-medium">测速间隔</span>
               <input
                 type="text"
+                name="nodeGroupInterval-{index}"
+                autocomplete="off"
+                spellcheck="false"
                 bind:value={group.interval}
                 oninput={() => onUpdate()}
-                placeholder="3m"
+                placeholder="3m…"
                 class="field w-full px-2.5 py-1 font-mono text-xs"
               />
             </label>
           </div>
           <p class="text-[11px] text-slate-400 flex items-center gap-1">
-            <Zap size={11} class="text-slate-300 shrink-0" />
+            <Zap size={11} class="text-slate-300 shrink-0" aria-hidden="true" />
             <span>按指定测速间隔对命中节点发起 URL 测速并自动优选延迟最低的节点</span>
           </p>
         </div>
@@ -260,11 +275,13 @@
             <button
               type="button"
               onclick={() => (isPresetOpen = !isPresetOpen)}
+              aria-expanded={isPresetOpen}
+              aria-haspopup="menu"
               class="flex items-center gap-1 text-[11px] text-slate-300 hover:text-slate-100 font-medium px-2 py-0.5 rounded hover:bg-slate-800/70 transition-colors cursor-pointer"
             >
-              <Sparkles size={11} />
+              <Sparkles size={11} aria-hidden="true" />
               <span>常用预设</span>
-              <ChevronDown size={11} />
+              <ChevronDown size={11} aria-hidden="true" />
             </button>
 
             {#if isPresetOpen}
@@ -278,6 +295,14 @@
 
               <!-- Dropdown Menu -->
               <div
+                role="menu"
+                tabindex="-1"
+                onkeydown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    isPresetOpen = false;
+                  }
+                }}
                 class="absolute right-0 top-full mt-1 z-30 w-60 rounded-lg border border-slate-700/80 bg-slate-900 py-1 text-xs"
               >
                 <div
@@ -288,6 +313,7 @@
                 {#each NODE_GROUP_REGEX_PRESETS as preset}
                   <button
                     type="button"
+                    role="menuitem"
                     onclick={() => applyPreset(preset.pattern)}
                     class="w-full text-left px-2.5 py-1.5 hover:bg-slate-800 text-slate-200 flex items-center justify-between group transition-colors cursor-pointer"
                   >
@@ -298,7 +324,7 @@
                       </div>
                     </div>
                     {#if currentPattern === preset.pattern}
-                      <Check size={12} class="text-slate-300 shrink-0" />
+                      <Check size={12} class="text-slate-300 shrink-0" aria-hidden="true" />
                     {/if}
                   </button>
                 {/each}
@@ -309,10 +335,13 @@
 
         <input
           id="node-pattern-{index}"
+          name="nodeGroupPattern-{index}"
           type="text"
+          autocomplete="off"
+          spellcheck="false"
           value={currentPattern}
           oninput={(e) => onUpdatePattern(e.currentTarget.value)}
-          placeholder="例如：港|hk 或 .*"
+          placeholder="例如：港|hk 或 .*…"
           class="field w-full px-3 py-1.5 text-xs font-mono {isValidRegex
             ? 'border-slate-800 text-slate-200'
             : 'border-rose-800 text-rose-200 bg-rose-950/20'}"
@@ -322,16 +351,22 @@
       <!-- Line 4: Live Node Match Inspector (Chips) -->
       <div class="rounded-lg border border-slate-800/80 bg-slate-900/60 p-3 space-y-2">
         <div class="flex items-center justify-between text-xs">
-          <span class="font-medium text-slate-300">
+          <span class="font-medium text-slate-300" aria-live="polite">
             {#if !isValidRegex}
-              <span class="text-rose-400">⚠️ 正则表达式语法错误，无法解析</span>
+              <span class="text-rose-400"
+                ><span aria-hidden="true">⚠️</span> 正则表达式语法错误，无法解析</span
+              >
             {:else if matchedNodes.length === 0}
-              <span class="text-amber-400">⚠️ 当前节点源中未命中任何节点</span>
+              <span class="text-amber-400"
+                ><span aria-hidden="true">⚠️</span> 当前节点源中未命中任何节点</span
+              >
             {:else}
-              <span class="text-emerald-400">✓ 命中 {matchedNodes.length} 个节点</span>
+              <span class="text-emerald-400 tabular-nums"
+                ><span aria-hidden="true">✓</span> 命中 {matchedNodes.length} 个节点</span
+              >
             {/if}
           </span>
-          <span class="text-[11px] text-slate-500 font-mono">
+          <span class="text-[11px] text-slate-500 font-mono tabular-nums">
             全部可用源节点: {allAvailableTags.length}
           </span>
         </div>

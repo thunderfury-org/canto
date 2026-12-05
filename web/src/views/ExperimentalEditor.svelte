@@ -169,13 +169,14 @@
 <div class="space-y-4">
   <section class="bg-slate-900/80 border border-slate-800 rounded-lg p-4 space-y-3">
     <h3 class="text-sm font-semibold text-slate-200 flex items-center gap-1.5">
-      <ScrollText size={15} class="text-slate-400" />
+      <ScrollText size={15} class="text-slate-400" aria-hidden="true" />
       <span>日志</span>
     </h3>
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <label class="block space-y-1">
         <span class="text-xs text-slate-400">日志级别</span>
         <select
+          name="logLevel"
           class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
           value={typeof log?.level === 'string' ? log.level : ''}
           onchange={(event) => commitLog(withLogLevel(log, event.currentTarget.value))}
@@ -192,6 +193,9 @@
         <span class="text-xs text-slate-400">日志文件</span>
         <input
           type="text"
+          name="logOutput"
+          autocomplete="off"
+          spellcheck="false"
           class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
           value={outputOverride ?? (typeof log?.output === 'string' ? log.output : '')}
           oninput={(event) => {
@@ -212,6 +216,7 @@
     <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
       <input
         type="checkbox"
+        name="logTimestamp"
         class="rounded border-slate-700 bg-slate-900 text-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
         checked={log?.timestamp === true}
         onchange={(event) => commitLog(withLogTimestamp(log, event.currentTarget.checked))}
@@ -222,6 +227,7 @@
       <button
         type="button"
         class="btn btn-ghost"
+        aria-expanded={logOtherOpen}
         onclick={() => {
           logOtherOpen = !logOtherOpen;
         }}
@@ -230,6 +236,8 @@
       </button>
       {#if logOtherOpen}
         <textarea
+          name="logOther"
+          aria-label="日志其他字段 JSON"
           spellcheck="false"
           class="field w-full h-28 px-3 py-2 text-xs font-mono"
           value={logOtherOverride ?? logOtherText(log)}
@@ -240,7 +248,7 @@
           onblur={() => commitOther('log')}
         ></textarea>
         {#if logOtherError}
-          <p class="text-[11px] text-rose-300">{logOtherError}</p>
+          <p aria-live="polite" class="text-[11px] text-rose-300">{logOtherError}</p>
         {/if}
       {/if}
     </div>
@@ -249,7 +257,7 @@
   <section class="bg-slate-900/80 border border-slate-800 rounded-lg p-4 space-y-3">
     <div class="flex items-center justify-between gap-3">
       <h3 class="text-sm font-semibold text-slate-200 flex items-center gap-1.5">
-        <Radio size={15} class="text-slate-400" />
+        <Radio size={15} class="text-slate-400" aria-hidden="true" />
         <span>Clash API</span>
       </h3>
       {#if clash}
@@ -278,6 +286,9 @@
           <span class="text-xs text-slate-400">控制器监听地址</span>
           <input
             type="text"
+            name="clashExternalController"
+            autocomplete="off"
+            spellcheck="false"
             class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
             value={controllerOverride ??
               (typeof clash.external_controller === 'string' ? clash.external_controller : '')}
@@ -300,7 +311,9 @@
           <span class="text-xs text-slate-400">密钥</span>
           <input
             type="password"
+            name="clashSecret"
             autocomplete="off"
+            spellcheck="false"
             class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
             value={secretOverride ?? (typeof clash.secret === 'string' ? clash.secret : '')}
             oninput={(event) => {
@@ -320,6 +333,7 @@
         <label class="block space-y-1">
           <span class="text-xs text-slate-400">默认模式</span>
           <select
+            name="clashDefaultMode"
             class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
             value={clash.default_mode || ''}
             onchange={(event) =>
@@ -339,6 +353,9 @@
           <span class="text-xs text-slate-400">外部面板</span>
           <input
             type="text"
+            name="clashExternalUi"
+            autocomplete="off"
+            spellcheck="false"
             class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
             value={uiOverride ?? (typeof clash.external_ui === 'string' ? clash.external_ui : '')}
             oninput={(event) => {
@@ -358,7 +375,10 @@
         <label class="block space-y-1 sm:col-span-2">
           <span class="text-xs text-slate-400">面板下载地址</span>
           <input
-            type="text"
+            type="url"
+            name="clashExternalUiDownloadUrl"
+            autocomplete="off"
+            spellcheck="false"
             class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
             value={downloadOverride ??
               (typeof clash.external_ui_download_url === 'string'
@@ -388,6 +408,7 @@
         <button
           type="button"
           class="btn btn-ghost"
+          aria-expanded={clashOtherOpen}
           onclick={() => {
             clashOtherOpen = !clashOtherOpen;
           }}
@@ -396,6 +417,8 @@
         </button>
         {#if clashOtherOpen}
           <textarea
+            name="clashOther"
+            aria-label="Clash API 其他字段 JSON"
             spellcheck="false"
             class="field w-full h-28 px-3 py-2 text-xs font-mono"
             value={clashOtherOverride ?? clashOtherText(experimental)}
@@ -406,7 +429,7 @@
             onblur={() => commitOther('clash')}
           ></textarea>
           {#if clashOtherError}
-            <p class="text-[11px] text-rose-300">{clashOtherError}</p>
+            <p aria-live="polite" class="text-[11px] text-rose-300">{clashOtherError}</p>
           {/if}
         {/if}
       </div>
@@ -418,6 +441,7 @@
     <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
       <input
         type="checkbox"
+        name="cacheFileEnabled"
         class="rounded border-slate-700 bg-slate-900 text-slate-300 focus:ring-0 focus:ring-offset-0 cursor-pointer"
         checked={experimental?.cache_file?.enabled === true}
         onchange={(event) =>
@@ -429,6 +453,7 @@
       <button
         type="button"
         class="btn btn-ghost"
+        aria-expanded={cacheOtherOpen}
         onclick={() => {
           cacheOtherOpen = !cacheOtherOpen;
         }}
@@ -437,6 +462,8 @@
       </button>
       {#if cacheOtherOpen}
         <textarea
+          name="cacheOther"
+          aria-label="缓存文件其他字段 JSON"
           spellcheck="false"
           class="field w-full h-28 px-3 py-2 text-xs font-mono"
           value={cacheOtherOverride ?? cacheOtherText(experimental)}
@@ -447,7 +474,7 @@
           onblur={() => commitOther('cache')}
         ></textarea>
         {#if cacheOtherError}
-          <p class="text-[11px] text-rose-300">{cacheOtherError}</p>
+          <p aria-live="polite" class="text-[11px] text-rose-300">{cacheOtherError}</p>
         {/if}
       {/if}
     </div>

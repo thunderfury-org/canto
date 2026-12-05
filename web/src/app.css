@@ -25,6 +25,40 @@
 
 :root {
   color-scheme: dark;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: rgb(224 138 44 / 0.16);
+}
+
+@media (pointer: fine) {
+  html {
+    overscroll-behavior: none;
+  }
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  text-wrap: balance;
+  scroll-margin-top: 5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+select {
+  background-color: #141618;
+  color: #e6e4df;
 }
 
 body {
@@ -157,8 +191,13 @@ summary:focus-visible {
     color: var(--color-slate-500);
   }
 
-  .field:focus,
   .field:focus-visible {
+    outline: 2px solid #e08a2c;
+    outline-offset: 2px;
+    border-color: var(--color-slate-600);
+  }
+
+  .field-group:focus-within {
     outline: 2px solid #e08a2c;
     outline-offset: 2px;
     border-color: var(--color-slate-600);
