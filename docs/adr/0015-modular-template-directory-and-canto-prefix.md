@@ -1,6 +1,8 @@
 # 配置模板模块化目录拆分与 Canto 命名空间隔离
 
-扩展 [ADR 0012](0012-web-studio-producer-coexistence.md)、[ADR 0013](0013-split-node-groups-from-policy-groups.md) 与 [ADR 0014](0014-decouple-rule-sets-and-support-release-providers.md)：将 Web Studio 配置模板（Template）在磁盘上的持久化形式从单体 JSON 文件重构为模块化目录结构，通过 `canto.<module>.json` 统一前缀实现 Canto 编排扩展与原生 sing-box 配置的隔离，并彻底移除冗余的 `outbounds.json`，将直连与拦截出站策略显式收拢进 `canto.policy_groups.json`。
+> 注：本 ADR 中关于 `canto.policy_groups.json` 包含 `block` 拦截出站及出站策略组包含 `block` 的条款，已被 [ADR 0018](0018-studio-compiles-for-sing-box-1-14.md) 取代；`block` 不再作为出站存在，拒绝统一由路由分流规则动作承载。
+
+扩展 [ADR 0012](0012-web-studio-producer-coexistence.md)、[ADR 0013](0013-split-node-groups-from-policy-groups.md) 与 [ADR 0014](0014-decouple-rule-sets-and-support-release-providers.md)：将 Web Studio 配置模板（Template）在磁盘上的持久化形式从单体 JSON 文件重构为模块化目录结构，通过 `canto.<module>.json` 统一前缀实现 Canto 编排扩展与原生 sing-box 配置的隔离，并彻底移除冗余的 `outbounds.json`，将直连策略显式收拢进 `canto.policy_groups.json`。
 
 ## 背景
 
