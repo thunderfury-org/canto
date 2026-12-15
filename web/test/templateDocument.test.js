@@ -514,3 +514,46 @@ test('validateTemplateContentLocal treats empty dns server detour as unset and r
   };
   assert.ok(validateTemplateContentLocal(withMissingDetour).some((e) => e.includes('MISSING')));
 });
+
+test('validateTemplateContentLocal allows empty server on non-route dns rules and rejects it on route rules', () => {
+  const withEmptyServerPredefined = {
+    policy_groups: [{ tag: '直连', type: 'direct' }],
+    dns: {
+      servers: [{ tag: 'dns_direct', type: 'local' }],
+      rules: [
+        {
+          domain_keyword: ['_dns-sd._udp'],
+          action: 'predefined',
+          rcode: 'NXDOMAIN',
+          server: '',
+        },
+        {
+          domain: ['ads.example'],
+          action: 'reject',
+          server: null,
+        },
+      ],
+    },
+  };
+  assert.deepEqual(validateTemplateContentLocal(withEmptyServerPredefined), []);
+
+  const withEmptyServerRoute = {
+    policy_groups: [{ tag: '直连', type: 'direct' }],
+    dns: {
+      servers: [{ tag: 'dns_direct', type: 'local' }],
+      rules: [{ domain: ['example.com'], server: '' }],
+    },
+  };
+  assert.ok(validateTemplateContentLocal(withEmptyServerRoute).some((e) => e.includes('server')));
+
+  const withWhitespaceServerPredefined = {
+    policy_groups: [{ tag: '直连', type: 'direct' }],
+    dns: {
+      servers: [{ tag: 'dns_direct', type: 'local' }],
+      rules: [{ action: 'predefined', rcode: 'NXDOMAIN', server: '   ' }],
+    },
+  };
+  assert.ok(
+    validateTemplateContentLocal(withWhitespaceServerPredefined).some((e) => e.includes('未定义')),
+  );
+});

@@ -177,20 +177,20 @@ pub fn expand_profile(template_content: &Value, nodes: &[Value]) -> Expansion {
         obj.remove("node_groups");
         obj.insert("outbounds".to_string(), Value::Array(assembled_outbounds));
 
-        if let Some(servers) = obj
-            .get_mut("dns")
-            .and_then(Value::as_object_mut)
-            .and_then(|dns| dns.get_mut("servers"))
-            .and_then(Value::as_array_mut)
-        {
-            for server in servers {
-                if let Some(server_obj) = server.as_object_mut()
-                    && server_obj
-                        .get("detour")
-                        .is_some_and(|v| v.is_null() || v.as_str() == Some(""))
-                {
-                    server_obj.remove("detour");
+        if let Some(dns_obj) = obj.get_mut("dns").and_then(Value::as_object_mut) {
+            if let Some(servers) = dns_obj.get_mut("servers").and_then(Value::as_array_mut) {
+                for server in servers {
+                    if let Some(server_obj) = server.as_object_mut()
+                        && server_obj
+                            .get("detour")
+                            .is_some_and(|v| v.is_null() || v.as_str() == Some(""))
+                    {
+                        server_obj.remove("detour");
+                    }
                 }
+            }
+            if let Some(rules) = dns_obj.get_mut("rules").and_then(Value::as_array_mut) {
+                strip_empty_dns_rule_servers(rules);
             }
         }
 
@@ -270,6 +270,23 @@ pub fn expand_profile(template_content: &Value, nodes: &[Value]) -> Expansion {
         matched_map,
         total_nodes,
         used_count: regex_hits.len(),
+    }
+}
+
+fn strip_empty_dns_rule_servers(rules: &mut [Value]) {
+    for rule in rules {
+        let Some(rule_obj) = rule.as_object_mut() else {
+            continue;
+        };
+        if rule_obj
+            .get("server")
+            .is_some_and(|v| v.is_null() || v.as_str() == Some(""))
+        {
+            rule_obj.remove("server");
+        }
+        if let Some(sub_rules) = rule_obj.get_mut("rules").and_then(Value::as_array_mut) {
+            strip_empty_dns_rule_servers(sub_rules);
+        }
     }
 }
 
@@ -639,5 +656,46 @@ mod tests {
         assert!(servers[0].get("detour").is_none());
         assert!(servers[1].get("detour").is_none());
         assert_eq!(servers[2]["detour"], "直连");
+    }
+
+    #[test]
+    fn test_strips_empty_dns_rule_server() {
+        let template = json!({
+            "policy_groups": [
+                { "type": "direct", "tag": "直连" }
+            ],
+            "dns": {
+                "servers": [
+                    { "tag": "dns_direct", "type": "udp", "server": "223.5.5.5" }
+                ],
+                "rules": [
+                    {
+                        "domain_keyword": ["_dns-sd._udp"],
+                        "action": "predefined",
+                        "rcode": "NXDOMAIN",
+                        "server": ""
+                    },
+                    {
+                        "type": "logical",
+                        "mode": "and",
+                        "rules": [
+                            { "domain": ["ads.example"], "server": null }
+                        ],
+                        "action": "reject",
+                        "server": ""
+                    },
+                    {
+                        "domain_suffix": ["example.com"],
+                        "server": "dns_direct"
+                    }
+                ]
+            }
+        });
+        let expansion = expand_profile(&template, &[]);
+        let rules = expansion.config["dns"]["rules"].as_array().unwrap();
+        assert!(rules[0].get("server").is_none());
+        assert!(rules[1].get("server").is_none());
+        assert!(rules[1]["rules"][0].get("server").is_none());
+        assert_eq!(rules[2]["server"], "dns_direct");
     }
 }
