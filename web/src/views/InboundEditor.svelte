@@ -21,7 +21,12 @@
     typeOptions,
   } from '../data/inbounds.js';
   import { store } from '../data/store.svelte.js';
-  import { findReferencesToOutbound, findRulesUsingInbound } from '../data/templateDocument.js';
+  import {
+    TAG_NAMESPACES,
+    findReferencesToOutbound,
+    findRulesUsingInbound,
+    validateTagValue,
+  } from '../data/templateDocument.js';
   import { createStableKeyResolver } from '../data/listUtils.js';
   import Cable from 'lucide-svelte/icons/cable';
   import Waypoints from 'lucide-svelte/icons/waypoints';
@@ -56,19 +61,25 @@
   });
   let drawerProblem = $derived.by(() => {
     if (!drawer) return '';
-    return drawer.kind === 'inbound'
-      ? inboundDraftError(drawer.draft)
-      : endpointDraftError(drawer.draft);
-  });
-  let drawerHint = $derived.by(() => {
-    if (!drawer || drawerProblem) return '';
-    const tag = String(drawer.draft.tag || '').trim();
-    const items = drawer.kind === 'inbound' ? inboundItems : endpointItems;
-    const taken = items.some(
-      (item, index) => index !== drawer.index && String(item?.tag || '').trim() === tag,
+    const baseErr =
+      drawer.kind === 'inbound'
+        ? inboundDraftError(drawer.draft)
+        : endpointDraftError(drawer.draft);
+    if (baseErr) return baseErr;
+    const isInbound = drawer.kind === 'inbound';
+    const check = validateTagValue(
+      templateContent ||
+        store.selectedTemplate?.content || { inbounds: inboundItems, endpoints: endpointItems },
+      {
+        namespace: isInbound ? TAG_NAMESPACES.INBOUND : TAG_NAMESPACES.OUTBOUND,
+        section: isInbound ? 'inbounds' : 'endpoints',
+        index: drawer.mode === 'edit' ? drawer.index : -1,
+        nextTag: drawer.draft.tag,
+      },
     );
-    return taken ? '标签重复' : '';
+    return check.ok ? '' : check.error;
   });
+  let drawerHint = $derived('');
   let inboundTypeChoices = $derived(
     drawer?.kind === 'inbound' ? typeOptions(INBOUND_TYPES, drawer.draft.type) : [],
   );
@@ -113,11 +124,14 @@
   }
 
   function openEndpointCreate() {
+    const occupied = Array.from(
+      new Set([...outboundTags, ...endpointItems.map((item) => item?.tag).filter(Boolean)]),
+    );
     drawer = {
       kind: 'endpoint',
       mode: 'create',
       index: -1,
-      draft: createNewEndpointDraft(endpointItems.map((item) => item?.tag).filter(Boolean)),
+      draft: createNewEndpointDraft(occupied),
     };
     initialDraftJson = JSON.stringify(drawer.draft);
   }
@@ -136,19 +150,33 @@
     try {
       if (drawer.kind === 'inbound') {
         const item = applyInboundDraft(plain);
+        const rename =
+          drawer.mode === 'edit'
+            ? {
+                oldTag: String(inboundItems[drawer.index]?.tag || '').trim(),
+                nextTag: String(item.tag || '').trim(),
+              }
+            : null;
         const next = inboundItems.slice();
         if (drawer.mode === 'create') next.push(item);
         else next[drawer.index] = item;
         drawer = null;
-        onCommitInbounds(next);
+        onCommitInbounds(next, rename);
         return;
       }
       const item = applyEndpointDraft(plain);
+      const rename =
+        drawer.mode === 'edit'
+          ? {
+              oldTag: String(endpointItems[drawer.index]?.tag || '').trim(),
+              nextTag: String(item.tag || '').trim(),
+            }
+          : null;
       const next = endpointItems.slice();
       if (drawer.mode === 'create') next.push(item);
       else next[drawer.index] = item;
       drawer = null;
-      onCommitEndpoints(next);
+      onCommitEndpoints(next, rename);
     } catch {
       return;
     }

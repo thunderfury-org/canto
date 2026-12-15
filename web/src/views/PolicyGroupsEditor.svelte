@@ -1,6 +1,7 @@
 <script>
   import { createListKeyTracker } from '../data/listUtils.js';
   import MultiSelect from '../components/MultiSelect.svelte';
+  import TagRenameInput from '../components/TagRenameInput.svelte';
   import ArrowDown from 'lucide-svelte/icons/arrow-down';
   import ArrowUp from 'lucide-svelte/icons/arrow-up';
   import Lock from 'lucide-svelte/icons/lock';
@@ -19,7 +20,8 @@
     onRemoveDirect = null,
     onOutboundsChange = () => {},
     onUpdateField = () => {},
-    onUpdateDirectTag = () => {},
+    validateTag = null,
+    onRenameTag = null,
   } = $props();
 
   const directKeyTracker = createListKeyTracker('direct_outbound');
@@ -96,22 +98,24 @@
             >
               direct
             </span>
-            <div class="flex items-center gap-1.5 flex-1 min-w-0">
-              <label for="direct-outbound-tag-{dIdx}" class="text-slate-400 text-xs shrink-0"
+            <div class="flex items-start gap-1.5 flex-1 min-w-0">
+              <label for="direct-outbound-tag-{dIdx}" class="text-slate-400 text-xs shrink-0 pt-1"
                 >标签:</label
               >
-              <input
+              <TagRenameInput
                 id="direct-outbound-tag-{dIdx}"
                 name="directOutboundTag-{dIdx}"
-                type="text"
-                autocomplete="off"
-                spellcheck="false"
                 value={dItem.tag ?? ''}
-                oninput={(e) => onUpdateDirectTag(dItem, e.currentTarget.value)}
-                aria-label="直连出站标签"
+                ariaLabel="直连出站标签"
                 placeholder="直连…"
                 title="编辑直连出站标签"
-                class="field flex-1 px-2 py-1 text-xs font-mono font-medium"
+                inputClass="field w-full px-2 py-1 text-xs font-mono font-medium"
+                hasExternalCollision={collidingTags.includes(dItem.tag)}
+                validate={validateTag ? (nextTag) => validateTag(dItem, nextTag) : null}
+                onCommit={(nextTag) =>
+                  onRenameTag
+                    ? onRenameTag(dItem, nextTag)
+                    : (patchGroup(dItem, { tag: nextTag }), { ok: true })}
               />
             </div>
             {#if directList.length > 1 && onRemoveDirect}
@@ -160,18 +164,18 @@
             <tr class="hover:bg-slate-950/30 transition-colors align-top">
               <!-- Tag Name & Type -->
               <td class="py-2.5 px-3.5 space-y-1.5">
-                <input
-                  type="text"
+                <TagRenameInput
                   name="policyGroupTag-{pgIdx}"
-                  autocomplete="off"
-                  spellcheck="false"
                   value={pg.tag ?? ''}
-                  oninput={(e) => patchGroup(pg, { tag: e.currentTarget.value })}
-                  aria-label="策略组标签"
+                  ariaLabel="策略组标签"
                   placeholder="策略组标签…"
-                  class="field w-full px-2.5 py-1 text-xs font-semibold font-mono {hasCollision
-                    ? 'border-rose-700 text-rose-200'
-                    : ''}"
+                  inputClass="field w-full px-2.5 py-1 text-xs font-semibold font-mono"
+                  hasExternalCollision={hasCollision}
+                  validate={validateTag ? (nextTag) => validateTag(pg, nextTag) : null}
+                  onCommit={(nextTag) =>
+                    onRenameTag
+                      ? onRenameTag(pg, nextTag)
+                      : (patchGroup(pg, { tag: nextTag }), { ok: true })}
                 />
                 <select
                   name="policyGroupType-{pgIdx}"

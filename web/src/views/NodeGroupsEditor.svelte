@@ -12,6 +12,8 @@
     onAdd = () => {},
     onUpdate = () => {},
     onUpdateField = null,
+    validateTag = null,
+    onRenameTag = null,
     onRemove = () => {},
     onMove = () => {},
     onUpdatePattern = () => {},
@@ -205,6 +207,8 @@
           isExpanded={expandedKeys[key] ?? allExpanded}
           onToggleExpand={() => toggleSingleExpand(key)}
           onUpdateField={onUpdateField ? (patch) => onUpdateField(originalIndex, patch) : null}
+          validateTag={validateTag ? (nextTag) => validateTag(originalIndex, nextTag) : null}
+          onRenameTag={onRenameTag ? (nextTag) => onRenameTag(originalIndex, nextTag) : null}
           onRemove={() => handleRemove(originalIndex)}
           onMoveUp={() => handleMove(originalIndex, originalIndex - 1)}
           onMoveDown={() => handleMove(originalIndex, originalIndex + 1)}

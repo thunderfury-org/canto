@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/sv
 import MultiSelect from '../src/components/MultiSelect.svelte';
 import ConfirmModal from '../src/components/ConfirmModal.svelte';
 import Drawer from '../src/components/Drawer.svelte';
+import TagRenameInput from '../src/components/TagRenameInput.svelte';
 import TemplateEditor from '../src/views/TemplateEditor.svelte';
 import { store } from '../src/data/store.svelte.js';
 
@@ -166,5 +167,125 @@ describe('TemplateEditor create flow', () => {
       expect(store.selectedTemplateId).toBe('tpl_new_1');
     });
     expect(screen.queryByText(/lastSyncedTplId/)).toBeNull();
+  });
+});
+
+describe('TagRenameInput and TemplateEditor cascade rename', () => {
+  it('commits on Enter/blur, reverts on conflict, and restores on Escape', async () => {
+    const onCommit = vi.fn((nextTag) => {
+      if (nextTag.trim() === '已存在') {
+        return { ok: false, error: '标签「已存在」已存在' };
+      }
+      return { ok: true, nextTag: nextTag.trim() };
+    });
+
+    const { rerender } = render(TagRenameInput, {
+      props: {
+        value: '香港节点',
+        ariaLabel: '测试标签',
+        validate: (raw) =>
+          raw.trim() === '已存在'
+            ? { ok: false, error: '标签「已存在」已存在' }
+            : { ok: true, error: '' },
+        onCommit,
+      },
+    });
+
+    const input = screen.getByLabelText('测试标签');
+    await fireEvent.focus(input);
+    await fireEvent.input(input, { target: { value: '临时改动' } });
+    // Typing alone never commits
+    expect(onCommit).not.toHaveBeenCalled();
+
+    // Escape restores original tag without committing
+    await fireEvent.keyDown(input, { key: 'Escape' });
+    expect(input.value).toBe('香港节点');
+    expect(onCommit).not.toHaveBeenCalled();
+
+    // Conflict on blur reverts to original tag and shows notice
+    await fireEvent.focus(input);
+    await fireEvent.input(input, { target: { value: '已存在' } });
+    expect(screen.getByText('标签「已存在」已存在')).toBeInTheDocument();
+    await fireEvent.blur(input);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe('香港节点');
+    expect(screen.getByText('标签「已存在」已存在，已还原')).toBeInTheDocument();
+
+    // Valid rename commits on Enter and reflects updated controlled value
+    await fireEvent.focus(input);
+    await fireEvent.input(input, { target: { value: 'HK节点' } });
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onCommit).toHaveBeenCalledTimes(2);
+    expect(onCommit).toHaveBeenLastCalledWith('HK节点');
+    await rerender({
+      value: 'HK节点',
+      ariaLabel: '测试标签',
+      onCommit,
+    });
+    expect(input.value).toBe('HK节点');
+  });
+
+  it('cascades policy group rename across route/dns references and shows sync notice', async () => {
+    store.isAuthenticated = true;
+    store.templatesLoaded = true;
+    store.templateSubTab = 'policy_groups';
+    store.templates = [
+      {
+        id: 'tpl_cascade_1',
+        name: '联动测试模板',
+        description: '',
+        updatedAt: '2026-12-09T00:00:00Z',
+        content: {
+          node_groups: [{ tag: '香港节点', type: 'urltest', outbounds: ['{hk}'] }],
+          policy_groups: [
+            { tag: '直连', type: 'direct' },
+            { tag: 'AI', type: 'selector', outbounds: ['香港节点', '直连'], default: '香港节点' },
+          ],
+          rule_sets: [{ type: 'remote', tag: ['ai'], url: 'https://example.com/{tag}.srs' }],
+          route: {
+            final: 'AI',
+            rules: [{ rule_set: ['ai'], outbound: 'AI' }],
+          },
+          dns: {
+            final: 'dns_ai',
+            servers: [{ tag: 'dns_ai', type: 'https', server: '1.1.1.1', detour: 'AI' }],
+            rules: [],
+          },
+          inbounds: [],
+          endpoints: [],
+        },
+      },
+    ];
+    store.selectedTemplateId = 'tpl_cascade_1';
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify(store.templates), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      ),
+    );
+
+    render(TemplateEditor);
+
+    const policyTagInput = screen.getByLabelText('策略组标签');
+    await fireEvent.focus(policyTagInput);
+    await fireEvent.input(policyTagInput, { target: { value: 'OpenAI' } });
+    await fireEvent.keyDown(policyTagInput, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('已将「AI」重命名为「OpenAI」，同步更新 3 处引用'),
+      ).toBeInTheDocument();
+    });
+
+    const content = store.selectedTemplate.content;
+    expect(content.policy_groups[1].tag).toBe('OpenAI');
+    expect(content.route.final).toBe('OpenAI');
+    expect(content.route.rules[0].outbound).toBe('OpenAI');
+    expect(content.dns.servers[0].detour).toBe('OpenAI');
   });
 });
