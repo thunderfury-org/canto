@@ -46,7 +46,11 @@
     reorderRule,
     replaceRule,
   } from '../data/routeRules.js';
-  import { findRulesUsingDnsServer } from '../data/templateDocument.js';
+  import {
+    TAG_NAMESPACES,
+    findRulesUsingDnsServer,
+    validateTagValue,
+  } from '../data/templateDocument.js';
   import { flip } from 'svelte/animate';
   import { cubicOut } from 'svelte/easing';
   import { createStableKeyResolver, prefersReducedMotion } from '../data/listUtils.js';
@@ -61,7 +65,13 @@
   import GripVertical from 'lucide-svelte/icons/grip-vertical';
   import Pencil from 'lucide-svelte/icons/pencil';
 
-  let { dns = null, outboundTags = [], ruleTags = [], onCommit = () => {} } = $props();
+  let {
+    dns = null,
+    outboundTags = [],
+    ruleTags = [],
+    templateContent = null,
+    onCommit = () => {},
+  } = $props();
 
   let drawer = $state(null);
   let dragFrom = $state(-1);
@@ -136,15 +146,23 @@
   });
   let drawerProblem = $derived.by(() => {
     if (!drawer) return '';
-    if (drawer.kind === 'server') return serverDraftError(drawer.draft);
+    if (drawer.kind === 'server') {
+      const baseErr = serverDraftError(drawer.draft);
+      if (baseErr) return baseErr;
+      const check = validateTagValue(templateContent || { dns: { servers } }, {
+        namespace: TAG_NAMESPACES.DNS_SERVER,
+        section: 'dns.servers',
+        index: drawer.mode === 'edit' ? drawer.index : -1,
+        nextTag: drawer.draft.tag,
+      });
+      return check.ok ? '' : check.error;
+    }
     return dnsRuleDraftError(drawer.draft);
   });
   let drawerHint = $derived.by(() => {
     if (!drawer || drawerProblem) return '';
     if (drawer.kind === 'server') {
       const tag = String(drawer.draft.tag || '').trim();
-      const taken = servers.some((server, index) => index !== drawer.index && server?.tag === tag);
-      if (tag && taken) return '标签重复';
       if (drawer.draft.domainResolver && drawer.draft.domainResolver === tag)
         return '域名解析指向自身';
       if (missingTag(drawer.draft.detour, outboundTags))
@@ -242,12 +260,19 @@
       } catch {
         return;
       }
+      const rename =
+        drawer.mode === 'edit'
+          ? {
+              oldTag: String(servers[drawer.index]?.tag || '').trim(),
+              nextTag: String(server.tag || '').trim(),
+            }
+          : null;
       const next =
         drawer.mode === 'create'
           ? appendRule(servers, server)
           : replaceRule(servers, drawer.index, server);
       drawer = null;
-      onCommit(withDnsServers(baseDns(), next));
+      onCommit(withDnsServers(baseDns(), next), rename);
       return;
     }
 
@@ -266,7 +291,10 @@
   async function removeServer(index) {
     const server = servers[index];
     const serverTag = server?.tag || '';
-    const refs = findRulesUsingDnsServer(serverTag, baseDns());
+    const refs = findRulesUsingDnsServer(
+      serverTag,
+      templateContent || store.selectedTemplate?.content || { dns: baseDns() },
+    );
     const impacts =
       refs.length > 0
         ? {

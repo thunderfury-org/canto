@@ -1,4 +1,27 @@
 import { cloneJson } from './jsonUtils.js';
+import {
+  TAG_NAMESPACES,
+  collectNamespaceTags,
+  countNamespaceTag,
+  findTagReferences,
+  nextUniqueNamespaceTag,
+  renameTemplateTag,
+  rewriteTagReferences,
+  validateTagRename,
+  validateTagValue,
+} from './templateTagRefs.js';
+
+export {
+  TAG_NAMESPACES,
+  collectNamespaceTags,
+  countNamespaceTag,
+  findTagReferences,
+  nextUniqueNamespaceTag,
+  renameTemplateTag,
+  rewriteTagReferences,
+  validateTagRename,
+  validateTagValue,
+};
 
 // Leading (?i) is not stored. Preview and expand.rs both match case-insensitively.
 
@@ -192,7 +215,12 @@ export function addNodeGroup(content, item = null) {
   const next = cloneJson(content);
   if (!Array.isArray(next.node_groups)) next.node_groups = [];
   const defaultItem = item || {
-    tag: `新节点分组 ${next.node_groups.length + 1}`,
+    tag: nextUniqueNamespaceTag(
+      next,
+      TAG_NAMESPACES.OUTBOUND,
+      '新节点分组 ',
+      next.node_groups.length + 1,
+    ),
     type: 'urltest',
     outbounds: ['{.*}'],
   };
@@ -220,7 +248,7 @@ export function addPolicyGroup(content, item = null) {
     const directTag = next.policy_groups.find((g) => g && g.type === 'direct')?.tag || '';
     const firstCand = next.node_groups?.[0]?.tag || directTag || next.endpoints?.[0]?.tag || '';
     defaultItem = {
-      tag: `新策略组 ${userCount + 1}`,
+      tag: nextUniqueNamespaceTag(next, TAG_NAMESPACES.OUTBOUND, '新策略组 ', userCount + 1),
       type: 'selector',
       outbounds: firstCand ? [firstCand] : [],
       ...(firstCand ? { default: firstCand } : {}),
@@ -493,43 +521,7 @@ export function findPolicyGroupsUsingNodeGroup(nodeGroupTag, content) {
 }
 
 export function findReferencesToOutbound(targetTag, content) {
-  const tag = typeof targetTag === 'string' ? targetTag.trim() : '';
-  if (!tag || !content || typeof content !== 'object') return [];
-  const refs = [];
-
-  for (const pg of Array.isArray(content.policy_groups) ? content.policy_groups : []) {
-    if (pg && Array.isArray(pg.outbounds) && pg.outbounds.includes(tag)) {
-      refs.push(`出站策略组「${pg.tag || '未命名策略组'}」`);
-    }
-  }
-
-  const routeRules = Array.isArray(content.route?.rules) ? content.route.rules : [];
-  routeRules.forEach((rule, idx) => {
-    if (rule?.outbound === tag) {
-      refs.push(`第 ${idx + 1} 条分流规则`);
-    }
-  });
-
-  if (content.route?.final === tag) {
-    refs.push('路由兜底默认出站 (route.final)');
-  }
-
-  const dnsServers = Array.isArray(content.dns?.servers) ? content.dns.servers : [];
-  dnsServers.forEach((server) => {
-    if (server?.detour === tag) {
-      refs.push(`DNS 服务器「${server.tag || '未命名'}」的出站链路`);
-    }
-  });
-
-  const ruleSourcesList = Array.isArray(content.rule_sets) ? content.rule_sets : [];
-  ruleSourcesList.forEach((rs, idx) => {
-    if (rs?.http_client?.detour === tag) {
-      const firstTag = ruleTagList(rs.tag)[0] || `第 ${idx + 1} 个规则源`;
-      refs.push(`规则源「${rs.name || firstTag}」下载出站`);
-    }
-  });
-
-  return refs;
+  return findTagReferences(content, TAG_NAMESPACES.OUTBOUND, targetTag);
 }
 
 export function findRulesUsingPolicyGroup(policyGroupTag, content) {
@@ -537,25 +529,7 @@ export function findRulesUsingPolicyGroup(policyGroupTag, content) {
 }
 
 export function findRulesUsingInbound(inboundTag, content) {
-  const tag = typeof inboundTag === 'string' ? inboundTag.trim() : '';
-  if (!tag || !content || typeof content !== 'object') return [];
-  const refs = [];
-
-  const seenIndices = new Set();
-  walkRules(content.route?.rules, (rule, idx) => {
-    if (seenIndices.has(idx)) return;
-    const inbounds = Array.isArray(rule?.inbound)
-      ? rule.inbound
-      : typeof rule?.inbound === 'string'
-        ? [rule.inbound]
-        : [];
-    if (inbounds.includes(tag)) {
-      seenIndices.add(idx);
-      refs.push(`第 ${idx + 1} 条分流规则`);
-    }
-  });
-
-  return refs;
+  return findTagReferences(content, TAG_NAMESPACES.INBOUND, inboundTag);
 }
 
 export function domainResolverServerTag(val) {
@@ -567,66 +541,11 @@ export function domainResolverServerTag(val) {
 }
 
 export function findRulesUsingDnsServer(serverTag, content) {
-  const tag = typeof serverTag === 'string' ? serverTag.trim() : '';
-  if (!tag || !content || typeof content !== 'object') return [];
-  const refs = [];
-
-  if (content.dns?.final === tag) {
-    refs.push('默认 DNS (dns.final)');
-  }
-
-  const dnsRules = Array.isArray(content.dns?.rules) ? content.dns.rules : [];
-  dnsRules.forEach((rule, idx) => {
-    if (rule?.server === tag) {
-      refs.push(`第 ${idx + 1} 条 DNS 规则`);
-    }
-  });
-
-  const dnsServers = Array.isArray(content.dns?.servers) ? content.dns.servers : [];
-  dnsServers.forEach((server) => {
-    if (server?.tag !== tag) {
-      if (server?.detour === tag) {
-        refs.push(`DNS 服务器「${server.tag || '未命名'}」的出站连接`);
-      }
-      if (domainResolverServerTag(server?.domain_resolver) === tag) {
-        refs.push(`DNS 服务器「${server.tag || '未命名'}」的上游解析器`);
-      }
-    }
-  });
-
-  if (domainResolverServerTag(content.route?.default_domain_resolver) === tag) {
-    refs.push('路由默认域名解析器 (default_domain_resolver)');
-  }
-
-  const routeRules = Array.isArray(content.route?.rules) ? content.route.rules : [];
-  routeRules.forEach((rule, idx) => {
-    if (rule?.action === 'resolve' && rule?.server === tag) {
-      refs.push(`第 ${idx + 1} 条路由分流规则 (resolve)`);
-    }
-  });
-
-  return refs;
+  return findTagReferences(content, TAG_NAMESPACES.DNS_SERVER, serverTag);
 }
 
 export function findRulesUsingRuleTag(ruleTag, content) {
-  const tag = typeof ruleTag === 'string' ? ruleTag.trim() : '';
-  if (!tag || !content || typeof content !== 'object') return [];
-  const refs = [];
-  const seenRoute = new Set();
-  walkRules(content.route?.rules, (rule, idx) => {
-    if (!seenRoute.has(idx) && ruleTagList(rule?.rule_set).includes(tag)) {
-      seenRoute.add(idx);
-      refs.push(`第 ${idx + 1} 条路由规则`);
-    }
-  });
-  const seenDns = new Set();
-  walkRules(content.dns?.rules, (rule, idx) => {
-    if (!seenDns.has(idx) && ruleTagList(rule?.rule_set).includes(tag)) {
-      seenDns.add(idx);
-      refs.push(`第 ${idx + 1} 条 DNS 规则`);
-    }
-  });
-  return refs;
+  return findTagReferences(content, TAG_NAMESPACES.RULE_SET, ruleTag);
 }
 
 export function validateTemplateContentLocal(content) {

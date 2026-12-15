@@ -3,12 +3,14 @@
   import { store } from '../data/store.svelte.js';
   import { getEffectiveNodes } from '../data/sourceDraft.js';
   import {
+    TAG_NAMESPACES,
     addNodeGroup,
     addPolicyGroup,
     collidingRuleTags,
+    countNamespaceTag,
     definedRuleTags,
-    findPolicyGroupsUsingNodeGroup,
     findProfilesUsingTemplate,
+    findReferencesToOutbound,
     findRulesUsingPolicyGroup,
     moveNodeGroup,
     moveUserPolicyGroup,
@@ -16,8 +18,11 @@
     referencedRuleTags,
     removeNodeGroup,
     removePolicyGroup as removePolicyGroupDoc,
+    renameTemplateTag,
+    rewriteTagReferences,
     updateNodeGroupField,
     updatePolicyGroupField,
+    validateTagRename,
     validateTemplateContentLocal,
     writeNodeGroupPattern,
   } from '../data/templateDocument.js';
@@ -57,6 +62,35 @@
   let previewError = $state('');
   let previewResult = $state(null);
   let ruleSetInlineErrors = $state([]);
+  let renameNotice = $state('');
+  let renameNoticeTimer = null;
+
+  function clearRenameNotice() {
+    renameNotice = '';
+    if (renameNoticeTimer) {
+      clearTimeout(renameNoticeTimer);
+      renameNoticeTimer = null;
+    }
+  }
+
+  function showRenameNotice(res) {
+    if (!res || !res.updatedCount || res.updatedCount <= 0) return;
+    clearRenameNotice();
+    renameNotice = `已将「${res.oldTag}」重命名为「${res.nextTag}」，同步更新 ${res.updatedCount} 处引用`;
+    renameNoticeTimer = setTimeout(() => {
+      renameNotice = '';
+      renameNoticeTimer = null;
+    }, 4000);
+  }
+
+  $effect(() => {
+    return () => {
+      if (renameNoticeTimer) {
+        clearTimeout(renameNoticeTimer);
+        renameNoticeTimer = null;
+      }
+    };
+  });
 
   $effect(() => {
     if (previewOpen) {
@@ -90,6 +124,7 @@
     store.templateSaveError = '';
     saveError = '';
     savedNotice = false;
+    clearRenameNotice();
     if (!id) {
       store.navigate('templates', {});
       return;
@@ -167,6 +202,7 @@
     discarding = true;
     saveError = '';
     savedNotice = false;
+    clearRenameNotice();
     await store.discardTemplate(store.selectedTemplateId);
     discarding = false;
   }
@@ -364,6 +400,37 @@
     triggerUpdate();
   }
 
+  function validatePolicyGroupTag(targetPg, nextTag) {
+    const tpl = store.selectedTemplate;
+    const idx = tpl?.content?.policy_groups?.indexOf(targetPg) ?? -1;
+    if (idx === -1) return { ok: true, error: '' };
+    return validateTagRename(tpl.content, {
+      namespace: TAG_NAMESPACES.OUTBOUND,
+      section: 'policy_groups',
+      index: idx,
+      nextTag,
+    });
+  }
+
+  function handleRenamePolicyGroup(targetPg, nextTag) {
+    const tpl = store.selectedTemplate;
+    const idx = tpl?.content?.policy_groups?.indexOf(targetPg) ?? -1;
+    if (idx === -1) return { ok: false, error: '目标策略组不存在' };
+    const res = renameTemplateTag(tpl.content, {
+      namespace: TAG_NAMESPACES.OUTBOUND,
+      section: 'policy_groups',
+      index: idx,
+      nextTag,
+    });
+    if (!res.ok) return res;
+    if (res.changed) {
+      tpl.content = res.content;
+      triggerUpdate();
+      showRenameNotice(res);
+    }
+    return res;
+  }
+
   function movePolicyGroupItem(fromIndex, toIndex) {
     const tpl = store.selectedTemplate;
     if (!tpl?.content) return;
@@ -437,16 +504,45 @@
     triggerUpdate();
   }
 
+  function validateNodeGroupTag(idx, nextTag) {
+    const tpl = store.selectedTemplate;
+    if (!tpl?.content?.node_groups?.[idx]) return { ok: true, error: '' };
+    return validateTagRename(tpl.content, {
+      namespace: TAG_NAMESPACES.OUTBOUND,
+      section: 'node_groups',
+      index: idx,
+      nextTag,
+    });
+  }
+
+  function handleRenameNodeGroup(idx, nextTag) {
+    const tpl = store.selectedTemplate;
+    if (!tpl?.content?.node_groups?.[idx]) return { ok: false, error: '目标节点分组不存在' };
+    const res = renameTemplateTag(tpl.content, {
+      namespace: TAG_NAMESPACES.OUTBOUND,
+      section: 'node_groups',
+      index: idx,
+      nextTag,
+    });
+    if (!res.ok) return res;
+    if (res.changed) {
+      tpl.content = res.content;
+      triggerUpdate();
+      showRenameNotice(res);
+    }
+    return res;
+  }
+
   async function handleRemoveNodeGroup(idx) {
     const tpl = store.selectedTemplate;
     const group = tpl?.content?.node_groups?.[idx];
-    const parentGroups = findPolicyGroupsUsingNodeGroup(group?.tag, tpl?.content);
+    const refs = findReferencesToOutbound(group?.tag, tpl?.content);
     const impacts =
-      parentGroups.length > 0
+      refs.length > 0
         ? {
-            title: `被以下 ${parentGroups.length} 个出站策略组包含`,
-            items: parentGroups,
-            warning: '删除后这些策略组中将失去该节点分组！',
+            title: '正被以下策略与规则引用',
+            items: refs,
+            warning: '删除后这些引用将失效，保存前需手动修正！',
           }
         : null;
     const ok = await store.confirm({
@@ -470,11 +566,29 @@
     triggerUpdate();
   }
 
-  function commitDns(nextDns) {
+  function applyDrawerRename(previousContent, nextContent, namespace, rename) {
+    if (!rename?.oldTag || !rename?.nextTag || rename.oldTag === rename.nextTag) {
+      return nextContent;
+    }
+    const oldOccurrences = countNamespaceTag(previousContent, namespace, rename.oldTag);
+    if (oldOccurrences !== 1) return nextContent;
+    const rewritten = rewriteTagReferences(nextContent, namespace, rename.oldTag, rename.nextTag);
+    if (rewritten.updatedCount > 0) {
+      showRenameNotice({
+        oldTag: rename.oldTag,
+        nextTag: rename.nextTag,
+        updatedCount: rewritten.updatedCount,
+      });
+    }
+    return rewritten.content;
+  }
+
+  function commitDns(nextDns, rename = null) {
     const tpl = store.selectedTemplate;
     if (!tpl) return;
-    if (!tpl.content) tpl.content = {};
-    tpl.content.dns = nextDns;
+    const prev = tpl.content || {};
+    const draftContent = { ...prev, dns: nextDns };
+    tpl.content = applyDrawerRename(prev, draftContent, TAG_NAMESPACES.DNS_SERVER, rename);
     triggerUpdate();
   }
 
@@ -486,19 +600,21 @@
     triggerUpdate();
   }
 
-  function commitInbounds(nextInbounds) {
+  function commitInbounds(nextInbounds, rename = null) {
     const tpl = store.selectedTemplate;
     if (!tpl) return;
-    if (!tpl.content) tpl.content = {};
-    tpl.content.inbounds = nextInbounds;
+    const prev = tpl.content || {};
+    const draftContent = { ...prev, inbounds: nextInbounds };
+    tpl.content = applyDrawerRename(prev, draftContent, TAG_NAMESPACES.INBOUND, rename);
     triggerUpdate();
   }
 
-  function commitEndpoints(nextEndpoints) {
+  function commitEndpoints(nextEndpoints, rename = null) {
     const tpl = store.selectedTemplate;
     if (!tpl) return;
-    if (!tpl.content) tpl.content = {};
-    tpl.content.endpoints = nextEndpoints;
+    const prev = tpl.content || {};
+    const draftContent = { ...prev, endpoints: nextEndpoints };
+    tpl.content = applyDrawerRename(prev, draftContent, TAG_NAMESPACES.OUTBOUND, rename);
     triggerUpdate();
   }
 
@@ -680,6 +796,26 @@
           </div>
         </div>
       </div>
+
+      {#if renameNotice}
+        <div
+          aria-live="polite"
+          class="px-3 py-2 bg-emerald-950/40 border border-emerald-800/50 rounded text-xs text-emerald-300 flex items-center justify-between gap-2"
+        >
+          <div class="flex items-center gap-1.5 min-w-0">
+            <Check size={13} class="shrink-0" aria-hidden="true" />
+            <span class="truncate">{renameNotice}</span>
+          </div>
+          <button
+            type="button"
+            onclick={clearRenameNotice}
+            class="text-emerald-400/80 hover:text-emerald-200 p-0.5 rounded shrink-0 cursor-pointer"
+            aria-label="关闭同步提示"
+          >
+            <X size={12} aria-hidden="true" />
+          </button>
+        </div>
+      {/if}
 
       {#if localErrors.length > 0}
         <div
@@ -865,6 +1001,8 @@
               onAdd={handleAddNodeGroup}
               onUpdate={triggerUpdate}
               onUpdateField={handleUpdateNodeGroupField}
+              validateTag={validateNodeGroupTag}
+              onRenameTag={handleRenameNodeGroup}
               onRemove={handleRemoveNodeGroup}
               onMove={moveNodeGroupItem}
               onUpdatePattern={updateNodeGroupPattern}
@@ -883,7 +1021,8 @@
               onRemoveDirect={handleRemovePolicyGroup}
               onOutboundsChange={handlePolicyGroupOutboundsChange}
               onUpdateField={handleUpdatePolicyGroupField}
-              onUpdateDirectTag={(dItem, tag) => handleUpdatePolicyGroupField(dItem, { tag })}
+              validateTag={validatePolicyGroupTag}
+              onRenameTag={handleRenamePolicyGroup}
             />
           {/if}
 
@@ -894,6 +1033,7 @@
               {referencedRuleTagSet}
               {collidingRuleTagSet}
               onChange={triggerUpdate}
+              onRenameNotice={showRenameNotice}
               onInlineErrorsChange={(errs) => {
                 ruleSetInlineErrors = errs;
               }}
@@ -917,6 +1057,7 @@
               dns={store.selectedTemplate.content?.dns}
               outboundTags={availableRouteOutboundTags}
               ruleTags={allDefinedRuleTags}
+              templateContent={store.selectedTemplate.content}
               onCommit={commitDns}
             />
           {/if}

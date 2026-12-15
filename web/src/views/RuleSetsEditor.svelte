@@ -3,6 +3,7 @@
   import { store } from '../data/store.svelte.js';
   import { createStableKeyResolver } from '../data/listUtils.js';
   import {
+    TAG_NAMESPACES,
     allRemoteRuleSetsOmitHttpClient,
     clearRuleSourceTags,
     collectRuleSourceImpacts,
@@ -12,13 +13,16 @@
     isRuleTagSelected,
     parseInlineRuleSetJson,
     removeRuleSourceTag,
+    renameTemplateTag,
     ruleSourceDetour,
     ruleTagList,
     setRuleSourceType,
     toggleRuleSourceTag,
     updateRuleSourceField,
+    validateTagRename,
     writeRuleSourceDetour,
   } from '../data/templateDocument.js';
+  import TagRenameInput from '../components/TagRenameInput.svelte';
   import Plus from 'lucide-svelte/icons/plus';
   import Trash2 from 'lucide-svelte/icons/trash-2';
   import AlertCircle from 'lucide-svelte/icons/alert-circle';
@@ -39,6 +43,7 @@
     collidingRuleTagSet = new Set(),
     onChange = () => {},
     onInlineErrorsChange = () => {},
+    onRenameNotice = () => {},
   } = $props();
 
   const fallbackPresets = [
@@ -467,6 +472,31 @@
     onChange();
   }
 
+  function validateRuleSetTag(pIdx, nextTag) {
+    return validateTagRename(content, {
+      namespace: TAG_NAMESPACES.RULE_SET,
+      section: 'rule_sets',
+      index: pIdx,
+      nextTag,
+    });
+  }
+
+  function commitRuleSetTagRename(pIdx, nextTag) {
+    const res = renameTemplateTag(content, {
+      namespace: TAG_NAMESPACES.RULE_SET,
+      section: 'rule_sets',
+      index: pIdx,
+      nextTag,
+    });
+    if (!res.ok) return res;
+    if (res.changed) {
+      content = res.content;
+      onChange();
+      onRenameNotice(res);
+    }
+    return res;
+  }
+
   function toggleProviderTag(pIdx, rawTag) {
     if (!content) return;
     commitRuleSourceEdit(toggleRuleSourceTag(content, pIdx, rawTag));
@@ -708,18 +738,15 @@
                   <label for="rule-local-tag-{pIdx}" class="text-[11px] text-slate-400 block"
                     >规则集 Tag</label
                   >
-                  <input
+                  <TagRenameInput
                     id="rule-local-tag-{pIdx}"
-                    type="text"
-                    autocomplete="off"
-                    spellcheck="false"
                     value={typeof p.tag === 'string' ? p.tag : tagsList[0] || ''}
-                    oninput={(e) => {
-                      p.tag = e.currentTarget.value;
-                      onChange();
-                    }}
+                    ariaLabel="本地规则集 Tag"
                     placeholder="例如: custom-local…"
-                    class="field w-full px-2.5 py-1 text-xs font-mono"
+                    inputClass="field w-full px-2.5 py-1 text-xs font-mono"
+                    hasExternalCollision={providerCollisions.length > 0}
+                    validate={(nextTag) => validateRuleSetTag(pIdx, nextTag)}
+                    onCommit={(nextTag) => commitRuleSetTagRename(pIdx, nextTag)}
                   />
                 </div>
                 <div class="md:col-span-2 space-y-1">
@@ -762,18 +789,15 @@
                   <label for="rule-inline-tag-{pIdx}" class="text-[11px] text-slate-400 block"
                     >规则集 Tag</label
                   >
-                  <input
+                  <TagRenameInput
                     id="rule-inline-tag-{pIdx}"
-                    type="text"
-                    autocomplete="off"
-                    spellcheck="false"
                     value={typeof p.tag === 'string' ? p.tag : tagsList[0] || ''}
-                    oninput={(e) => {
-                      p.tag = e.currentTarget.value;
-                      onChange();
-                    }}
+                    ariaLabel="内联规则集 Tag"
                     placeholder="例如: custom-inline…"
-                    class="field w-full px-2.5 py-1 text-xs font-mono"
+                    inputClass="field w-full px-2.5 py-1 text-xs font-mono"
+                    hasExternalCollision={providerCollisions.length > 0}
+                    validate={(nextTag) => validateRuleSetTag(pIdx, nextTag)}
+                    onCommit={(nextTag) => commitRuleSetTagRename(pIdx, nextTag)}
                   />
                 </div>
                 <div class="space-y-1">

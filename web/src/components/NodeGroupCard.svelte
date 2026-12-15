@@ -13,6 +13,7 @@
     matchNodeTags,
     NODE_GROUP_REGEX_PRESETS,
   } from '../data/templateDocument.js';
+  import TagRenameInput from './TagRenameInput.svelte';
 
   let {
     group,
@@ -22,6 +23,8 @@
     isExpanded = false,
     onToggleExpand = () => {},
     onUpdateField = () => {},
+    validateTag = null,
+    onRenameTag = null,
     onRemove = () => {},
     onMoveUp = () => {},
     onMoveDown = () => {},
@@ -205,16 +208,16 @@
           <label class="block text-xs font-medium text-slate-400" for="node-tag-{index}">
             分组名称
           </label>
-          <input
+          <TagRenameInput
             id="node-tag-{index}"
             name="nodeGroupTag-{index}"
-            type="text"
-            autocomplete="off"
-            spellcheck="false"
             value={group.tag ?? ''}
-            oninput={(e) => patchField({ tag: e.currentTarget.value })}
+            ariaLabel="分组名称"
             placeholder="分组名称，如：香港节点…"
-            class="field w-full px-2.5 py-1.5 text-xs font-mono font-semibold"
+            inputClass="field w-full px-2.5 py-1.5 text-xs font-mono font-semibold"
+            validate={validateTag}
+            onCommit={(nextTag) =>
+              onRenameTag ? onRenameTag(nextTag) : (patchField({ tag: nextTag }), { ok: true })}
           />
         </div>
 
