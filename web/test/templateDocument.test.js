@@ -479,3 +479,38 @@ test('addNodeGroup, addPolicyGroup, whitespace tolerance, and rule-set pure help
   assert.equal(parseInlineRuleSetJson('{').ok, false);
   assert.deepEqual(collectRuleSourceImpacts(['cn'], base), ['cn: 第 1 条路由规则']);
 });
+
+test('validateTemplateContentLocal treats empty dns server detour as unset and rejects whitespace or missing targets', () => {
+  const withEmptyDetour = {
+    policy_groups: [{ tag: '直连', type: 'direct' }],
+    dns: {
+      servers: [
+        {
+          tag: 'dns_direct',
+          type: 'https',
+          server: 'doh.pub',
+          domain_resolver: 'dns_resolver',
+          detour: '',
+        },
+        { tag: 'dns_resolver', type: 'udp', server: '223.5.5.5', detour: null },
+      ],
+    },
+  };
+  assert.deepEqual(validateTemplateContentLocal(withEmptyDetour), []);
+
+  const withWhitespaceDetour = {
+    policy_groups: [{ tag: '直连', type: 'direct' }],
+    dns: {
+      servers: [{ tag: 'dns_direct', type: 'local', detour: '   ' }],
+    },
+  };
+  assert.ok(validateTemplateContentLocal(withWhitespaceDetour).some((e) => e.includes('detour')));
+
+  const withMissingDetour = {
+    policy_groups: [{ tag: '直连', type: 'direct' }],
+    dns: {
+      servers: [{ tag: 'dns_direct', type: 'local', detour: 'MISSING' }],
+    },
+  };
+  assert.ok(validateTemplateContentLocal(withMissingDetour).some((e) => e.includes('MISSING')));
+});

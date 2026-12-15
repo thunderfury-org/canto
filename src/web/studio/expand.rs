@@ -177,6 +177,23 @@ pub fn expand_profile(template_content: &Value, nodes: &[Value]) -> Expansion {
         obj.remove("node_groups");
         obj.insert("outbounds".to_string(), Value::Array(assembled_outbounds));
 
+        if let Some(servers) = obj
+            .get_mut("dns")
+            .and_then(Value::as_object_mut)
+            .and_then(|dns| dns.get_mut("servers"))
+            .and_then(Value::as_array_mut)
+        {
+            for server in servers {
+                if let Some(server_obj) = server.as_object_mut()
+                    && server_obj
+                        .get("detour")
+                        .is_some_and(|v| v.is_null() || v.as_str() == Some(""))
+                {
+                    server_obj.remove("detour");
+                }
+            }
+        }
+
         if let Some(mut rule_sets_val) = obj.remove("rule_sets") {
             let mut has_rule_sets = false;
             if let Some(rule_sets_arr) = rule_sets_val.as_array_mut() {
@@ -585,5 +602,42 @@ mod tests {
         assert_eq!(expansion.config["outbounds"][0]["type"], "selector");
         assert_eq!(expansion.config["outbounds"][1]["type"], "urltest");
         assert_eq!(expansion.config["outbounds"][2]["type"], "direct");
+    }
+
+    #[test]
+    fn test_strips_empty_dns_server_detour() {
+        let template = json!({
+            "policy_groups": [
+                { "type": "direct", "tag": "直连" }
+            ],
+            "dns": {
+                "servers": [
+                    {
+                        "tag": "dns_direct",
+                        "type": "https",
+                        "server": "doh.pub",
+                        "domain_resolver": "dns_resolver",
+                        "detour": ""
+                    },
+                    {
+                        "tag": "dns_resolver",
+                        "type": "udp",
+                        "server": "223.5.5.5",
+                        "detour": null
+                    },
+                    {
+                        "tag": "dns_kept",
+                        "type": "https",
+                        "server": "1.1.1.1",
+                        "detour": "直连"
+                    }
+                ]
+            }
+        });
+        let expansion = expand_profile(&template, &[]);
+        let servers = expansion.config["dns"]["servers"].as_array().unwrap();
+        assert!(servers[0].get("detour").is_none());
+        assert!(servers[1].get("detour").is_none());
+        assert_eq!(servers[2]["detour"], "直连");
     }
 }

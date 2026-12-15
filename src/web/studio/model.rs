@@ -972,7 +972,7 @@ fn validate_dns(
                 let Some(detour) = detour_val.as_str() else {
                     return Err(format!("dns server '{tag}' detour must be a string"));
                 };
-                if detour.trim().is_empty() || !outbound_targets.contains(detour) {
+                if !detour.is_empty() && !outbound_targets.contains(detour) {
                     return Err(format!(
                         "dns server '{tag}' detour references undefined outbound '{detour}'"
                     ));
@@ -2084,5 +2084,49 @@ mod tests {
             }
         });
         assert!(validate_template_content(&padded_outbound).is_err());
+    }
+
+    #[test]
+    fn test_validates_dns_server_detour() {
+        let empty_detour = serde_json::json!({
+            "policy_groups": [{ "type": "direct", "tag": "直连" }],
+            "dns": {
+                "servers": [
+                    {
+                        "tag": "dns_direct",
+                        "type": "https",
+                        "server": "doh.pub",
+                        "domain_resolver": "dns_resolver",
+                        "detour": ""
+                    },
+                    { "tag": "dns_resolver", "type": "udp", "server": "223.5.5.5" }
+                ]
+            }
+        });
+        assert!(validate_template_content(&empty_detour).is_ok());
+
+        let null_detour = serde_json::json!({
+            "policy_groups": [{ "type": "direct", "tag": "直连" }],
+            "dns": {
+                "servers": [{ "tag": "dns_direct", "type": "local", "detour": null }]
+            }
+        });
+        assert!(validate_template_content(&null_detour).is_ok());
+
+        let whitespace_detour = serde_json::json!({
+            "policy_groups": [{ "type": "direct", "tag": "直连" }],
+            "dns": {
+                "servers": [{ "tag": "dns_direct", "type": "local", "detour": "   " }]
+            }
+        });
+        assert!(validate_template_content(&whitespace_detour).is_err());
+
+        let undefined_detour = serde_json::json!({
+            "policy_groups": [{ "type": "direct", "tag": "直连" }],
+            "dns": {
+                "servers": [{ "tag": "dns_direct", "type": "local", "detour": "MISSING" }]
+            }
+        });
+        assert!(validate_template_content(&undefined_detour).is_err());
     }
 }
