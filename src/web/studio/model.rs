@@ -1046,18 +1046,23 @@ fn validate_dns(
                     return Err("dns rule with action 'predefined' requires 'rcode'".to_string());
                 }
             }
+            let needs_server = action.is_none() || action == Some("route");
             if let Some(server_val) = rule_obj.get("server")
                 && !server_val.is_null()
             {
                 let Some(server_tag) = server_val.as_str() else {
                     return Err("dns rule server must be a string".to_string());
                 };
-                if server_tag.trim().is_empty() || !dns_server_tags.contains(server_tag) {
+                if server_tag.is_empty() {
+                    if needs_server {
+                        return Err("dns rule must specify a target server".to_string());
+                    }
+                } else if !dns_server_tags.contains(server_tag) {
                     return Err(format!(
                         "dns rule references undefined dns server '{server_tag}'"
                     ));
                 }
-            } else if action.is_none() || action == Some("route") {
+            } else if needs_server {
                 return Err("dns rule must specify a target server".to_string());
             }
             Ok(())
@@ -2128,5 +2133,65 @@ mod tests {
             }
         });
         assert!(validate_template_content(&undefined_detour).is_err());
+    }
+
+    #[test]
+    fn test_validates_dns_rule_server_with_non_route_actions() {
+        let empty_server_on_predefined = serde_json::json!({
+            "policy_groups": [{ "type": "direct", "tag": "直连" }],
+            "dns": {
+                "servers": [{ "tag": "dns_direct", "type": "local" }],
+                "rules": [
+                    {
+                        "domain_keyword": ["_dns-sd._udp"],
+                        "action": "predefined",
+                        "rcode": "NXDOMAIN",
+                        "server": ""
+                    },
+                    {
+                        "domain": ["ads.example"],
+                        "action": "reject",
+                        "server": null
+                    }
+                ]
+            }
+        });
+        assert!(validate_template_content(&empty_server_on_predefined).is_ok());
+
+        let empty_server_on_route = serde_json::json!({
+            "policy_groups": [{ "type": "direct", "tag": "直连" }],
+            "dns": {
+                "servers": [{ "tag": "dns_direct", "type": "local" }],
+                "rules": [{ "domain": ["example.com"], "server": "" }]
+            }
+        });
+        assert!(validate_template_content(&empty_server_on_route).is_err());
+
+        let empty_server_on_explicit_route = serde_json::json!({
+            "policy_groups": [{ "type": "direct", "tag": "直连" }],
+            "dns": {
+                "servers": [{ "tag": "dns_direct", "type": "local" }],
+                "rules": [{ "domain": ["example.com"], "action": "route", "server": "" }]
+            }
+        });
+        assert!(validate_template_content(&empty_server_on_explicit_route).is_err());
+
+        let whitespace_server_on_predefined = serde_json::json!({
+            "policy_groups": [{ "type": "direct", "tag": "直连" }],
+            "dns": {
+                "servers": [{ "tag": "dns_direct", "type": "local" }],
+                "rules": [{ "action": "predefined", "rcode": "NXDOMAIN", "server": "   " }]
+            }
+        });
+        assert!(validate_template_content(&whitespace_server_on_predefined).is_err());
+
+        let undefined_server_on_predefined = serde_json::json!({
+            "policy_groups": [{ "type": "direct", "tag": "直连" }],
+            "dns": {
+                "servers": [{ "tag": "dns_direct", "type": "local" }],
+                "rules": [{ "action": "predefined", "rcode": "NXDOMAIN", "server": "MISSING" }]
+            }
+        });
+        assert!(validate_template_content(&undefined_server_on_predefined).is_err());
     }
 }
