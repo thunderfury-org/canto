@@ -5,6 +5,9 @@
   import Plus from 'lucide-svelte/icons/plus';
   import Search from 'lucide-svelte/icons/search';
   import X from 'lucide-svelte/icons/x';
+  import Zap from 'lucide-svelte/icons/zap';
+  import MousePointerClick from 'lucide-svelte/icons/mouse-pointer-click';
+  import AlertCircle from 'lucide-svelte/icons/alert-circle';
 
   let {
     nodeGroups = [],
@@ -108,14 +111,14 @@
 
 <div class="space-y-3.5">
   <!-- Header bar with description & Add button -->
-  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-1">
+  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-0.5">
     <div class="text-xs text-slate-400">
-      节点分组用于从节点源中通过正则表达式筛选并聚合代理节点，支持自动测速优选与手动选择（当前基于全部可用节点源汇总预览）。
+      通过正则表达式从节点源动态筛选并聚合节点，支持自动测速优选与手动切换（基于当前全部可用节点源汇总预览）。
     </div>
     <button
       type="button"
       onclick={handleAdd}
-      class="btn btn-secondary shrink-0 self-start sm:self-auto"
+      class="btn btn-secondary btn-cta shrink-0 self-start sm:self-auto"
     >
       <Plus size={13} aria-hidden="true" />
       <span>添加节点分组</span>
@@ -124,33 +127,37 @@
 
   <!-- Stats & Search Toolbar -->
   <div
-    class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 rounded-lg border border-slate-800/80 bg-slate-900/60 p-2.5 text-xs"
+    class="surface-card flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 p-2.5 text-xs"
   >
     <!-- Metrics Badges -->
     <div class="flex flex-wrap items-center gap-1.5 font-mono tabular-nums text-[11px]">
-      <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-medium">
+      <span class="surface-chip px-2 py-0.5 text-slate-200 font-medium">
         全部 {nodeGroupStats.total}
       </span>
-      <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-600">
-        <span aria-hidden="true">⚡</span> 测速 {nodeGroupStats.urltestCount}
+      <span class="surface-well inline-flex items-center gap-1 px-2 py-0.5 text-slate-300">
+        <Zap size={11} class="text-slate-400" aria-hidden="true" />
+        <span>测速 {nodeGroupStats.urltestCount}</span>
       </span>
-      <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-600">
-        <span aria-hidden="true">👆</span> 手动 {nodeGroupStats.selectorCount}
+      <span class="surface-well inline-flex items-center gap-1 px-2 py-0.5 text-slate-300">
+        <MousePointerClick size={11} class="text-slate-400" aria-hidden="true" />
+        <span>手动 {nodeGroupStats.selectorCount}</span>
       </span>
-      <span class="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300">
+      <span class="surface-well px-2 py-0.5 text-slate-300">
         覆盖 {nodeGroupStats.uniqueMatchedCount} / {nodeGroupStats.totalAvailableCount} 节点
       </span>
       {#if nodeGroupStats.zeroMatchCount > 0}
-        <span class="px-2 py-0.5 rounded bg-amber-950/60 text-amber-300 border border-amber-800/40">
-          <span aria-hidden="true">⚠️</span>
-          {nodeGroupStats.zeroMatchCount} 个空命中
+        <span
+          class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-950/60 text-amber-300 border border-amber-800/50"
+        >
+          <AlertCircle size={11} aria-hidden="true" />
+          <span>{nodeGroupStats.zeroMatchCount} 个空命中</span>
         </span>
       {/if}
     </div>
 
     <!-- Filter Search & Accordion Toggle -->
     <div class="flex items-center gap-2">
-      <div class="relative flex-1 sm:w-48">
+      <div class="relative flex-1 sm:w-52">
         <Search
           size={12}
           aria-hidden="true"
@@ -182,7 +189,7 @@
         type="button"
         aria-pressed={allExpanded}
         onclick={toggleAllExpand}
-        class="btn btn-secondary text-xs px-2.5 py-1 shrink-0 flex items-center gap-1"
+        class="btn btn-secondary btn-row shrink-0"
       >
         <span>{allExpanded ? '全部折叠' : '全部展开'}</span>
       </button>

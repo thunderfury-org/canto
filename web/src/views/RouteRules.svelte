@@ -233,24 +233,26 @@
   }
 </script>
 
-<div class="bg-slate-900/80 border border-slate-800 rounded-lg p-4 space-y-3.5">
+<div class="surface-card p-4 space-y-3.5">
   <!-- Title & Action -->
-  <div class="flex items-center justify-between border-b border-slate-800 pb-3 gap-3">
+  <div
+    class="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[#32302c] pb-3 gap-3"
+  >
     <div>
-      <h3 class="text-sm font-semibold text-slate-200 flex items-center gap-1.5">
+      <h3 class="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
         <Layers size={15} class="text-slate-400" aria-hidden="true" />
-        <span>分流路由规则 (Route Rules)</span>
+        <span>分流路由规则</span>
       </h3>
       <span class="text-xs text-slate-400"
         >从上到下逐条评估流量条件，首条匹配即按对应出站动作流转</span
       >
     </div>
     <div class="flex flex-wrap items-center gap-2 shrink-0">
-      <button type="button" onclick={openLogicalCreate} class="btn btn-secondary">
+      <button type="button" onclick={openLogicalCreate} class="btn btn-secondary btn-row">
         <Plus size={13} aria-hidden="true" />
         <span>新建逻辑规则</span>
       </button>
-      <button type="button" onclick={openCreate} class="btn btn-secondary">
+      <button type="button" onclick={openCreate} class="btn btn-secondary btn-cta btn-row">
         <Plus size={13} aria-hidden="true" />
         <span>添加分流规则</span>
       </button>
@@ -258,9 +260,7 @@
   </div>
 
   <!-- Global Route Context Bar -->
-  <div
-    class="bg-slate-950/60 border border-slate-800/80 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-3 text-xs"
-  >
+  <div class="surface-well px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
     <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-slate-400">
       <span class="text-slate-400 font-medium flex items-center gap-1.5 text-xs">
         <Globe size={13} class="text-slate-400" aria-hidden="true" />
@@ -329,21 +329,21 @@
   </div>
 
   <!-- Route Rules Pipeline Table / List -->
-  <div class="border border-slate-800/80 rounded-lg overflow-hidden bg-slate-950/40">
+  <div class="surface-well overflow-hidden">
     <!-- Header -->
     <div
-      class="hidden md:flex items-center gap-3 px-3 py-2 bg-slate-950/80 border-b border-slate-800 text-[11px] font-mono text-slate-400 select-none"
+      class="hidden md:flex items-center gap-3 px-3 py-2 bg-[#1b1d1f] border-b border-[#32302c] text-[11px] font-mono text-slate-400 select-none"
     >
       <span class="w-14 text-center shrink-0">序号</span>
       <span class="flex-1 min-w-0 font-sans">匹配规则特征 (从上到下评估)</span>
-      <span class="w-48 shrink-0 font-sans pl-5">流向出站 / 动作</span>
-      <span class="w-56 text-right shrink-0 font-sans pr-1">操作</span>
+      <span class="w-44 shrink-0 font-sans pl-5">流向出站 / 动作</span>
+      <span class="w-[244px] text-right shrink-0 font-sans pr-1">操作</span>
     </div>
 
     <!-- Rows List -->
-    <div class="divide-y divide-slate-800/50" role="list">
+    <div class="divide-y divide-[#2a2c2f]" role="list">
       {#if rules.length === 0}
-        <div class="py-10 text-center text-xs text-slate-500 font-sans">
+        <div class="py-10 text-center text-xs text-slate-400 font-sans">
           还没有分流规则，点击上方「添加分流规则」创建
         </div>
       {/if}
@@ -355,11 +355,11 @@
         <div
           role="listitem"
           animate:flip={{ duration: reducedMotion ? 0 : 220, easing: cubicOut }}
-          class="group relative flex flex-col md:flex-row md:items-center gap-2 md:gap-3 px-3 py-2.5 md:py-2 transition-colors {isDragging
-            ? 'opacity-25 bg-slate-900/90'
+          class="group relative flex flex-col md:flex-row md:items-center gap-2 md:gap-3 px-3 py-2 transition-colors {isDragging
+            ? 'opacity-25 bg-[#242628]'
             : isOver
-              ? 'bg-slate-800 ring-1 ring-slate-400/70 z-10 '
-              : 'hover:bg-slate-800/40'}"
+              ? 'bg-[#2c2e31] ring-1 ring-slate-400/70 z-10'
+              : 'hover:bg-[#242628]'}"
           ondragover={(event) => onDragOver(event, rIdx)}
           ondrop={(event) => onDrop(event, rIdx)}
         >
@@ -435,7 +435,7 @@
             <!-- Col 3: Egress Target / Action (Clickable) -->
             <button
               type="button"
-              class="flex md:w-48 shrink-0 cursor-pointer items-center gap-1.5 border-0 bg-transparent text-left font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e08a2c]"
+              class="flex md:w-44 shrink-0 cursor-pointer items-center gap-1.5 border-0 bg-transparent text-left font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e08a2c]"
               onclick={() => openEdit(rIdx)}
             >
               <span class="text-slate-600 shrink-0 select-none" aria-hidden="true">↳</span>
@@ -445,21 +445,23 @@
                     resultTone(summary)
                   ] || TONE_CLASS.none}"
                 >
-                  <span class="truncate max-w-[180px] md:max-w-[140px]">{summary.resultText}</span>
+                  <span class="truncate max-w-[160px] md:max-w-[130px]">{summary.resultText}</span>
                 </span>
               {:else}
                 <span class="text-slate-600 text-xs">未指定</span>
               {/if}
             </button>
 
-            <!-- Col 4: Action Buttons (Always visible across desktop and touch) -->
-            <div class="flex md:w-56 shrink-0 flex-wrap items-center justify-end gap-1">
+            <!-- Col 4: Action Buttons (Always single-line on desktop, wrapped gracefully on narrow mobile) -->
+            <div
+              class="flex md:w-[244px] shrink-0 flex-wrap md:flex-nowrap items-center justify-end gap-1"
+            >
               <button
                 type="button"
                 title="编辑规则"
                 aria-label="编辑规则"
                 onclick={() => openEdit(rIdx)}
-                class="btn btn-secondary text-xs px-2 py-1"
+                class="btn btn-secondary btn-row"
               >
                 <Pencil size={12} aria-hidden="true" />
                 <span>编辑</span>
@@ -470,7 +472,7 @@
                 aria-label="上移"
                 disabled={rIdx === 0}
                 onclick={() => move(rIdx, -1)}
-                class="btn btn-secondary text-xs px-2 py-1 disabled:opacity-30"
+                class="btn btn-secondary btn-row disabled:opacity-30"
               >
                 <ArrowUp size={12} aria-hidden="true" />
                 <span>上移</span>
@@ -481,7 +483,7 @@
                 aria-label="下移"
                 disabled={rIdx === rules.length - 1}
                 onclick={() => move(rIdx, 1)}
-                class="btn btn-secondary text-xs px-2 py-1 disabled:opacity-30"
+                class="btn btn-secondary btn-row disabled:opacity-30"
               >
                 <ArrowDown size={12} aria-hidden="true" />
                 <span>下移</span>
@@ -491,7 +493,7 @@
                 title="删除此规则"
                 aria-label="删除此规则"
                 onclick={() => removeAt(rIdx)}
-                class="btn btn-secondary btn-danger text-xs px-2 py-1"
+                class="btn btn-secondary btn-danger btn-row"
               >
                 <Trash2 size={12} aria-hidden="true" />
                 <span>删除</span>
@@ -504,7 +506,7 @@
 
     <!-- Final / Fallback Row -->
     <div
-      class="flex flex-col md:flex-row md:items-center gap-2 md:gap-3 px-3 py-2.5 bg-slate-950/70 border-t border-dashed border-slate-800/90 text-xs font-mono"
+      class="flex flex-col md:flex-row md:items-center gap-2 md:gap-3 px-3 py-2.5 bg-[#1b1d1f] border-t border-dashed border-[#32302c] text-xs font-mono"
     >
       <div class="flex items-center gap-2 flex-1 min-w-0">
         <div
@@ -514,13 +516,13 @@
           <span class="text-slate-600 font-bold text-sm select-none">↳</span>
         </div>
         <div class="flex-1 min-w-0">
-          <span class="text-slate-300 font-sans font-medium text-xs">兜底策略 (Final)</span>
-          <span class="text-slate-500 font-sans text-[11px] ml-2 hidden sm:inline"
+          <span class="text-slate-200 font-sans font-medium text-xs">兜底策略</span>
+          <span class="text-slate-400 font-sans text-[11px] ml-2 hidden sm:inline"
             >未命中上方任何规则时的默认出站分流目标</span
           >
         </div>
       </div>
-      <div class="w-full md:w-48 shrink-0 flex items-center gap-2 pl-7 md:pl-0">
+      <div class="w-full md:w-44 shrink-0 flex items-center gap-2 pl-7 md:pl-0">
         <span class="text-slate-600 shrink-0 select-none" aria-hidden="true">→</span>
         <select
           name="routeFinal"
@@ -538,7 +540,7 @@
           {/each}
         </select>
       </div>
-      <div class="hidden md:block w-56 shrink-0"></div>
+      <div class="hidden md:block w-[244px] shrink-0"></div>
     </div>
   </div>
 </div>

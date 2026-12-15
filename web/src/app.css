@@ -21,6 +21,11 @@
   --radius-3xl: 0.25rem;
   --radius-4xl: 0.25rem;
   --radius: 0.25rem;
+  --font-sans:
+    'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', system-ui,
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono:
+    'JetBrains Mono', 'Fira Code', 'SFMono-Regular', ui-monospace, Menlo, Consolas, monospace;
 }
 
 :root {
@@ -66,8 +71,67 @@ body {
   padding: 0;
   background-color: #1b1d1f;
   color: #e6e4df;
-  font-family:
-    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+input[type='checkbox'],
+input[type='radio'] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 0.9375rem;
+  height: 0.9375rem;
+  flex-shrink: 0;
+  display: inline-grid;
+  place-content: center;
+  background-color: #141618;
+  border: 1px solid #5c564e;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+input[type='checkbox'] {
+  border-radius: 0.125rem;
+}
+
+input[type='radio'] {
+  border-radius: 9999px;
+}
+
+input[type='checkbox']:hover:not(:disabled),
+input[type='radio']:hover:not(:disabled) {
+  border-color: #a39e96;
+}
+
+input[type='checkbox']:checked {
+  background-color: #e6e4df;
+  border-color: #e6e4df;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.5 6.2L4.9 8.6L9.5 3.6' stroke='%23141618' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 0.6875rem 0.6875rem;
+}
+
+input[type='radio']:checked {
+  border-color: #e6e4df;
+  background-color: #141618;
+}
+
+input[type='radio']:checked::before {
+  content: '';
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 9999px;
+  background-color: #e6e4df;
+}
+
+input[type='checkbox']:disabled,
+input[type='radio']:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 a:focus-visible,
@@ -122,10 +186,18 @@ summary:focus-visible {
   .btn-primary {
     background: #e08a2c;
     color: #1a1208;
+    font-weight: 600;
   }
 
   .btn-primary:hover:not(:disabled) {
     background: #f0a04a;
+  }
+
+  .btn-primary:disabled {
+    background: #2b2d30;
+    border-color: #3c3a36;
+    color: #7d776e;
+    opacity: 1;
   }
 
   .btn-secondary {
@@ -138,6 +210,27 @@ summary:focus-visible {
     background: var(--color-slate-800);
     border-color: var(--color-slate-500);
     color: var(--color-slate-50);
+  }
+
+  .btn-cta {
+    background: #303235;
+    border-color: #6b645a;
+    color: #f4f1ea;
+    font-weight: 500;
+  }
+
+  .btn-cta:hover:not(:disabled) {
+    background: #3a3d41;
+    border-color: #9e9689;
+    color: #f4f1ea;
+  }
+
+  .btn-row {
+    min-height: 1.625rem;
+    padding: 0.125rem 0.5rem;
+    font-size: 0.75rem;
+    line-height: 1rem;
+    gap: 0.25rem;
   }
 
   .btn-ghost {
@@ -180,11 +273,34 @@ summary:focus-visible {
     color: #fef3c7;
   }
 
+  .surface-card {
+    background: #242628;
+    border: 1px solid #3c3a36;
+    border-radius: 0.25rem;
+  }
+
+  .surface-well {
+    background: #181a1c;
+    border: 1px solid #2e3033;
+    border-radius: 0.25rem;
+  }
+
+  .surface-chip {
+    background: #2c2e31;
+    border: 1px solid #3c3a36;
+    border-radius: 0.25rem;
+  }
+
   .field {
     background: #141618;
     border: 1px solid #3c3a36;
     border-radius: 0.25rem;
     color: #e6e4df;
+    transition: border-color 140ms ease;
+  }
+
+  .field:hover:not(:disabled):not(:focus-visible) {
+    border-color: #545049;
   }
 
   .field::placeholder {

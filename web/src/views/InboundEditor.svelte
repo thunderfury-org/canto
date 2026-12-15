@@ -250,10 +250,12 @@
 </script>
 
 <div class="space-y-4">
-  <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-4 space-y-3">
-    <div class="flex items-center justify-between border-b border-slate-800 pb-3 gap-3">
+  <div class="surface-card p-4 space-y-3">
+    <div
+      class="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[#32302c] pb-3 gap-3"
+    >
       <div>
-        <h3 class="text-sm font-semibold text-slate-200 flex items-center gap-1.5">
+        <h3 class="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
           <Cable size={15} class="text-slate-400" aria-hidden="true" />
           <span>入站</span>
         </h3>
@@ -262,15 +264,19 @@
           API 仍会进入运行配置。
         </span>
       </div>
-      <button type="button" onclick={openInboundCreate} class="btn btn-secondary shrink-0">
+      <button
+        type="button"
+        onclick={openInboundCreate}
+        class="btn btn-secondary btn-cta btn-row shrink-0 self-start sm:self-auto"
+      >
         <Plus size={13} aria-hidden="true" />
         <span>添加入站</span>
       </button>
     </div>
 
-    <div class="border border-slate-800/80 rounded-lg overflow-hidden bg-slate-950/40">
+    <div class="surface-well overflow-hidden">
       <div
-        class="hidden md:flex items-center gap-3 px-3 py-2 bg-slate-950/80 border-b border-slate-800 text-[11px] text-slate-400"
+        class="hidden md:flex items-center gap-3 px-3 py-2 bg-[#1b1d1f] border-b border-[#32302c] text-[11px] text-slate-400"
       >
         <span class="w-36 shrink-0">标签</span>
         <span class="w-28 shrink-0">类型</span>
@@ -278,39 +284,42 @@
         <span class="w-32 shrink-0 text-right">操作</span>
       </div>
       {#if inboundItems.length === 0}
-        <div class="py-8 text-center text-xs text-slate-500">还没有入站</div>
+        <div class="py-8 text-center text-xs text-slate-400">还没有入站</div>
       {/if}
-      <div class="divide-y divide-slate-800/50">
+      <div class="divide-y divide-[#2a2c2f]">
         {#each inboundItems as inbound, index (getInboundKey(inbound, index))}
           {@const summary = summarizeInbound(inbound)}
-          <div class="flex items-center gap-3 px-3 py-2">
+          <div
+            class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 px-3 py-2.5 hover:bg-[#242628] transition-colors"
+          >
             <button
               type="button"
-              class="flex-1 min-w-0 grid grid-cols-2 md:flex md:items-center gap-x-3 gap-y-1 text-left cursor-pointer bg-transparent border-0 p-0 rounded hover:bg-slate-800/40"
+              class="flex-1 min-w-0 grid grid-cols-2 md:flex md:items-center gap-x-3 gap-y-1 text-left cursor-pointer bg-transparent border-0 p-0 rounded"
               onclick={() => openInboundEdit(index)}
             >
               <span class="w-full md:w-36 md:shrink-0 min-w-0">
-                <span class="block truncate font-mono text-xs font-semibold text-slate-100"
+                <span class="block truncate font-mono text-xs font-semibold text-slate-50"
                   >{summary.tag || '未命名'}</span
                 >
                 {#if summary.tag && inboundDupes.has(summary.tag)}
                   <span class="text-[10px] text-amber-300">标签重复</span>
                 {/if}
               </span>
-              <span class="font-mono text-[11px] text-slate-200 md:w-28 md:shrink-0"
+              <span
+                class="font-mono text-[11px] text-slate-200 md:w-28 md:shrink-0 text-right md:text-left"
                 >{summary.type || '未设置'}</span
               >
               <span class="col-span-2 md:flex-1 min-w-0 truncate font-mono text-xs text-slate-300"
                 >{summary.summary}</span
               >
             </button>
-            <div class="flex items-center gap-1.5 shrink-0">
+            <div class="flex items-center justify-end gap-1.5 shrink-0">
               <button
                 type="button"
                 title="编辑此入站"
                 aria-label="编辑此入站"
                 onclick={() => openInboundEdit(index)}
-                class="btn btn-secondary text-xs px-2 py-1"
+                class="btn btn-secondary btn-row"
               >
                 <Pencil size={12} aria-hidden="true" />
                 <span>编辑</span>
@@ -320,7 +329,7 @@
                 title="删除此入站"
                 aria-label="删除此入站"
                 onclick={() => removeInbound(index)}
-                class="btn btn-secondary btn-danger text-xs px-2 py-1"
+                class="btn btn-secondary btn-danger btn-row"
               >
                 <Trash2 size={12} aria-hidden="true" />
                 <span>删除</span>
@@ -332,23 +341,29 @@
     </div>
   </div>
 
-  <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-4 space-y-3">
-    <div class="flex items-center justify-between border-b border-slate-800 pb-3 gap-3">
+  <div class="surface-card p-4 space-y-3">
+    <div
+      class="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[#32302c] pb-3 gap-3"
+    >
       <div>
-        <h3 class="text-sm font-semibold text-slate-200 flex items-center gap-1.5">
+        <h3 class="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
           <Waypoints size={15} class="text-slate-400" aria-hidden="true" />
           <span>端点</span>
         </h3>
       </div>
-      <button type="button" onclick={openEndpointCreate} class="btn btn-secondary shrink-0">
+      <button
+        type="button"
+        onclick={openEndpointCreate}
+        class="btn btn-secondary btn-cta btn-row shrink-0 self-start sm:self-auto"
+      >
         <Plus size={13} aria-hidden="true" />
         <span>添加端点</span>
       </button>
     </div>
 
-    <div class="border border-slate-800/80 rounded-lg overflow-hidden bg-slate-950/40">
+    <div class="surface-well overflow-hidden">
       <div
-        class="hidden md:flex items-center gap-3 px-3 py-2 bg-slate-950/80 border-b border-slate-800 text-[11px] text-slate-400"
+        class="hidden md:flex items-center gap-3 px-3 py-2 bg-[#1b1d1f] border-b border-[#32302c] text-[11px] text-slate-400"
       >
         <span class="w-36 shrink-0">标签</span>
         <span class="w-28 shrink-0">类型</span>
@@ -356,39 +371,42 @@
         <span class="w-32 shrink-0 text-right">操作</span>
       </div>
       {#if endpointItems.length === 0}
-        <div class="py-8 text-center text-xs text-slate-500">还没有端点</div>
+        <div class="py-8 text-center text-xs text-slate-400">还没有端点</div>
       {/if}
-      <div class="divide-y divide-slate-800/50">
+      <div class="divide-y divide-[#2a2c2f]">
         {#each endpointItems as endpoint, index (getEndpointKey(endpoint, index))}
           {@const summary = summarizeEndpoint(endpoint)}
-          <div class="flex items-center gap-3 px-3 py-2">
+          <div
+            class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 px-3 py-2.5 hover:bg-[#242628] transition-colors"
+          >
             <button
               type="button"
-              class="flex-1 min-w-0 grid grid-cols-2 md:flex md:items-center gap-x-3 gap-y-1 text-left cursor-pointer bg-transparent border-0 p-0 rounded hover:bg-slate-800/40"
+              class="flex-1 min-w-0 grid grid-cols-2 md:flex md:items-center gap-x-3 gap-y-1 text-left cursor-pointer bg-transparent border-0 p-0 rounded"
               onclick={() => openEndpointEdit(index)}
             >
               <span class="w-full md:w-36 md:shrink-0 min-w-0">
-                <span class="block truncate font-mono text-xs font-semibold text-slate-100"
+                <span class="block truncate font-mono text-xs font-semibold text-slate-50"
                   >{summary.tag || '未命名'}</span
                 >
                 {#if summary.tag && endpointDupes.has(summary.tag)}
                   <span class="text-[10px] text-amber-300">标签重复</span>
                 {/if}
               </span>
-              <span class="font-mono text-[11px] text-slate-300 md:w-28 md:shrink-0"
+              <span
+                class="font-mono text-[11px] text-slate-200 md:w-28 md:shrink-0 text-right md:text-left"
                 >{summary.type || '未设置'}</span
               >
               <span class="col-span-2 md:flex-1 min-w-0 truncate font-mono text-xs text-slate-300"
                 >{summary.summary}</span
               >
             </button>
-            <div class="flex items-center gap-1.5 shrink-0">
+            <div class="flex items-center justify-end gap-1.5 shrink-0">
               <button
                 type="button"
                 title="编辑此端点"
                 aria-label="编辑此端点"
                 onclick={() => openEndpointEdit(index)}
-                class="btn btn-secondary text-xs px-2 py-1"
+                class="btn btn-secondary btn-row"
               >
                 <Pencil size={12} aria-hidden="true" />
                 <span>编辑</span>
@@ -398,7 +416,7 @@
                 title="删除此端点"
                 aria-label="删除此端点"
                 onclick={() => removeEndpoint(index)}
-                class="btn btn-secondary btn-danger text-xs px-2 py-1"
+                class="btn btn-secondary btn-danger btn-row"
               >
                 <Trash2 size={12} aria-hidden="true" />
                 <span>删除</span>

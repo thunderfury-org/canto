@@ -46,20 +46,68 @@
 </script>
 
 <header
-  class="bg-slate-900/90 backdrop-blur border-b border-slate-800 sticky top-0 z-30 px-3 md:px-4 py-2 md:py-2.5"
+  class="bg-[#1e2022]/95 backdrop-blur border-b border-[#34322e] sticky top-0 z-30 px-3 md:px-6 py-2"
 >
   <div
     class="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center md:justify-between gap-2 md:gap-4"
   >
     <div class="flex items-center justify-between w-full md:w-auto gap-3">
-      <span class="font-semibold tracking-tight text-slate-100 text-sm md:text-base" translate="no"
-        >Canto</span
+      <a
+        href="#/dashboard"
+        onclick={(e) => {
+          e.preventDefault();
+          store.navigate('dashboard');
+        }}
+        class="inline-flex items-center gap-2 text-slate-100 hover:text-slate-50 transition-colors"
       >
+        <span
+          class="w-6 h-6 rounded bg-[#2a2c2f] border border-[#3c3a36] flex items-center justify-center text-slate-100"
+          aria-hidden="true"
+        >
+          <svg class="w-3.5 h-3.5" viewBox="0 0 20 20" fill="none">
+            <rect
+              x="2.5"
+              y="2.5"
+              width="6"
+              height="6"
+              rx="1"
+              stroke="currentColor"
+              stroke-width="1.6"
+            />
+            <rect
+              x="11.5"
+              y="2.5"
+              width="6"
+              height="6"
+              rx="1"
+              stroke="currentColor"
+              stroke-width="1.6"
+            />
+            <rect
+              x="2.5"
+              y="11.5"
+              width="6"
+              height="6"
+              rx="1"
+              stroke="currentColor"
+              stroke-width="1.6"
+            />
+            <path
+              d="M14.5 11.5V17.5M11.5 14.5H17.5"
+              stroke="#a39e96"
+              stroke-width="1.7"
+              stroke-linecap="round"
+            />
+          </svg>
+        </span>
+        <span class="font-semibold tracking-tight text-sm md:text-base" translate="no">Canto</span>
+      </a>
       <button
         type="button"
         onclick={handleLogout}
         class="btn btn-ghost btn-icon md:hidden"
         aria-label="退出"
+        title="退出控制台"
       >
         <LogOut size={14} aria-hidden="true" />
       </button>
@@ -68,7 +116,7 @@
     <!-- Navigation Tabs -->
     <nav
       aria-label="主导航"
-      class="flex items-center bg-slate-950/70 p-1 rounded-lg border border-slate-800 text-xs sm:text-sm overflow-x-auto no-scrollbar w-full md:w-auto justify-between sm:justify-start gap-1"
+      class="flex items-center text-xs sm:text-[13px] overflow-x-auto no-scrollbar w-full md:w-auto justify-between sm:justify-start gap-1"
     >
       <a
         href="#/dashboard"
@@ -76,10 +124,10 @@
           e.preventDefault();
           store.navigate('dashboard');
         }}
-        class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md transition-colors font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
+        class="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded transition-colors font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial border {store.currentTab ===
         'dashboard'
-          ? 'bg-slate-800 text-slate-300 border border-slate-700/60'
-          : 'text-slate-400 hover:text-slate-200'}"
+          ? 'bg-[#2a2c2f] text-slate-50 border-[#3c3a36]'
+          : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-[#242628]'}"
       >
         <LayoutDashboard size={14} class="shrink-0" aria-hidden="true" />
         <span>仪表盘</span>
@@ -91,23 +139,26 @@
           e.preventDefault();
           store.navigate('sources', {});
         }}
-        class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md transition-colors font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
+        class="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded transition-colors font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial border {store.currentTab ===
         'sources'
-          ? 'bg-slate-800 text-slate-300 border border-slate-700/60'
-          : 'text-slate-400 hover:text-slate-200'}"
+          ? 'bg-[#2a2c2f] text-slate-50 border-[#3c3a36]'
+          : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-[#242628]'}"
       >
         <Network size={14} class="shrink-0" aria-hidden="true" />
         <span>节点源</span>
         {#if store.hasDirtySources}
           <span
-            class="h-1.5 w-1.5 rounded-sm bg-amber-400 shrink-0"
+            class="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0"
             title="有未保存的节点源草稿"
             aria-hidden="true"
           ></span>
           <span class="sr-only">（有未保存修改）</span>
         {/if}
         <span
-          class="text-[10px] sm:text-xs bg-slate-900 text-slate-400 px-1.5 rounded border border-slate-800 font-mono tabular-nums whitespace-nowrap"
+          class="text-[11px] px-1.5 py-0.2 rounded font-mono tabular-nums whitespace-nowrap {store.currentTab ===
+          'sources'
+            ? 'bg-[#181a1c] text-slate-200 border border-[#3c3a36]'
+            : 'bg-[#242628] text-slate-400'}"
         >
           {store.sources.length}
         </span>
@@ -119,23 +170,26 @@
           e.preventDefault();
           store.navigate('templates', {});
         }}
-        class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md transition-colors font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
+        class="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded transition-colors font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial border {store.currentTab ===
         'templates'
-          ? 'bg-slate-800 text-slate-300 border border-slate-700/60'
-          : 'text-slate-400 hover:text-slate-200'}"
+          ? 'bg-[#2a2c2f] text-slate-50 border-[#3c3a36]'
+          : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-[#242628]'}"
       >
         <FileCode2 size={14} class="shrink-0" aria-hidden="true" />
         <span>配置模板</span>
         {#if store.hasDirtyTemplates}
           <span
-            class="h-1.5 w-1.5 rounded-sm bg-amber-400 shrink-0"
+            class="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0"
             title="有未保存的配置模板草稿"
             aria-hidden="true"
           ></span>
           <span class="sr-only">（有未保存修改）</span>
         {/if}
         <span
-          class="text-[10px] sm:text-xs bg-slate-900 text-slate-400 px-1.5 rounded border border-slate-800 font-mono tabular-nums whitespace-nowrap"
+          class="text-[11px] px-1.5 py-0.2 rounded font-mono tabular-nums whitespace-nowrap {store.currentTab ===
+          'templates'
+            ? 'bg-[#181a1c] text-slate-200 border border-[#3c3a36]'
+            : 'bg-[#242628] text-slate-400'}"
         >
           {store.templates.length}
         </span>
@@ -147,23 +201,26 @@
           e.preventDefault();
           store.navigate('profiles', {});
         }}
-        class="flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-md transition-colors font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
+        class="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded transition-colors font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial border {store.currentTab ===
         'profiles'
-          ? 'bg-slate-800 text-slate-300 border border-slate-700/60'
-          : 'text-slate-400 hover:text-slate-200'}"
+          ? 'bg-[#2a2c2f] text-slate-50 border-[#3c3a36]'
+          : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-[#242628]'}"
       >
         <Boxes size={14} class="shrink-0" aria-hidden="true" />
         <span>订阅</span>
         {#if store.hasDirtySubscription}
           <span
-            class="h-1.5 w-1.5 rounded-sm bg-amber-400 shrink-0"
+            class="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0"
             title="有未保存的订阅草稿"
             aria-hidden="true"
           ></span>
           <span class="sr-only">（有未保存修改）</span>
         {/if}
         <span
-          class="text-[10px] sm:text-xs bg-slate-900 text-slate-400 px-1.5 rounded border border-slate-800 font-mono tabular-nums whitespace-nowrap"
+          class="text-[11px] px-1.5 py-0.2 rounded font-mono tabular-nums whitespace-nowrap {store.currentTab ===
+          'profiles'
+            ? 'bg-[#181a1c] text-slate-200 border border-[#3c3a36]'
+            : 'bg-[#242628] text-slate-400'}"
         >
           {store.profiles.length}
         </span>
@@ -175,6 +232,7 @@
       onclick={handleLogout}
       class="btn btn-ghost btn-icon hidden md:inline-flex"
       aria-label="退出"
+      title="退出控制台"
     >
       <LogOut size={14} aria-hidden="true" />
     </button>

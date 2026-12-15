@@ -4,6 +4,7 @@ import {
   createListKeyTracker,
   createStableKeyResolver,
   formatDateTime,
+  formatLocalDateTime,
 } from '../src/data/listUtils.js';
 
 test('createStableKeyResolver preserves identity across reordering and deletion', () => {
@@ -61,4 +62,9 @@ test('formatDateTime formats ISO strings and falls back for empty values', () =>
   assert.equal(formatDateTime(''), '-');
   assert.equal(formatDateTime(null), '-');
   assert.equal(formatDateTime('2026-09-16T14:15:30.123Z'), '2026-09-16 14:15:30');
+  assert.equal(formatLocalDateTime(''), '-');
+  assert.match(
+    formatLocalDateTime('2026-09-16T14:15:30.123Z'),
+    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/,
+  );
 });

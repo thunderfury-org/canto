@@ -575,17 +575,19 @@
 
 <div class="space-y-4">
   <!-- Multi-Provider Header -->
-  <div
-    class="flex items-center justify-between bg-slate-900/80 border border-slate-800 rounded-lg p-3.5"
-  >
+  <div class="surface-card flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5">
     <div>
       <h3 class="text-sm font-semibold text-slate-100">规则源</h3>
       <p class="text-xs text-slate-400 mt-0.5">
         支持同时引入多个规则源（如同时引入 SagerNet GeoSite 与 MetaCubeX GeoIP），通过独立 Tag
-        前缀（如 geosite- / geoip-）彻底隔离同名冲突。
+        前缀（如 geosite- / geoip-）隔离同名冲突。
       </p>
     </div>
-    <button type="button" onclick={addProvider} class="btn btn-secondary shrink-0">
+    <button
+      type="button"
+      onclick={addProvider}
+      class="btn btn-secondary btn-cta btn-row shrink-0 self-start sm:self-auto"
+    >
       <Plus size={13} aria-hidden="true" />
       <span>添加规则源</span>
     </button>
@@ -630,19 +632,19 @@
       {@const providerCollisions = tagsList.filter((t) => collidingRuleTagSet.has(t))}
 
       <div
-        class="bg-slate-900/90 border {providerCollisions.length > 0
+        class="surface-card {providerCollisions.length > 0
           ? 'border-amber-600/70'
-          : 'border-slate-800'} rounded-lg overflow-hidden transition-colors"
+          : ''} overflow-hidden transition-colors"
       >
         <!-- Card Header -->
         <div
-          class="bg-slate-950/70 p-3 flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-800/80"
+          class="bg-[#1b1d1f] p-3 flex flex-wrap items-center justify-between gap-2.5 border-b border-[#32302c]"
         >
-          <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[280px]">
+          <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
             <button
               type="button"
               onclick={() => toggleProviderExpanded(providerKey)}
-              class="btn btn-secondary text-xs px-2 py-1"
+              class="btn btn-secondary btn-row"
               aria-expanded={isExpanded}
               aria-label={isExpanded ? '收起此源' : '展开此源'}
             >
@@ -687,7 +689,7 @@
                 value={p.preset_id || ''}
                 aria-label="选择规则源预设"
                 onchange={(e) => handleProviderPresetChange(pIdx, e.currentTarget.value)}
-                class="bg-slate-900 border border-slate-800 rounded px-2 py-1 text-xs text-emerald-300 font-mono"
+                class="field px-2 py-1 text-xs text-slate-200 font-mono"
               >
                 <option value="">(选择或套用预设…)</option>
                 {#each presets as pr}
@@ -698,9 +700,9 @@
 
             <!-- Enabled Rules Count Badge -->
             <span
-              class="px-2 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-800 font-mono tabular-nums text-[11px]"
+              class="surface-chip px-2 py-0.5 text-slate-300 font-mono tabular-nums text-[11px]"
             >
-              已选 <span class="text-emerald-400 font-bold">{tagsList.length}</span> 条
+              已选 <span class="text-emerald-300 font-bold">{tagsList.length}</span> 条
             </span>
 
             <!-- Collision Warning Badge -->
@@ -718,10 +720,10 @@
             <button
               type="button"
               onclick={() => removeProvider(pIdx)}
-              class="btn btn-secondary btn-danger"
+              class="btn btn-secondary btn-danger btn-row"
               aria-label="删除此规则源"
             >
-              <Trash2 size={13} aria-hidden="true" />
+              <Trash2 size={12} aria-hidden="true" />
               <span>删除</span>
             </button>
           </div>
@@ -982,9 +984,7 @@
                     aria-hidden="true"
                   />
                   <div>
-                    <span class="font-bold"
-                      ><span aria-hidden="true">⚠️</span> 检测到重名冲突：</span
-                    >
+                    <span class="font-bold">检测到重名冲突：</span>
                     <span
                       >当前源以下 Tag 与其它规则源冲突：[{providerCollisions.join(
                         ', ',
@@ -1131,9 +1131,7 @@
               </div>
 
               <!-- Row 4: Currently Selected Rules Pool (已选规则池) -->
-              <div
-                class="bg-slate-950/70 border border-slate-800/80 rounded-lg p-3 space-y-2 text-xs"
-              >
+              <div class="surface-well rounded-lg p-3 space-y-2 text-xs">
                 <div class="flex items-center justify-between">
                   <span class="text-slate-300 font-medium font-sans tabular-nums">
                     本源已启用规则池 ({tagsList.length} 个规则):
@@ -1230,11 +1228,11 @@
     )}
 
     <div
-      class="bg-slate-900 border border-slate-700 rounded-lg max-w-4xl w-full max-h-[85vh] flex flex-col overflow-hidden text-xs"
+      class="surface-card rounded-lg max-w-4xl w-full max-h-[85vh] flex flex-col overflow-hidden text-xs"
     >
       <!-- Modal Header -->
       <div
-        class="p-3.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2"
+        class="p-3.5 bg-[#1a1c1e] border-b border-[#2e3033] flex items-center justify-between gap-2"
       >
         <div class="flex items-center gap-2">
           <Bookmark size={16} class="text-slate-400" aria-hidden="true" />
@@ -1394,7 +1392,7 @@
       </div>
 
       <!-- Modal Footer -->
-      <div class="p-3 bg-slate-950 border-t border-slate-800 flex items-center justify-between">
+      <div class="p-3 bg-[#1a1c1e] border-t border-[#2e3033] flex items-center justify-between">
         <span class="text-slate-300 font-mono tabular-nums">
           当前规则源已启用 <span class="text-emerald-400 font-bold"
             >{ruleTagList(p?.tag).length}</span
