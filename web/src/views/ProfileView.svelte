@@ -202,15 +202,22 @@
   });
 </script>
 
-<div class="space-y-4">
+<div class="space-y-5">
   <div
-    class="bg-slate-900/90 border border-slate-800 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+    class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#2e3033]"
   >
     <div class="min-w-0">
-      <h1 class="text-base font-semibold text-slate-100">订阅</h1>
-      <p class="text-xs text-slate-400 mt-1">选一份配置模板和节点源，得到一条链接。</p>
+      <h1 class="text-lg font-semibold tracking-tight text-slate-50">订阅</h1>
+      <p class="text-xs text-slate-400 mt-0.5">
+        绑定一份配置模板与节点源，生成可直接供网关拉取的订阅链接
+      </p>
     </div>
-    <button type="button" onclick={openCreate} disabled={!ready} class="btn btn-secondary shrink-0">
+    <button
+      type="button"
+      onclick={openCreate}
+      disabled={!ready}
+      class="btn btn-secondary btn-cta shrink-0"
+    >
       <Plus size={14} aria-hidden="true" />
       <span>新建订阅</span>
     </button>
@@ -218,7 +225,7 @@
 
   {#if !ready}
     <div
-      class="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800 bg-slate-900/70 px-3.5 py-2.5 text-xs text-slate-300"
+      class="surface-card flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs text-slate-300"
     >
       <span>先准备至少一份配置模板和一个节点源，才能创建订阅。</span>
       <div class="flex items-center gap-2">
@@ -226,13 +233,17 @@
           <button
             type="button"
             onclick={() => store.navigate('templates')}
-            class="btn btn-secondary"
+            class="btn btn-secondary btn-row"
           >
             前往配置模板
           </button>
         {/if}
         {#if store.sources.length === 0}
-          <button type="button" onclick={() => store.navigate('sources')} class="btn btn-secondary">
+          <button
+            type="button"
+            onclick={() => store.navigate('sources')}
+            class="btn btn-secondary btn-row"
+          >
             前往节点源
           </button>
         {/if}
@@ -241,19 +252,27 @@
   {/if}
 
   {#if store.profiles.length === 0}
-    <div class="bg-slate-900/80 border border-dashed border-slate-800 rounded-lg p-12 text-center">
+    <div class="surface-card border-dashed p-10 text-center space-y-2">
       <Boxes size={28} class="mx-auto text-slate-500" aria-hidden="true" />
-      <h2 class="mt-3 text-sm font-semibold text-slate-200">还没有订阅</h2>
-      <p class="mt-1 text-xs text-slate-400">保存后才会生成链接。</p>
+      <h2 class="text-sm font-semibold text-slate-100">还没有订阅</h2>
+      <p class="text-xs text-slate-400">将配置模板与节点源绑定并保存后，系统才会签发订阅链接。</p>
+      {#if ready}
+        <div class="pt-1">
+          <button type="button" onclick={openCreate} class="btn btn-secondary btn-cta">
+            <Plus size={14} aria-hidden="true" />
+            <span>新建订阅</span>
+          </button>
+        </div>
+      {/if}
     </div>
   {:else}
-    <div
-      class="divide-y divide-slate-800 overflow-hidden rounded-lg border border-slate-800 bg-slate-900/80"
-    >
+    <div class="surface-card divide-y divide-[#2e3033] overflow-hidden">
       {#each store.profiles as item (item.id)}
-        <div class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div
+          class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between hover:bg-[#2a2c2f] transition-colors"
+        >
           <div class="min-w-0 space-y-1.5 flex-1">
-            <h2 class="truncate text-sm font-semibold text-slate-100">
+            <h2 class="truncate text-sm font-semibold text-slate-50">
               {item.name || '未命名订阅'}
             </h2>
 
@@ -264,9 +283,7 @@
             <div class="flex flex-wrap items-center gap-2 pt-0.5 text-xs">
               <div class="flex items-center gap-1.5 text-slate-400">
                 <span>模板:</span>
-                <span
-                  class="px-2 py-0.5 rounded bg-slate-950 text-slate-200 border border-slate-800 font-medium text-[11px]"
-                >
+                <span class="surface-chip px-2 py-0.5 text-slate-200 font-medium text-[11px]">
                   {templateName(item.templateId)}
                 </span>
               </div>
@@ -275,9 +292,7 @@
                 {#if item.sourceIds && item.sourceIds.length > 0}
                   <div class="flex flex-wrap items-center gap-1">
                     {#each item.sourceIds as sId}
-                      <span
-                        class="px-2 py-0.5 rounded bg-slate-950 text-slate-300 border border-slate-800 text-[11px]"
-                      >
+                      <span class="surface-chip px-2 py-0.5 text-slate-300 text-[11px]">
                         {sourceName(sId)}
                       </span>
                     {/each}
@@ -289,47 +304,47 @@
             </div>
 
             {#if item.publicUrl}
-              <p class="truncate font-mono text-xs text-slate-500 pt-0.5">{item.publicUrl}</p>
+              <p class="truncate font-mono text-xs text-slate-400 pt-0.5">{item.publicUrl}</p>
             {/if}
           </div>
-          <div class="flex flex-wrap shrink-0 gap-2 items-center">
+          <div class="flex flex-wrap shrink-0 gap-1.5 items-center">
             <button
               type="button"
               onclick={() => copyPublished(item)}
-              class="btn btn-secondary text-xs px-2.5 py-1 flex items-center gap-1.5"
+              class="btn btn-secondary btn-row"
             >
               {#if copiedId === item.id}
-                <Check size={13} aria-hidden="true" />
-                <span aria-live="polite">已复制链接</span>
+                <Check size={12} class="text-emerald-400" aria-hidden="true" />
+                <span aria-live="polite" class="text-emerald-300">已复制链接</span>
               {:else}
-                <Copy size={13} aria-hidden="true" />
+                <Copy size={12} aria-hidden="true" />
                 <span>复制链接</span>
               {/if}
             </button>
             <button
               type="button"
               onclick={() => openCompiledView(item)}
-              class="btn btn-secondary text-xs px-2.5 py-1 flex items-center gap-1.5"
+              class="btn btn-secondary btn-row"
             >
-              <Eye size={13} aria-hidden="true" />
+              <Eye size={12} aria-hidden="true" />
               <span>查看编译</span>
             </button>
             <button
               type="button"
               onclick={() => openEditor(item.id)}
-              class="btn btn-secondary text-xs px-2.5 py-1 flex items-center gap-1.5"
+              class="btn btn-secondary btn-row"
             >
-              <Pencil size={13} aria-hidden="true" />
+              <Pencil size={12} aria-hidden="true" />
               <span>编辑</span>
             </button>
             <button
               type="button"
               onclick={() => handleDeleteProfile(item)}
-              class="btn btn-secondary btn-danger text-xs px-2.5 py-1 flex items-center gap-1.5"
+              class="btn btn-secondary btn-danger btn-row"
               title="删除订阅"
               aria-label="删除订阅 {item.name}"
             >
-              <Trash2 size={13} aria-hidden="true" />
+              <Trash2 size={12} aria-hidden="true" />
               <span>删除</span>
             </button>
           </div>

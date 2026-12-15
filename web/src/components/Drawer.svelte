@@ -84,9 +84,9 @@
   <div
     bind:this={panelEl}
     tabindex="-1"
-    class="{widthClass} h-full bg-slate-900 border-l border-slate-800 flex flex-col focus-visible:outline-2 focus-visible:outline-[#e08a2c] focus-visible:outline-offset-[-2px]"
+    class="{widthClass} h-full bg-[#1e2022] border-l border-[#3c3a36] flex flex-col outline-none"
   >
-    <div class="flex items-center justify-between px-4 py-3 border-b border-slate-800 shrink-0">
+    <div class="flex items-center justify-between px-4 py-3 border-b border-[#2e3033] shrink-0">
       <h2 class="text-sm font-semibold text-slate-100">{title}</h2>
       <button
         type="button"
@@ -107,7 +107,7 @@
       {@render footer()}
     {:else if onconfirm}
       <div
-        class="px-4 py-3 border-t border-slate-800 flex items-center justify-between gap-3 shrink-0"
+        class="px-4 py-3 border-t border-[#2e3033] flex items-center justify-between gap-3 shrink-0"
       >
         <div class="text-[11px] min-w-0" aria-live="polite">
           {#if problem}

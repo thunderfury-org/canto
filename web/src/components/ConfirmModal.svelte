@@ -76,9 +76,7 @@
   class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none overscroll-contain border-0 bg-transparent p-4 text-slate-100 backdrop:bg-black/70 open:flex open:items-center open:justify-center"
 >
   {#if store.confirmState.open}
-    <div
-      class="bg-slate-900 border border-slate-700 rounded max-w-md w-full p-5 text-slate-100 flex flex-col gap-3.5"
-    >
+    <div class="surface-card rounded-lg max-w-md w-full p-5 text-slate-100 flex flex-col gap-3.5">
       <!-- Title & Icon -->
       <div class="flex items-center gap-2">
         {#if store.confirmState.tone === 'danger'}
@@ -105,7 +103,7 @@
       <!-- Structured Impacts -->
       {#if store.confirmState.impacts}
         {@const impacts = store.confirmState.impacts}
-        <div class="bg-slate-950/80 border border-slate-800 rounded p-2.5 space-y-1.5">
+        <div class="surface-well rounded-md p-2.5 space-y-1.5">
           <div class="text-[11px] font-medium text-slate-400 font-sans">
             {impacts.title}
           </div>

@@ -157,3 +157,22 @@ export function formatDateTime(value) {
   }
   return String(value).replace('T', ' ').replace('Z', '').substring(0, 19);
 }
+
+const localDateTimeFormatter = new Intl.DateTimeFormat('sv-SE', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+});
+
+export function formatLocalDateTime(value) {
+  if (!value) return '-';
+  const date = new Date(value);
+  if (!Number.isNaN(date.getTime())) {
+    return localDateTimeFormatter.format(date);
+  }
+  return String(value).replace('T', ' ').replace('Z', '').substring(0, 19);
+}

@@ -54,7 +54,7 @@
 
 <div class="space-y-4">
   <!-- Subtab Header & Action -->
-  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-1">
+  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-0.5">
     <div class="text-xs text-slate-400">
       管理业务分流策略组与系统基础出站。支持 <strong class="text-slate-200 font-mono"
         >selector</strong
@@ -64,7 +64,7 @@
     <button
       type="button"
       onclick={() => onAdd()}
-      class="btn btn-secondary shrink-0 self-start sm:self-auto"
+      class="btn btn-secondary btn-cta shrink-0 self-start sm:self-auto"
     >
       <Plus size={13} aria-hidden="true" />
       <span>添加出站策略组</span>
@@ -72,13 +72,13 @@
   </div>
 
   <!-- Section 1: System Built-in Base Outbounds -->
-  <div class="bg-slate-900/80 border border-slate-800 rounded-lg p-3.5 space-y-2.5">
-    <div class="flex items-center justify-between">
-      <div class="flex items-center gap-1.5 text-xs text-slate-200 font-semibold">
+  <div class="surface-card p-3.5 sm:p-4 space-y-2.5">
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+      <div class="flex items-center gap-1.5 text-xs text-slate-100 font-semibold">
         <Shield size={14} class="text-slate-400" aria-hidden="true" />
-        <span>系统内置基础出站 (Base Outbounds)</span>
+        <span>系统内置基础出站</span>
       </div>
-      <span class="text-[11px] text-slate-500"
+      <span class="text-[11px] text-slate-400"
         >至少保留 1 条 direct 基础出站；支持修改标签以对接路由规则</span
       >
     </div>
@@ -90,11 +90,9 @@
     {:else}
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
         {#each directList as dItem, dIdx (directKeys[dIdx])}
-          <div
-            class="flex flex-wrap items-center gap-2.5 bg-slate-950/70 border border-slate-800/90 rounded-lg p-2.5"
-          >
+          <div class="surface-well flex flex-wrap items-center gap-2.5 p-2.5">
             <span
-              class="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-emerald-950/80 border border-emerald-800/60 text-emerald-400 shrink-0"
+              class="px-2 py-0.5 rounded text-[11px] font-mono font-semibold bg-emerald-950/60 border border-emerald-800/60 text-emerald-300 shrink-0"
             >
               direct
             </span>
@@ -122,7 +120,7 @@
               <button
                 type="button"
                 onclick={() => handleRemoveDirect(dItem, dIdx)}
-                class="btn btn-secondary btn-danger text-xs px-2 py-1"
+                class="btn btn-secondary btn-danger btn-row"
                 title="删除多余直连出站"
               >
                 <Trash2 size={12} aria-hidden="true" />
@@ -130,7 +128,7 @@
               </button>
             {:else}
               <div
-                class="flex items-center gap-1 text-[11px] text-slate-500 shrink-0 font-mono"
+                class="flex items-center gap-1 text-[11px] text-slate-400 shrink-0 font-mono"
                 title="系统必须至少保留一条直连出站，不可删除"
               >
                 <Lock size={12} class="text-slate-500" aria-hidden="true" />
@@ -144,20 +142,18 @@
   </div>
 
   <!-- Section 2: Policy Groups List (Table) -->
-  <div class="bg-slate-900/80 border border-slate-800 rounded-lg overflow-visible">
+  <div class="surface-card overflow-visible">
     <div class="overflow-x-auto md:overflow-visible">
-      <table class="w-full text-xs text-left text-slate-300">
-        <thead
-          class="bg-slate-950/90 text-slate-400 font-mono border-b border-slate-800 text-[11px]"
-        >
+      <table class="w-full min-w-[880px] md:min-w-0 text-xs text-left text-slate-300">
+        <thead class="bg-[#1b1d1f] text-slate-400 font-mono border-b border-[#32302c] text-[11px]">
           <tr>
-            <th class="py-2.5 px-3.5 w-[200px]">策略组与类型</th>
-            <th class="py-2.5 px-3 min-w-[280px]">候选出站 (MultiSelect)</th>
-            <th class="py-2.5 px-3 w-[230px]">策略参数</th>
-            <th class="py-2.5 px-3 w-[200px] text-center">操作</th>
+            <th class="py-2.5 px-3.5 w-[200px] min-w-[200px]">策略组与类型</th>
+            <th class="py-2.5 px-3 min-w-[260px]">候选出站</th>
+            <th class="py-2.5 px-3 w-[210px] min-w-[210px]">策略参数</th>
+            <th class="py-2.5 px-3 w-[210px] min-w-[210px] text-right">操作</th>
           </tr>
         </thead>
-        <tbody class="divide-y divide-slate-800/60 font-mono">
+        <tbody class="divide-y divide-[#2e3033] font-mono">
           {#each userPolicyGroups as pg, pgIdx (userPolicyKeys[pgIdx])}
             {@const hasCollision = collidingTags.includes(pg.tag)}
             {@const hasNoCandidates = !(pg.outbounds && pg.outbounds.length > 0)}
@@ -276,13 +272,13 @@
               </td>
 
               <!-- Actions: Reorder & Delete -->
-              <td class="py-2.5 px-3 text-center">
-                <div class="flex flex-wrap items-center justify-center gap-1">
+              <td class="py-2.5 px-3 text-right">
+                <div class="inline-flex flex-nowrap items-center justify-end gap-1">
                   <button
                     type="button"
                     onclick={() => handleMove(pgIdx, pgIdx - 1)}
                     disabled={pgIdx === 0}
-                    class="btn btn-secondary text-xs px-2 py-1 disabled:opacity-30"
+                    class="btn btn-secondary btn-row disabled:opacity-30"
                     title="上移"
                     aria-label="上移"
                   >
@@ -293,7 +289,7 @@
                     type="button"
                     onclick={() => handleMove(pgIdx, pgIdx + 1)}
                     disabled={pgIdx === userPolicyGroups.length - 1}
-                    class="btn btn-secondary text-xs px-2 py-1 disabled:opacity-30"
+                    class="btn btn-secondary btn-row disabled:opacity-30"
                     title="下移"
                     aria-label="下移"
                   >
@@ -303,7 +299,7 @@
                   <button
                     type="button"
                     onclick={() => handleRemove(pg, pgIdx)}
-                    class="btn btn-secondary btn-danger text-xs px-2 py-1"
+                    class="btn btn-secondary btn-danger btn-row"
                     title="删除此策略组"
                     aria-label="删除此策略组"
                   >

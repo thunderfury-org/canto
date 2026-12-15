@@ -148,17 +148,17 @@
       {:else}
         {#each selected as item (item)}
           <span
-            class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono bg-slate-900 border border-slate-800 text-slate-200 hover:border-slate-700 transition-colors"
+            class="surface-chip inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-mono text-slate-200 hover:border-[#5c564e] transition-colors"
           >
             <span
               class="truncate max-w-[150px] {item === '直连'
-                ? 'text-emerald-400 font-semibold'
+                ? 'text-emerald-300 font-semibold'
                 : 'text-slate-200'}">{item}</span
             >
             <button
               type="button"
               onclick={(e) => removeSingleTag(item, e)}
-              class="text-slate-500 hover:text-rose-400 font-bold leading-none cursor-pointer bg-transparent border-0 p-0 ml-0.5"
+              class="text-slate-400 hover:text-rose-300 font-bold leading-none cursor-pointer bg-transparent border-0 p-0 ml-0.5"
               title="移除此分组"
               aria-label="移除 {item}"
             >
@@ -180,11 +180,11 @@
         : isOpen
           ? '收起选项列表'
           : '展开选项列表'}
-      class="flex items-center gap-1.5 shrink-0 ml-1 mt-0.5 text-slate-500 hover:text-slate-300 bg-transparent border-0 p-0.5 rounded cursor-pointer"
+      class="flex items-center gap-1.5 shrink-0 ml-1 mt-0.5 text-slate-400 hover:text-slate-200 bg-transparent border-0 p-0.5 rounded cursor-pointer"
     >
       {#if selected && selected.length > 0}
         <span
-          class="text-[10px] font-mono tabular-nums text-slate-400 bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800"
+          class="text-[10px] font-mono tabular-nums text-slate-300 bg-[#242628] px-1.5 py-0.5 rounded border border-[#3c3a36]"
           >共 {selected.length} 项</span
         >
       {/if}

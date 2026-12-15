@@ -8,6 +8,7 @@
   import ChevronUp from 'lucide-svelte/icons/chevron-up';
   import Sparkles from 'lucide-svelte/icons/sparkles';
   import Check from 'lucide-svelte/icons/check';
+  import AlertCircle from 'lucide-svelte/icons/alert-circle';
   import {
     displayPattern,
     matchNodeTags,
@@ -50,11 +51,11 @@
 </script>
 
 <div
-  class="rounded-lg border transition-colors duration-150 {isExpanded
-    ? 'border-slate-500 bg-slate-900/95 ring-1 ring-slate-400/30'
-    : 'border-slate-800/90 bg-slate-900/70 hover:border-slate-700/80 hover:bg-slate-900/90'}"
+  class="surface-card transition-colors duration-150 {isExpanded
+    ? 'border-[#6b645a]'
+    : 'hover:border-[#524e48]'}"
 >
-  <!-- 1. Master Row (Compact Header / Summary, ~48px) -->
+  <!-- 1. Master Row (Compact Header / Summary, ~44px) -->
   <div
     class="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2.5 py-1.5 sm:px-3 sm:py-2"
   >
@@ -64,7 +65,7 @@
         type="button"
         onclick={() => onMoveUp()}
         disabled={index === 0}
-        class="btn btn-secondary text-xs px-2 py-1 disabled:opacity-30"
+        class="btn btn-secondary btn-row disabled:opacity-30"
         title="向上移动"
         aria-label="向上移动"
       >
@@ -75,7 +76,7 @@
         type="button"
         onclick={() => onMoveDown()}
         disabled={index === total - 1}
-        class="btn btn-secondary text-xs px-2 py-1 disabled:opacity-30"
+        class="btn btn-secondary btn-row disabled:opacity-30"
         title="向下移动"
         aria-label="向下移动"
       >
@@ -88,16 +89,13 @@
     <button
       type="button"
       onclick={() => onToggleExpand()}
-      class="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5 py-1 px-1.5 rounded text-left hover:bg-slate-800/50 transition-colors cursor-pointer"
+      class="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5 py-1 px-1.5 rounded text-left hover:bg-[#2c2e31] transition-colors cursor-pointer"
       aria-expanded={isExpanded}
       aria-label="展开或收起分组详情"
     >
       <!-- Type Badge -->
       <span
-        class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono font-medium shrink-0 {group.type ===
-        'urltest'
-          ? 'bg-slate-800 text-slate-200 border border-slate-600'
-          : 'bg-slate-800 text-slate-200 border border-slate-600'}"
+        class="surface-chip inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono font-medium shrink-0 text-slate-200"
       >
         {#if group.type === 'urltest'}
           <Zap size={11} class="text-slate-300" aria-hidden="true" />
@@ -109,14 +107,14 @@
       </span>
 
       <!-- Group Tag Name -->
-      <span class="min-w-0 font-mono text-xs sm:text-sm font-semibold text-slate-100 truncate">
+      <span class="min-w-0 font-mono text-xs sm:text-sm font-semibold text-slate-50 truncate">
         {group.tag || '未命名分组'}
       </span>
 
       <!-- Regex Pattern Capsule (Hidden on small mobile screens) -->
-      <span class="hidden sm:inline-flex items-center min-w-0 max-w-[220px] md:max-w-[320px]">
+      <span class="hidden sm:inline-flex items-center min-w-0 max-w-[220px] md:max-w-[340px]">
         <span
-          class="px-2 py-0.5 rounded text-[11px] font-mono text-slate-400 bg-slate-950/80 border border-slate-800/80 truncate"
+          class="surface-well px-2 py-0.5 text-[11px] font-mono text-slate-300 truncate"
           title={currentPattern || '.*'}
         >
           {currentPattern || '.*'}
@@ -126,7 +124,7 @@
       <!-- URLTest parameters summary -->
       {#if group.type === 'urltest'}
         <span
-          class="hidden md:inline-flex text-[11px] font-mono tabular-nums text-slate-500 shrink-0"
+          class="hidden md:inline-flex text-[11px] font-mono tabular-nums text-slate-400 shrink-0"
         >
           {group.tolerance ?? 50}ms · {group.interval || '3m'}
         </span>
@@ -134,7 +132,7 @@
     </button>
 
     <!-- Right Actions: Live Match Badge + Expand Toggle + Delete -->
-    <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+    <div class="flex items-center gap-1.5 shrink-0">
       <!-- Live Match Badge (Clicking also toggles expand) -->
       <button
         type="button"
@@ -170,16 +168,16 @@
       <button
         type="button"
         onclick={() => onToggleExpand()}
-        class="btn btn-secondary text-xs px-2 py-1"
+        class="btn btn-secondary btn-row"
         aria-expanded={isExpanded}
         aria-label={isExpanded ? '收起配置' : '展开配置'}
         title={isExpanded ? '收起配置' : '展开配置'}
       >
         {#if isExpanded}
-          <ChevronUp size={13} aria-hidden="true" />
+          <ChevronUp size={12} aria-hidden="true" />
           <span>收起</span>
         {:else}
-          <ChevronDown size={13} aria-hidden="true" />
+          <ChevronDown size={12} aria-hidden="true" />
           <span>展开</span>
         {/if}
       </button>
@@ -188,11 +186,11 @@
       <button
         type="button"
         onclick={() => onRemove()}
-        class="btn btn-secondary btn-danger text-xs px-2 py-1"
+        class="btn btn-secondary btn-danger btn-row"
         title="删除此节点分组"
         aria-label="删除此节点分组"
       >
-        <Trash2 size={13} aria-hidden="true" />
+        <Trash2 size={12} aria-hidden="true" />
         <span>删除</span>
       </button>
     </div>
@@ -200,7 +198,7 @@
 
   <!-- 2. Expanded Detail Panel (Drawer / Form Body) -->
   {#if isExpanded}
-    <div class="border-t border-slate-800/80 bg-slate-950/50 p-3.5 sm:p-4 space-y-3.5">
+    <div class="border-t border-[#32302c] bg-[#1b1d1f]/70 p-3.5 sm:p-4 space-y-3.5">
       <!-- Line 1: Basic settings (Name & Type) -->
       <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
         <!-- Tag name input -->
@@ -439,18 +437,20 @@
         <div class="flex items-center justify-between text-xs">
           <span class="font-medium text-slate-300" aria-live="polite">
             {#if !isValidRegex}
-              <span class="text-rose-400"
-                ><span aria-hidden="true">⚠️</span>
-                {matched.error || '正则表达式语法错误，无法解析'}</span
-              >
+              <span class="inline-flex items-center gap-1 text-rose-400">
+                <AlertCircle size={13} aria-hidden="true" />
+                <span>{matched.error || '正则表达式语法错误，无法解析'}</span>
+              </span>
             {:else if matchedNodes.length === 0}
-              <span class="text-amber-400"
-                ><span aria-hidden="true">⚠️</span> 当前节点源中未命中任何节点</span
-              >
+              <span class="inline-flex items-center gap-1 text-amber-400">
+                <AlertCircle size={13} aria-hidden="true" />
+                <span>当前节点源中未命中任何节点</span>
+              </span>
             {:else}
-              <span class="text-emerald-400 tabular-nums"
-                ><span aria-hidden="true">✓</span> 命中 {matchedNodes.length} 个节点</span
-              >
+              <span class="inline-flex items-center gap-1 text-emerald-400 tabular-nums">
+                <Check size={13} aria-hidden="true" />
+                <span>命中 {matchedNodes.length} 个节点</span>
+              </span>
             {/if}
           </span>
           <span class="text-[11px] text-slate-500 font-mono tabular-nums">

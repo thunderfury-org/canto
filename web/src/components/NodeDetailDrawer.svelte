@@ -69,7 +69,7 @@
   {onclose}
 >
   <!-- Section 1: 节点状态与标签改名 -->
-  <section class="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-3">
+  <section class="p-3.5 surface-well rounded-lg space-y-3">
     <div class="flex items-center justify-between gap-2">
       <span class="text-xs font-semibold text-slate-200">节点状态</span>
       <div>
@@ -138,7 +138,7 @@
   <!-- Section 2: 结构化连接参数、协议细节与凭据掩码 -->
   <section class="space-y-4">
     <!-- Basic connection -->
-    <div class="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2.5">
+    <div class="p-3.5 surface-well rounded-lg space-y-2.5">
       <div class="flex items-center justify-between">
         <h3 class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
           <Cable size={13} class="text-slate-400" aria-hidden="true" />
@@ -191,7 +191,7 @@
 
     <!-- Credentials with masking -->
     {#if details.credentials.length > 0}
-      <div class="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2.5">
+      <div class="p-3.5 surface-well rounded-lg space-y-2.5">
         <div class="flex items-center justify-between">
           <h3 class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
             <KeyRound size={13} class="text-amber-400" aria-hidden="true" />
@@ -259,7 +259,7 @@
 
     <!-- TLS & Reality -->
     {#if details.tls}
-      <div class="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2.5">
+      <div class="p-3.5 surface-well rounded-lg space-y-2.5">
         <div class="flex items-center justify-between">
           <h3 class="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
             <Shield size={13} class="text-emerald-400" aria-hidden="true" />
@@ -317,7 +317,7 @@
 
     <!-- Transport (WS, gRPC, HTTP) -->
     {#if details.transport}
-      <div class="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2.5">
+      <div class="p-3.5 surface-well rounded-lg space-y-2.5">
         <div class="flex items-center justify-between">
           <h3 class="text-xs font-semibold text-slate-200">
             传输层细节 ({details.transport.type || '标准'})
@@ -358,7 +358,7 @@
 
     <!-- Multiplex -->
     {#if details.multiplex}
-      <div class="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2.5">
+      <div class="p-3.5 surface-well rounded-lg space-y-2.5">
         <h3 class="text-xs font-semibold text-slate-200">多路复用 (Multiplex)</h3>
         <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs font-mono">
           <div class="bg-slate-900/70 p-2 rounded border border-slate-800/60">
@@ -387,7 +387,7 @@
   </section>
 
   <!-- Section 3: 格式化 sing-box 出站 JSON 与复制 -->
-  <section class="p-3.5 rounded-lg border border-slate-800 bg-slate-950/60 space-y-2.5">
+  <section class="p-3.5 surface-well rounded-lg space-y-2.5">
     <div class="flex items-center justify-between">
       <div class="flex items-center gap-1.5">
         <FileJson size={13} class="text-slate-400" aria-hidden="true" />
