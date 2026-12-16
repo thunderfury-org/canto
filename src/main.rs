@@ -59,6 +59,11 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
     // requiring no root privileges or sing-box process supervisor.
     if !settings.network.enabled && settings.web.enabled {
         info!("canto running in server-only mode (Web Studio)");
+        if settings.web.admin_token.trim().is_empty() {
+            warn!(
+                "Web Studio admin_token is empty; set [web].admin_token or CANTO_ADMIN_TOKEN to allow login"
+            );
+        }
         let web_server =
             canto::web::WebServer::new(settings.web.clone(), settings.canto.work_dir.clone());
         web_server.run().await?;

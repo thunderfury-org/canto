@@ -1,0 +1,15 @@
+.git
+.github
+target
+target-linux
+run
+.data
+*.local.toml
+*.log
+web/node_modules
+web/dist
+docs
+scripts
+tests
+.vscode
+.idea
