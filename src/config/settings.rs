@@ -172,7 +172,7 @@ impl Default for SingBoxSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkSettings {
-    #[serde(default = "default_true")]
+    #[serde(default = "default_false")]
     pub enabled: bool,
     #[serde(default = "default_true")]
     pub bypass_cn: bool,
@@ -209,7 +209,7 @@ pub struct NetworkSettings {
 impl Default for NetworkSettings {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             bypass_cn: true,
             tproxy_port: 7893,
             dns_port: 1053,
@@ -293,8 +293,14 @@ impl NetworkSettings {
 }
 
 impl Settings {
-    /// Load settings from an explicit file or standard search paths
+    /// Load settings from an explicit file or standard search paths, then apply `CANTO_*` env overrides
     pub fn load(custom_path: Option<&Path>) -> Result<Self> {
+        let mut settings = Self::load_without_env(custom_path)?;
+        settings.apply_env_overrides()?;
+        Ok(settings)
+    }
+
+    fn load_without_env(custom_path: Option<&Path>) -> Result<Self> {
         if let Some(path) = custom_path {
             return Self::from_file(path);
         }
@@ -325,6 +331,51 @@ impl Settings {
         Ok(Self::default())
     }
 
+    pub fn apply_env_overrides(&mut self) -> Result<()> {
+        self.apply_env_overrides_with(|key| std::env::var(key).ok())
+    }
+
+    pub fn apply_env_overrides_with<F>(&mut self, get_var: F) -> Result<()>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        if let Some(val) = non_empty_env(&get_var, "CANTO_WORK_DIR") {
+            self.canto.work_dir = PathBuf::from(val);
+        }
+        if let Some(val) = non_empty_env(&get_var, "CANTO_SINGBOX_BINARY") {
+            self.singbox.binary = PathBuf::from(val);
+        }
+        if let Some(val) = non_empty_env(&get_var, "CANTO_SINGBOX_SOURCE") {
+            self.singbox.source = val;
+        }
+        if let Some(val) = non_empty_env(&get_var, "CANTO_SINGBOX_CONFIG_PATH") {
+            self.singbox.config_path = PathBuf::from(val);
+        }
+        if let Some(val) = non_empty_env(&get_var, "CANTO_SINGBOX_REFRESH_INTERVAL_SECS") {
+            self.singbox.refresh_interval_secs = val.parse::<u64>().map_err(|e| {
+                CantoError::Config(format!(
+                    "Invalid CANTO_SINGBOX_REFRESH_INTERVAL_SECS '{val}': {e}"
+                ))
+            })?;
+        }
+        if let Some(val) = non_empty_env(&get_var, "CANTO_NETWORK_ENABLED") {
+            self.network.enabled = parse_bool_env("CANTO_NETWORK_ENABLED", &val)?;
+        }
+        if let Some(val) = non_empty_env(&get_var, "CANTO_WEB_ENABLED") {
+            self.web.enabled = parse_bool_env("CANTO_WEB_ENABLED", &val)?;
+        }
+        if let Some(val) = non_empty_env(&get_var, "CANTO_WEB_LISTEN") {
+            self.web.listen = val;
+        }
+        if let Some(val) = non_empty_env(&get_var, "CANTO_ADMIN_TOKEN") {
+            self.web.admin_token = val;
+        }
+        if let Some(val) = non_empty_env(&get_var, "CANTO_PUBLIC_URL") {
+            self.web.public_url = Some(val);
+        }
+        Ok(())
+    }
+
     pub fn from_file(path: &Path) -> Result<Self> {
         let content = fs::read_to_string(path).map_err(|e| {
             CantoError::Config(format!(
@@ -349,6 +400,25 @@ impl Settings {
     }
 }
 
+fn non_empty_env<F>(get_var: &F, key: &str) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    get_var(key)
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn parse_bool_env(key: &str, raw: &str) -> Result<bool> {
+    match raw.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => Err(CantoError::Config(format!(
+            "Invalid boolean value '{raw}' for {key}; expected true/false, 1/0, yes/no, or on/off"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,6 +431,11 @@ mod tests {
     #[test]
     fn test_should_apply_capture_modes() {
         let mut network = NetworkSettings::default();
+        assert!(!network.enabled);
+        assert!(!network.should_apply_capture(false).unwrap());
+        assert!(!network.should_apply_capture(true).unwrap());
+
+        network.enabled = true;
         assert!(network.should_apply_capture(false).unwrap());
         assert!(!network.should_apply_capture(true).unwrap());
 
@@ -438,6 +513,7 @@ lan_cidrs = ["192.168.100.0/24"]
     #[test]
     fn test_local_false_and_bypass_cn_are_valid() {
         let network = NetworkSettings {
+            enabled: true,
             local: false,
             bypass_cn: true,
             ..NetworkSettings::default()
@@ -573,5 +649,90 @@ public_url = "https://canto.example.com/"
         assert!(!example.web.enabled);
         assert_eq!(example.web.listen, "0.0.0.0:5800");
         assert_eq!(example.web.admin_token, "secret_admin_tok_canto_2026");
+    }
+
+    #[test]
+    fn test_omitted_network_enabled_defaults_to_false() {
+        let settings: Settings = toml::from_str(
+            r#"
+[web]
+enabled = true
+admin_token = "tok"
+"#,
+        )
+        .unwrap();
+        assert!(!settings.network.enabled);
+        assert!(settings.web.enabled);
+    }
+
+    #[test]
+    fn test_env_overrides_settings() {
+        let mut settings = Settings::default();
+        settings
+            .apply_env_overrides_with(|key| match key {
+                "CANTO_WORK_DIR" => Some("/data".to_string()),
+                "CANTO_SINGBOX_BINARY" => Some("/usr/local/bin/sing-box".to_string()),
+                "CANTO_SINGBOX_SOURCE" => Some("https://example.com/sub.json".to_string()),
+                "CANTO_SINGBOX_CONFIG_PATH" => Some("/data/config.json".to_string()),
+                "CANTO_SINGBOX_REFRESH_INTERVAL_SECS" => Some("3600".to_string()),
+                "CANTO_NETWORK_ENABLED" => Some("true".to_string()),
+                "CANTO_WEB_ENABLED" => Some("1".to_string()),
+                "CANTO_WEB_LISTEN" => Some("0.0.0.0:8080".to_string()),
+                "CANTO_ADMIN_TOKEN" => Some("env-secret".to_string()),
+                "CANTO_PUBLIC_URL" => Some("https://studio.example.com".to_string()),
+                _ => None,
+            })
+            .unwrap();
+
+        assert_eq!(settings.canto.work_dir, PathBuf::from("/data"));
+        assert_eq!(
+            settings.singbox.binary,
+            PathBuf::from("/usr/local/bin/sing-box")
+        );
+        assert_eq!(settings.singbox.source, "https://example.com/sub.json");
+        assert_eq!(
+            settings.singbox.config_path,
+            PathBuf::from("/data/config.json")
+        );
+        assert_eq!(settings.singbox.refresh_interval_secs, 3600);
+        assert!(settings.network.enabled);
+        assert!(settings.web.enabled);
+        assert_eq!(settings.web.listen, "0.0.0.0:8080");
+        assert_eq!(settings.web.admin_token, "env-secret");
+        assert_eq!(
+            settings.web.public_url,
+            Some("https://studio.example.com".to_string())
+        );
+    }
+
+    #[test]
+    fn test_env_overrides_ignore_empty_and_reject_invalid() {
+        let mut settings = Settings::default();
+        settings.web.admin_token = "keep-me".to_string();
+        settings
+            .apply_env_overrides_with(|key| match key {
+                "CANTO_ADMIN_TOKEN" => Some("   ".to_string()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(settings.web.admin_token, "keep-me");
+
+        let err = settings
+            .apply_env_overrides_with(|key| match key {
+                "CANTO_NETWORK_ENABLED" => Some("maybe".to_string()),
+                _ => None,
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("CANTO_NETWORK_ENABLED"));
+
+        let err = settings
+            .apply_env_overrides_with(|key| match key {
+                "CANTO_SINGBOX_REFRESH_INTERVAL_SECS" => Some("abc".to_string()),
+                _ => None,
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("CANTO_SINGBOX_REFRESH_INTERVAL_SECS"));
     }
 }

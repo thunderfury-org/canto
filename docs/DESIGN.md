@@ -61,7 +61,7 @@ canto
 ```
 
 ### 2.1 职责边界与协作流程
-1. **启动阶段**：CLI 读取 `canto.toml`。`--no-network` / `network.enabled = false` 跳过网络接管。启用时一律 tproxy：策略路由 + `table inet canto`。
+1. **启动阶段**：CLI 读取 `canto.toml` 并叠加 `CANTO_*` 环境变量覆盖。`[network].enabled` 默认为 `false`，`--no-network` / `network.enabled = false` 跳过网络接管；作为网关使用时需显式设置 `network.enabled = true`，启用时一律 tproxy：策略路由 + `table inet canto`。
 2. **配置准备**：读取必填的 `[singbox].source`（本地文件或 HTTP(S) URL）。`run`、`config generate`、无 `--config` 的 `config check`、以及 `status` 走同一条拉取路径。覆盖 inbound 和 `auto_detect_interface`，写出 `config_path`，再调用 `sing-box check`。`bypass_cn` 时再读或下载 `cn_ip.txt`。
 3. **网络接管**：check 通过后装策略路由和 `table inet canto`。
 4. **进程托管**：`ProcessSupervisor` 异步拉起 sing-box，消费 stdout/stderr。源地址是 URL 且 `refresh_interval_secs > 0` 时，按间隔刷新：失败则保持当前进程与 nft；成功则覆盖、check、重启 sing-box，**不拆** nft。

@@ -72,7 +72,7 @@ cargo run -- status
 
 ### 4. Run
 
-Launch canto in foreground with managed transparent proxying:
+Launch canto in foreground with managed transparent proxying (ensure `[network].enabled = true` in `canto.toml`):
 
 ```bash
 cargo run -- run
@@ -83,6 +83,24 @@ Or run in pure proxy mode without applying nftables rules:
 ```bash
 cargo run -- run --no-network
 ```
+
+### 5. Docker (Web Studio server-only mode)
+
+Pre-built multi-arch (`linux/amd64`, `linux/arm64`) images for Web Studio server-only mode (`network.enabled = false`, `web.enabled = true`, with `sing-box` 1.14 included for online config checking) are published to GHCR:
+
+- `latest` / `vX.Y.Z`: stable release tags (`v*`)
+- `edge`: latest `main` branch build
+
+```bash
+docker run -d \
+  --name canto-studio \
+  -p 5800:5800 \
+  -e CANTO_ADMIN_TOKEN=change-me-to-a-strong-password \
+  -v "$(pwd)/data:/data" \
+  ghcr.io/thunderfury-org/canto:latest
+```
+
+Optional environment overrides (applied after loading `canto.toml`): `CANTO_WORK_DIR`, `CANTO_WEB_ENABLED`, `CANTO_WEB_LISTEN`, `CANTO_ADMIN_TOKEN`, `CANTO_PUBLIC_URL`, `CANTO_NETWORK_ENABLED`, `CANTO_SINGBOX_BINARY`. You can also mount a custom config to `/etc/canto/canto.toml`.
 
 ## Subcommands
 
