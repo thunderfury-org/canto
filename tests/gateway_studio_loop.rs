@@ -29,6 +29,7 @@ impl StudioServer {
             listen: "127.0.0.1:0".to_string(),
             admin_token: ADMIN_TOKEN.to_string(),
             public_url: None,
+            ..WebSettings::default()
         };
         let server = WebServer::new(settings, work_dir.clone());
         let bound = server.bind().await.expect("bind web studio");

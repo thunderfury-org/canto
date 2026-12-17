@@ -2,6 +2,7 @@
   import { store } from '../data/store.svelte.js';
   import { createStableKeyResolver, formatLocalDateTime } from '../data/listUtils.js';
   import {
+    REFRESH_TTL_PRESETS,
     collectAvailableProtocols,
     deriveSourceNodes,
     detectStaleCustomTags,
@@ -9,8 +10,12 @@
     filterSourceNodes,
     findProfilesUsingSource,
     formatNodeCount,
+    formatSourceRefreshSummary,
+    formatTtlDuration,
     moveRenameRule,
     pruneStaleCustomTags,
+    refreshSelectValue,
+    resolveDefaultTtlSecs,
     sourceSaveBlocker,
     validateFilterRegex,
     validateRenameRegex,
@@ -48,6 +53,8 @@
   let nodeTab = $state('all');
   let selectedOriginalTag = $state(null);
   let trackedSourceId = $state(null);
+  let customRefreshMode = $state(false);
+  let customRefreshMinutes = $state('10');
 
   $effect(() => {
     const id = activeSource?.id || null;
@@ -57,6 +64,16 @@
       nodeTab = 'all';
       selectedOriginalTag = null;
       savedNotice = false;
+      const initialDraft = id ? store.getSourceDraft(id) : emptySourceDraft();
+      const selectVal = refreshSelectValue(initialDraft.refreshIntervalSecs);
+      customRefreshMode = selectVal === 'custom';
+      if (selectVal === 'custom' && initialDraft.refreshIntervalSecs > 0) {
+        customRefreshMinutes = String(
+          Math.max(1, Math.round(initialDraft.refreshIntervalSecs / 60)),
+        );
+      } else {
+        customRefreshMinutes = '10';
+      }
     }
   });
 
@@ -110,6 +127,10 @@
   });
   let staleCustomTags = $derived(detectStaleCustomTags(rawNodes, activeDraft.customTags || {}));
   let boundProfiles = $derived(findProfilesUsingSource(activeSource?.id, store.profiles));
+  let defaultTtlSecs = $derived(resolveDefaultTtlSecs(store.studioStatus));
+  let refreshSelect = $derived(
+    customRefreshMode ? 'custom' : refreshSelectValue(activeDraft.refreshIntervalSecs),
+  );
 
   function patchActiveDraft(patch) {
     if (!activeSource?.id) return;
@@ -144,9 +165,49 @@
     onClearError();
     try {
       await store.discardSourceDraft(id);
+      const resetDraft = store.getSourceDraft(id);
+      const selectVal = refreshSelectValue(resetDraft.refreshIntervalSecs);
+      customRefreshMode = selectVal === 'custom';
+      if (selectVal === 'custom' && resetDraft.refreshIntervalSecs > 0) {
+        customRefreshMinutes = String(Math.max(1, Math.round(resetDraft.refreshIntervalSecs / 60)));
+      }
     } finally {
       discarding = false;
     }
+  }
+
+  function handleRefreshSelectChange(value) {
+    if (value === 'inherit') {
+      customRefreshMode = false;
+      patchActiveDraft({ refreshIntervalSecs: null });
+      return;
+    }
+    if (value === 'custom') {
+      customRefreshMode = true;
+      const current = activeDraft.refreshIntervalSecs;
+      const mins =
+        typeof current === 'number' && current > 0 ? Math.max(1, Math.round(current / 60)) : 10;
+      customRefreshMinutes = String(mins);
+      patchActiveDraft({ refreshIntervalSecs: mins * 60 });
+      return;
+    }
+    customRefreshMode = false;
+    patchActiveDraft({ refreshIntervalSecs: Number(value) });
+  }
+
+  function handleCustomMinutesInput(raw) {
+    customRefreshMinutes = raw;
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      patchActiveDraft({ refreshIntervalSecs: -1 });
+      return;
+    }
+    const mins = Number(trimmed);
+    if (!Number.isFinite(mins) || !Number.isInteger(mins) || mins < 1) {
+      patchActiveDraft({ refreshIntervalSecs: -1 });
+      return;
+    }
+    patchActiveDraft({ refreshIntervalSecs: mins * 60 });
   }
 
   function toggleProtocolBlacklist(proto) {
@@ -258,6 +319,11 @@
           <span class="text-[11px] text-slate-400 tabular-nums">
             更新于 {formatLocalDateTime(activeSource.lastUpdated)}
           </span>
+          {#if activeSource.type === 'subscription'}
+            <span class="surface-chip px-2 py-0.5 text-[11px] font-mono text-slate-300">
+              {formatSourceRefreshSummary(activeSource.refreshIntervalSecs, defaultTtlSecs)}
+            </span>
+          {/if}
         </div>
 
         {#if boundProfiles.length > 0}
@@ -403,6 +469,54 @@
             <span class="text-[11px] text-slate-400 block">
               支持 Clash YAML、Base64 列表与 sing-box 原生 JSON；仅地址变更时重新拉取远程内容。
             </span>
+          </div>
+
+          <div class="space-y-1.5 pt-2 border-t border-[#2e3033]">
+            <div class="flex items-center justify-between gap-2">
+              <label for="detail-src-refresh-ttl" class="text-slate-300 font-medium">
+                自动更新周期
+              </label>
+              <span class="text-[11px] text-slate-400">
+                仅在请求 `/sub/:token` 且超过周期时惰性更新
+              </span>
+            </div>
+            <div class="flex items-center gap-2">
+              <select
+                id="detail-src-refresh-ttl"
+                name="sourceRefreshTtl"
+                value={refreshSelect}
+                onchange={(event) => handleRefreshSelectChange(event.currentTarget.value)}
+                class="field flex-1 px-3 py-1.5 text-xs"
+              >
+                <option value="inherit">
+                  跟随全局默认（{defaultTtlSecs === 0
+                    ? '已关闭'
+                    : formatTtlDuration(defaultTtlSecs)}）
+                </option>
+                <option value="0">关闭自动更新（仅手动刷新）</option>
+                {#each REFRESH_TTL_PRESETS as presetSecs}
+                  <option value={String(presetSecs)}>{formatTtlDuration(presetSecs)}</option>
+                {/each}
+                <option value="custom">自定义（分钟）</option>
+              </select>
+
+              {#if refreshSelect === 'custom'}
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <input
+                    id="detail-src-refresh-custom-mins"
+                    name="sourceRefreshCustomMinutes"
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={customRefreshMinutes}
+                    oninput={(event) => handleCustomMinutesInput(event.currentTarget.value)}
+                    aria-label="自定义自动更新分钟数"
+                    class="field w-24 px-2.5 py-1.5 text-xs font-mono tabular-nums"
+                  />
+                  <span class="text-slate-400 text-xs">分钟</span>
+                </div>
+              {/if}
+            </div>
           </div>
         {:else}
           <div class="space-y-1.5">

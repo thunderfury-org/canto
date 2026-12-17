@@ -29,6 +29,7 @@ pub struct StatusResponse {
     pub version: &'static str,
     pub started_at: String,
     pub uptime_secs: u64,
+    pub source_refresh_ttl_secs: u64,
 }
 
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -103,6 +104,7 @@ pub async fn handle_status(State(state): State<WebState>) -> Response {
         version: env!("CARGO_PKG_VERSION"),
         started_at: state.started_at_rfc3339.clone(),
         uptime_secs: state.uptime_secs(),
+        source_refresh_ttl_secs: state.settings.source_refresh_ttl_secs,
     };
     let json = serde_json::to_string(&resp).unwrap_or_default();
     Response::builder()

@@ -110,6 +110,8 @@ pub struct WebSettings {
     pub admin_token: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public_url: Option<String>,
+    #[serde(default = "default_source_refresh_ttl_secs")]
+    pub source_refresh_ttl_secs: u64,
 }
 
 impl Default for WebSettings {
@@ -119,8 +121,13 @@ impl Default for WebSettings {
             listen: "0.0.0.0:5800".to_string(),
             admin_token: String::new(),
             public_url: None,
+            source_refresh_ttl_secs: default_source_refresh_ttl_secs(),
         }
     }
+}
+
+fn default_source_refresh_ttl_secs() -> u64 {
+    3600
 }
 
 impl WebSettings {
@@ -373,6 +380,13 @@ impl Settings {
         if let Some(val) = non_empty_env(&get_var, "CANTO_PUBLIC_URL") {
             self.web.public_url = Some(val);
         }
+        if let Some(val) = non_empty_env(&get_var, "CANTO_WEB_SOURCE_REFRESH_TTL_SECS") {
+            self.web.source_refresh_ttl_secs = val.parse::<u64>().map_err(|e| {
+                CantoError::Config(format!(
+                    "Invalid CANTO_WEB_SOURCE_REFRESH_TTL_SECS '{val}': {e}"
+                ))
+            })?;
+        }
         Ok(())
     }
 
@@ -616,6 +630,7 @@ refresh_interval_secs = 3600
         assert_eq!(default_settings.web.listen, "0.0.0.0:5800");
         assert_eq!(default_settings.web.admin_token, "");
         assert_eq!(default_settings.web.public_url, None);
+        assert_eq!(default_settings.web.source_refresh_ttl_secs, 3600);
         assert_eq!(
             default_settings.web.resolve_public_url(),
             "http://0.0.0.0:5800"
@@ -627,11 +642,13 @@ enabled = true
 listen = "127.0.0.1:9000"
 admin_token = "my-secret-token"
 public_url = "https://canto.example.com/"
+source_refresh_ttl_secs = 900
 "#;
         let custom_settings: Settings = toml::from_str(custom_toml).unwrap();
         assert!(custom_settings.web.enabled);
         assert_eq!(custom_settings.web.listen, "127.0.0.1:9000");
         assert_eq!(custom_settings.web.admin_token, "my-secret-token");
+        assert_eq!(custom_settings.web.source_refresh_ttl_secs, 900);
         assert_eq!(
             custom_settings.web.public_url,
             Some("https://canto.example.com/".to_string())
@@ -680,6 +697,7 @@ admin_token = "tok"
                 "CANTO_WEB_LISTEN" => Some("0.0.0.0:8080".to_string()),
                 "CANTO_ADMIN_TOKEN" => Some("env-secret".to_string()),
                 "CANTO_PUBLIC_URL" => Some("https://studio.example.com".to_string()),
+                "CANTO_WEB_SOURCE_REFRESH_TTL_SECS" => Some("1800".to_string()),
                 _ => None,
             })
             .unwrap();
@@ -703,6 +721,7 @@ admin_token = "tok"
             settings.web.public_url,
             Some("https://studio.example.com".to_string())
         );
+        assert_eq!(settings.web.source_refresh_ttl_secs, 1800);
     }
 
     #[test]
@@ -734,5 +753,14 @@ admin_token = "tok"
             .unwrap_err()
             .to_string();
         assert!(err.contains("CANTO_SINGBOX_REFRESH_INTERVAL_SECS"));
+
+        let err = settings
+            .apply_env_overrides_with(|key| match key {
+                "CANTO_WEB_SOURCE_REFRESH_TTL_SECS" => Some("nope".to_string()),
+                _ => None,
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("CANTO_WEB_SOURCE_REFRESH_TTL_SECS"));
     }
 }

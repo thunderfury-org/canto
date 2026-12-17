@@ -70,6 +70,12 @@ pub struct NodeSource {
         alias = "custom_tags"
     )]
     pub custom_tags: BTreeMap<String, String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "refresh_interval_secs"
+    )]
+    pub refresh_interval_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -338,6 +344,31 @@ impl NodeSource {
 
     pub fn effective_node_count(&self) -> usize {
         self.effective_nodes().len()
+    }
+
+    /// Resolves the effective auto-refresh TTL (in seconds) for this source.
+    /// Returns `None` for manual sources or when auto-refresh is disabled (`0`).
+    pub fn effective_refresh_ttl_secs(&self, default_ttl_secs: u64) -> Option<u64> {
+        if self.kind != SourceKind::Subscription {
+            return None;
+        }
+        let ttl = self.refresh_interval_secs.unwrap_or(default_ttl_secs);
+        if ttl == 0 { None } else { Some(ttl) }
+    }
+
+    /// Returns `true` if this subscription source is due for a lazy refresh at `now_unix_secs`.
+    pub fn is_refresh_due(&self, default_ttl_secs: u64, now_unix_secs: u64) -> bool {
+        let Some(ttl_secs) = self.effective_refresh_ttl_secs(default_ttl_secs) else {
+            return false;
+        };
+        let Some(updated_secs) = self
+            .last_updated
+            .as_deref()
+            .and_then(parse_rfc3339_unix_secs)
+        else {
+            return true;
+        };
+        now_unix_secs.saturating_sub(updated_secs) >= ttl_secs
     }
 }
 
@@ -1355,11 +1386,74 @@ pub fn new_source_id() -> String {
 }
 
 pub fn now_rfc3339() -> String {
-    let secs = SystemTime::now()
+    let secs = now_unix_secs();
+    format_unix_utc(secs)
+}
+
+pub fn now_unix_secs() -> u64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
-        .unwrap_or(0);
-    format_unix_utc(secs)
+        .unwrap_or(0)
+}
+
+/// Parses an RFC 3339 UTC/offset timestamp (`YYYY-MM-DDTHH:MM:SS[...](Z|+HH:MM|-HH:MM)`) into Unix seconds.
+pub fn parse_rfc3339_unix_secs(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    let t_pos = s.find(['T', 't'])?;
+    let date_part = &s[..t_pos];
+    let time_and_tz = &s[t_pos + 1..];
+
+    let mut date_parts = date_part.split('-');
+    let year: i64 = date_parts.next()?.parse().ok()?;
+    let month: u32 = date_parts.next()?.parse().ok()?;
+    let day: u32 = date_parts.next()?.parse().ok()?;
+    if date_parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+
+    let (time_part, tz_offset_secs): (&str, i64) =
+        if let Some(stripped) = time_and_tz.strip_suffix(['Z', 'z']) {
+            (stripped, 0)
+        } else {
+            let pos = time_and_tz.rfind(['+', '-'])?;
+            let tz = &time_and_tz[pos..];
+            let sign: i64 = if tz.starts_with('+') { 1 } else { -1 };
+            let tz_digits = &tz[1..];
+            let (hh_str, mm_str) = tz_digits.split_once(':')?;
+            let hh: i64 = hh_str.parse().ok()?;
+            let mm: i64 = mm_str.parse().ok()?;
+            if !(0..=23).contains(&hh) || !(0..=59).contains(&mm) {
+                return None;
+            }
+            (&time_and_tz[..pos], sign * (hh * 3600 + mm * 60))
+        };
+
+    let base_time = time_part.split('.').next()?;
+    let mut time_parts = base_time.split(':');
+    let hour: u64 = time_parts.next()?.parse().ok()?;
+    let min: u64 = time_parts.next()?.parse().ok()?;
+    let sec: u64 = time_parts.next()?.parse().ok()?;
+    if time_parts.next().is_some() || hour > 23 || min > 59 || sec > 59 {
+        return None;
+    }
+
+    let days = days_from_civil(year, month, day);
+    let unix =
+        days * 86400 + (hour as i64) * 3600 + (min as i64) * 60 + (sec as i64) - tz_offset_secs;
+    u64::try_from(unix).ok()
+}
+
+/// Inverse of `civil_from_days`. Howard Hinnant's algorithm.
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = month as u64;
+    let d = day as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + (doe as i64) - 719468
 }
 
 fn format_unix_utc(secs: u64) -> String {
@@ -1396,6 +1490,66 @@ mod tests {
         assert_eq!(format_unix_utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(format_unix_utc(1_704_067_200), "2024-01-01T00:00:00Z");
         assert_eq!(format_unix_utc(1_704_067_261), "2024-01-01T00:01:01Z");
+        assert_eq!(
+            parse_rfc3339_unix_secs("2024-01-01T00:01:01Z"),
+            Some(1_704_067_261)
+        );
+        assert_eq!(
+            parse_rfc3339_unix_secs("2024-01-01T08:01:01+08:00"),
+            Some(1_704_067_261)
+        );
+        assert_eq!(
+            parse_rfc3339_unix_secs("2024-01-01T00:01:01.123Z"),
+            Some(1_704_067_261)
+        );
+    }
+
+    #[test]
+    fn test_source_refresh_due_and_ttl_inheritance() {
+        let mut src = NodeSource {
+            id: "src_ttl".to_string(),
+            name: "TTL".to_string(),
+            kind: SourceKind::Subscription,
+            url: Some("https://example.com/sub".to_string()),
+            content: None,
+            status: Default::default(),
+            last_updated: None,
+            last_error: None,
+            node_count: 0,
+            nodes: Vec::new(),
+            exclude_protocols: Vec::new(),
+            include_pattern: None,
+            exclude_pattern: None,
+            rename_rules: Vec::new(),
+            prefix: None,
+            custom_tags: Default::default(),
+            refresh_interval_secs: None,
+        };
+        assert_eq!(src.effective_refresh_ttl_secs(3600), Some(3600));
+        assert!(src.is_refresh_due(3600, 1_704_067_200));
+
+        // Inherits global disabled (0)
+        assert_eq!(src.effective_refresh_ttl_secs(0), None);
+        assert!(!src.is_refresh_due(0, 1_704_067_200));
+
+        // Per-source override beats global 0
+        src.refresh_interval_secs = Some(600);
+        assert_eq!(src.effective_refresh_ttl_secs(0), Some(600));
+
+        src.last_updated = Some(format_unix_utc(1_704_067_200));
+        assert!(!src.is_refresh_due(0, 1_704_067_200 + 599));
+        assert!(src.is_refresh_due(0, 1_704_067_200 + 600));
+
+        // Per-source disabled (0) beats global 3600
+        src.refresh_interval_secs = Some(0);
+        assert_eq!(src.effective_refresh_ttl_secs(3600), None);
+        assert!(!src.is_refresh_due(3600, 1_704_067_200 + 99999));
+
+        // Manual sources never auto-refresh
+        src.kind = SourceKind::Manual;
+        src.refresh_interval_secs = Some(60);
+        assert_eq!(src.effective_refresh_ttl_secs(3600), None);
+        assert!(!src.is_refresh_due(3600, 1_704_067_200 + 99999));
     }
 
     #[test]
@@ -1842,6 +1996,7 @@ mod tests {
             rename_rules: Vec::new(),
             prefix: None,
             custom_tags: Default::default(),
+            refresh_interval_secs: None,
         };
         // 1. HK-01 [官网] (vmess): matches exclude_pattern AND matches include, but vmess is blacklisted!
         assert_eq!(
@@ -1917,6 +2072,7 @@ mod tests {
             // Prefix with trailing space
             prefix: Some("[主力] ".to_string()),
             custom_tags: Default::default(),
+            refresh_interval_secs: None,
         };
 
         let effective = source.effective_nodes();
@@ -1956,6 +2112,7 @@ mod tests {
             rename_rules: Vec::new(),
             prefix: None,
             custom_tags: Default::default(),
+            refresh_interval_secs: None,
         };
 
         let effective = source.effective_nodes();
@@ -1993,6 +2150,7 @@ mod tests {
             }],
             prefix: Some("Node: ".to_string()),
             custom_tags: Default::default(),
+            refresh_interval_secs: None,
         };
 
         let effective = source.effective_nodes();
@@ -2032,6 +2190,7 @@ mod tests {
             }],
             prefix: Some("[主力] ".to_string()),
             custom_tags,
+            refresh_interval_secs: None,
         };
 
         let effective = source.effective_nodes();
@@ -2070,6 +2229,7 @@ mod tests {
             rename_rules: Vec::new(),
             prefix: Some("Node: ".to_string()),
             custom_tags,
+            refresh_interval_secs: None,
         };
 
         let effective = source.effective_nodes();

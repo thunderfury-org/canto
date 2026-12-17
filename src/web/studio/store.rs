@@ -8,7 +8,7 @@ use tracing::{info, warn};
 
 use crate::error::{CantoError, Result};
 use crate::web::studio::model::{
-    NodeSource, Profile, Template, TemplateMeta, is_safe_id, validate_template_content,
+    NodeSource, Profile, SourceKind, Template, TemplateMeta, is_safe_id, validate_template_content,
 };
 use serde_json::Value;
 
@@ -76,6 +76,41 @@ impl SourceStore {
         *existing = source.clone();
         persist(&self.path, &guard)?;
         Ok(Some(source))
+    }
+
+    /// Applies only fetch/parse outcome fields (`nodes`, `status`, `last_updated`,
+    /// `last_error`, `node_count`) onto the latest stored source while holding the
+    /// write lock, preserving any concurrent edits to rules, prefix, name, or TTL.
+    /// If the source was removed or its `kind`/`url`/`content` changed mid-flight,
+    /// the stale outcome is discarded.
+    pub async fn apply_refresh_outcome(
+        &self,
+        id: &str,
+        expected_kind: SourceKind,
+        expected_key: Option<&str>,
+        outcome: std::result::Result<Vec<Value>, String>,
+    ) -> Result<Option<NodeSource>> {
+        let mut guard = self.inner.write().await;
+        let Some(existing) = guard.iter_mut().find(|item| item.id == id) else {
+            return Ok(None);
+        };
+        if existing.kind != expected_kind {
+            return Ok(Some(existing.clone()));
+        }
+        let current_key = match expected_kind {
+            SourceKind::Subscription => existing.url.as_deref(),
+            SourceKind::Manual => existing.content.as_deref(),
+        };
+        if expected_key.is_some() && current_key != expected_key {
+            return Ok(Some(existing.clone()));
+        }
+        match outcome {
+            Ok(nodes) => existing.mark_active(nodes),
+            Err(err) => existing.mark_error(err),
+        }
+        let saved = existing.clone();
+        persist(&self.path, &guard)?;
+        Ok(Some(saved))
     }
 
     pub async fn delete(&self, id: &str) -> Result<bool> {
@@ -716,6 +751,7 @@ mod tests {
             rename_rules: Vec::new(),
             prefix: None,
             custom_tags: Default::default(),
+            refresh_interval_secs: None,
         };
         source.sync_counts();
         source
