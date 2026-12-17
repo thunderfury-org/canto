@@ -952,6 +952,26 @@ fn validate_dns(
             if typ.is_empty() {
                 return Err(format!("dns server '{tag}' must have a non-empty type"));
             }
+            if matches!(
+                typ,
+                "local" | "hosts" | "dhcp" | "fakeip" | "tailscale" | "resolved"
+            ) {
+                if let Some(server_val) = item.get("server")
+                    && !server_val.is_null()
+                    && server_val.as_str() != Some("")
+                {
+                    return Err(format!(
+                        "dns server '{tag}' of type '{typ}' must not set 'server'"
+                    ));
+                }
+                if let Some(port_val) = item.get("server_port")
+                    && !port_val.is_null()
+                {
+                    return Err(format!(
+                        "dns server '{tag}' of type '{typ}' must not set 'server_port'"
+                    ));
+                }
+            }
             if !dns_server_tags.insert(tag.to_string()) {
                 return Err(format!("duplicate dns server tag '{tag}'"));
             }
@@ -2193,5 +2213,42 @@ mod tests {
             }
         });
         assert!(validate_template_content(&undefined_server_on_predefined).is_err());
+    }
+
+    #[test]
+    fn test_rejects_server_address_on_non_address_dns_types() {
+        for (typ, field, value) in [
+            ("fakeip", "server", serde_json::json!("1.1.1.1")),
+            ("local", "server", serde_json::json!("1.1.1.1")),
+            ("dhcp", "server_port", serde_json::json!(53)),
+            ("hosts", "server", serde_json::json!("   ")),
+        ] {
+            let payload = serde_json::json!({
+                "policy_groups": [{ "type": "direct", "tag": "直连" }],
+                "dns": {
+                    "servers": [{
+                        "tag": "dns_bad",
+                        "type": typ,
+                        field: value,
+                    }]
+                }
+            });
+            assert!(
+                validate_template_content(&payload).is_err(),
+                "expected {typ} with {field} to fail validation"
+            );
+        }
+
+        let valid = serde_json::json!({
+            "policy_groups": [{ "type": "direct", "tag": "直连" }],
+            "dns": {
+                "servers": [
+                    { "tag": "dns_fakeip", "type": "fakeip", "inet4_range": "198.18.0.0/15" },
+                    { "tag": "dns_local", "type": "local" },
+                    { "tag": "dns_remote", "type": "https", "server": "1.1.1.1" }
+                ]
+            }
+        });
+        assert!(validate_template_content(&valid).is_ok());
     }
 }

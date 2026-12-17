@@ -16,7 +16,9 @@ import {
   preferredDnsServer,
   resolverIssue,
   selectDnsResultMode,
+  selectServerType,
   serverDraftError,
+  serverUsesAddress,
   summarizeDnsRule,
   withDnsCacheCapacity,
   withDnsClientSubnet,
@@ -266,6 +268,68 @@ test('new server defaults to https without a detour and avoids tag collisions', 
     tag: 'dns_local',
     type: 'dhcp',
   });
+});
+
+test('switching to fakeip or local clears default server address and omits it on apply', () => {
+  const newDraft = createNewServerDraft(['dns_proxy']);
+  assert.equal(newDraft.server, '1.1.1.1');
+
+  const fakeipDraft = selectServerType(newDraft, 'fakeip');
+  assert.equal(fakeipDraft.type, 'fakeip');
+  assert.equal(fakeipDraft.server, '');
+  assert.equal(fakeipDraft.serverPort, '');
+  assert.equal(serverDraftError(fakeipDraft), '');
+  assert.deepEqual(applyServerDraft(fakeipDraft), {
+    tag: 'dns_2',
+    type: 'fakeip',
+  });
+
+  const localDraft = selectServerType({ ...newDraft, serverPort: 'bad' }, 'local');
+  assert.equal(localDraft.server, '');
+  assert.equal(localDraft.serverPort, '');
+  assert.equal(serverDraftError(localDraft), '');
+  assert.deepEqual(applyServerDraft(localDraft), {
+    tag: 'dns_2',
+    type: 'local',
+  });
+
+  const backToHttps = selectServerType(fakeipDraft, 'https');
+  assert.equal(backToHttps.server, '');
+  assert.ok(serverDraftError(backToHttps).includes('server'));
+
+  // Legacy broken fakeip/local servers with server/server_port are sanitized on draft/apply.
+  const legacyFakeip = createServerDraft({
+    tag: 'dns_fakeip',
+    type: 'fakeip',
+    server: '1.1.1.1',
+    server_port: 53,
+    inet4_range: '198.18.0.0/15',
+  });
+  assert.equal(legacyFakeip.server, '');
+  assert.equal(legacyFakeip.serverPort, '');
+  assert.deepEqual(applyServerDraft(legacyFakeip), {
+    tag: 'dns_fakeip',
+    type: 'fakeip',
+    inet4_range: '198.18.0.0/15',
+  });
+
+  // Even if caller mutates draft.server directly, applyServerDraft strips it for non-address types.
+  assert.deepEqual(
+    applyServerDraft({
+      ...createNewServerDraft([]),
+      tag: 'dns_local',
+      type: 'local',
+      server: '1.1.1.1',
+      serverPort: '53',
+    }),
+    {
+      tag: 'dns_local',
+      type: 'local',
+    },
+  );
+  assert.equal(serverUsesAddress('https'), true);
+  assert.equal(serverUsesAddress('fakeip'), false);
+  assert.equal(serverUsesAddress('local'), false);
 });
 
 test('final strategy and flags do not drop servers or rules', () => {

@@ -180,12 +180,28 @@ pub fn expand_profile(template_content: &Value, nodes: &[Value]) -> Expansion {
         if let Some(dns_obj) = obj.get_mut("dns").and_then(Value::as_object_mut) {
             if let Some(servers) = dns_obj.get_mut("servers").and_then(Value::as_array_mut) {
                 for server in servers {
-                    if let Some(server_obj) = server.as_object_mut()
-                        && server_obj
-                            .get("detour")
-                            .is_some_and(|v| v.is_null() || v.as_str() == Some(""))
+                    let Some(server_obj) = server.as_object_mut() else {
+                        continue;
+                    };
+                    if server_obj
+                        .get("detour")
+                        .is_some_and(|v| v.is_null() || v.as_str() == Some(""))
                     {
                         server_obj.remove("detour");
+                    }
+                    let is_non_address_type = server_obj
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .is_some_and(|t| {
+                            matches!(
+                                t,
+                                "local" | "hosts" | "dhcp" | "fakeip" | "tailscale" | "resolved"
+                            )
+                        });
+                    if is_non_address_type {
+                        server_obj.remove("server");
+                        server_obj.remove("server_port");
                     }
                 }
             }
@@ -697,5 +713,28 @@ mod tests {
         assert!(rules[1].get("server").is_none());
         assert!(rules[1]["rules"][0].get("server").is_none());
         assert_eq!(rules[2]["server"], "dns_direct");
+    }
+
+    #[test]
+    fn test_strips_server_address_on_non_address_dns_servers() {
+        let template = json!({
+            "policy_groups": [
+                { "type": "direct", "tag": "直连" }
+            ],
+            "dns": {
+                "servers": [
+                    { "tag": "dns_fakeip", "type": "fakeip", "server": "1.1.1.1", "server_port": 53, "inet4_range": "198.18.0.0/15" },
+                    { "tag": "dns_local", "type": "local", "server": "1.1.1.1" },
+                    { "tag": "dns_proxy", "type": "https", "server": "1.1.1.1" }
+                ]
+            }
+        });
+        let expansion = expand_profile(&template, &[]);
+        let servers = expansion.config["dns"]["servers"].as_array().unwrap();
+        assert!(servers[0].get("server").is_none());
+        assert!(servers[0].get("server_port").is_none());
+        assert_eq!(servers[0]["inet4_range"], "198.18.0.0/15");
+        assert!(servers[1].get("server").is_none());
+        assert_eq!(servers[2]["server"], "1.1.1.1");
     }
 }

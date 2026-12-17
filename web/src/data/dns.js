@@ -26,6 +26,10 @@ export const SERVER_TYPES = [
 
 export const ADDRESS_REQUIRED_SERVER_TYPES = new Set(['https', 'h3', 'tls', 'quic', 'tcp', 'udp']);
 
+export function serverUsesAddress(type) {
+  return ADDRESS_REQUIRED_SERVER_TYPES.has(String(type || '').trim());
+}
+
 export const STRATEGIES = [
   { id: 'prefer_ipv4', label: '优先 IPv4' },
   { id: 'prefer_ipv6', label: '优先 IPv6' },
@@ -329,21 +333,45 @@ export function createServerDraft(server) {
     }
   }
 
+  const type = source.type != null && source.type !== '' ? String(source.type).trim() : 'https';
+  const usesAddress = serverUsesAddress(type);
+
   return {
     tag: source.tag != null ? String(source.tag) : '',
-    type: source.type != null && source.type !== '' ? String(source.type) : 'https',
-    server: source.server != null ? String(source.server) : '',
-    serverPort: source.server_port != null ? String(source.server_port) : '',
-    path: source.path != null ? String(source.path) : '',
-    interfaceName: source.interface != null ? String(source.interface) : '',
-    inet4Range: source.inet4_range != null ? String(source.inet4_range) : '',
-    inet6Range: source.inet6_range != null ? String(source.inet6_range) : '',
+    type,
+    server: usesAddress && source.server != null ? String(source.server) : '',
+    serverPort: usesAddress && source.server_port != null ? String(source.server_port) : '',
+    path: (type === 'https' || type === 'h3') && source.path != null ? String(source.path) : '',
+    interfaceName: type === 'dhcp' && source.interface != null ? String(source.interface) : '',
+    inet4Range: type === 'fakeip' && source.inet4_range != null ? String(source.inet4_range) : '',
+    inet6Range: type === 'fakeip' && source.inet6_range != null ? String(source.inet6_range) : '',
     detour: nonEmpty(source.detour) ? String(source.detour) : '',
     domainResolver,
     domainResolverExtra,
     otherText: JSON.stringify(other, null, 2),
     otherExpanded: Object.keys(other).length > 0,
   };
+}
+
+export function selectServerType(draft, nextType) {
+  const next = cloneJson(draft) || blankServerDraft();
+  const type = nextType ? String(nextType).trim() || 'https' : 'https';
+  next.type = type;
+  if (!serverUsesAddress(type)) {
+    next.server = '';
+    next.serverPort = '';
+  }
+  if (type !== 'https' && type !== 'h3') {
+    next.path = '';
+  }
+  if (type !== 'dhcp') {
+    next.interfaceName = '';
+  }
+  if (type !== 'fakeip') {
+    next.inet4Range = '';
+    next.inet6Range = '';
+  }
+  return next;
 }
 
 export function createNewServerDraft(existingTags) {
@@ -363,14 +391,15 @@ export function applyServerDraft(draft) {
   const tag = String(draft.tag || '').trim();
   if (!tag) throw new Error('标签不能为空');
   server.tag = tag;
-  server.type = draft.type ? String(draft.type) : 'https';
+  server.type = draft.type ? String(draft.type).trim() || 'https' : 'https';
+  const usesAddress = serverUsesAddress(server.type);
 
   const address = String(draft.server || '').trim();
-  if (address) server.server = address;
+  if (usesAddress && address) server.server = address;
   else delete server.server;
 
   const portText = String(draft.serverPort ?? '').trim();
-  if (portText) {
+  if (usesAddress && portText) {
     if (!/^[0-9]+$/.test(portText)) throw new Error('端口必须是 1-65535 的整数');
     const port = Number(portText);
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -423,15 +452,17 @@ export function serverDraftError(draft) {
   if (!draft) return '没有草稿';
   if (!String(draft.tag || '').trim()) return '标签不能为空';
   const type = String(draft.type || 'https').trim();
-  if (ADDRESS_REQUIRED_SERVER_TYPES.has(type) && !String(draft.server || '').trim()) {
-    return `${type} 类型 DNS 服务器需要填写地址 (server)`;
-  }
-  const portText = String(draft.serverPort ?? '').trim();
-  if (portText) {
-    if (!/^[0-9]+$/.test(portText)) return '端口必须是 1-65535 的整数';
-    const port = Number(portText);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      return '端口必须是 1-65535 的整数';
+  if (serverUsesAddress(type)) {
+    if (!String(draft.server || '').trim()) {
+      return `${type} 类型 DNS 服务器需要填写地址 (server)`;
+    }
+    const portText = String(draft.serverPort ?? '').trim();
+    if (portText) {
+      if (!/^[0-9]+$/.test(portText)) return '端口必须是 1-65535 的整数';
+      const port = Number(portText);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        return '端口必须是 1-65535 的整数';
+      }
     }
   }
   return otherError(draft);
