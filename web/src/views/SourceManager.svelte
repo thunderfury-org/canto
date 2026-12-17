@@ -7,8 +7,10 @@
     emptySourceDraft,
     findProfilesUsingSource,
     formatNodeCount,
+    formatSourceRefreshSummary,
     getEffectiveNodes,
     isSourceDirty,
+    resolveDefaultTtlSecs,
     sourceSaveBlocker,
   } from '../data/sourceDraft.js';
   import Drawer from '../components/Drawer.svelte';
@@ -38,6 +40,7 @@
   let createSavable = $derived(canSaveSource(createDraft));
   let createDirty = $derived(isSourceDirty(createDraft, null));
   let activeSource = $derived(store.selectedSource);
+  let defaultTtlSecs = $derived(resolveDefaultTtlSecs(store.studioStatus));
 
   onMount(() => {
     if (store.isAuthenticated) {
@@ -301,6 +304,11 @@
                 <span class="text-[11px] text-slate-400 tabular-nums">
                   更新于 {formatLocalDateTime(src.lastUpdated)}
                 </span>
+                {#if src.type === 'subscription'}
+                  <span class="surface-chip px-2 py-0.5 text-[11px] font-mono text-slate-300">
+                    {formatSourceRefreshSummary(src.refreshIntervalSecs, defaultTtlSecs)}
+                  </span>
+                {/if}
               </div>
 
               {#if src.url}

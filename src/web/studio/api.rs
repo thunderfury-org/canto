@@ -38,6 +38,8 @@ pub struct CreateSourceRequest {
     pub prefix: Option<String>,
     #[serde(default, alias = "custom_tags")]
     pub custom_tags: BTreeMap<String, String>,
+    #[serde(default, alias = "refresh_interval_secs")]
+    pub refresh_interval_secs: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,6 +63,21 @@ pub struct UpdateSourceRequest {
     pub prefix: Option<String>,
     #[serde(default, alias = "custom_tags")]
     pub custom_tags: Option<BTreeMap<String, String>>,
+    #[serde(
+        default,
+        alias = "refresh_interval_secs",
+        deserialize_with = "deserialize_optional_nullable_u64"
+    )]
+    pub refresh_interval_secs: Option<Option<u64>>,
+}
+
+fn deserialize_optional_nullable_u64<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<u64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<u64>::deserialize(deserializer).map(Some)
 }
 
 pub async fn list_sources(State(state): State<WebState>) -> Response {
@@ -109,6 +126,10 @@ pub async fn create_source(
         }
     }
 
+    let refresh_interval_secs = match req.kind {
+        SourceKind::Subscription => req.refresh_interval_secs,
+        SourceKind::Manual => None,
+    };
     let (url, content) = match req.kind {
         SourceKind::Subscription => (normalize_optional(req.url), None),
         SourceKind::Manual => (None, normalize_optional(req.content)),
@@ -130,6 +151,7 @@ pub async fn create_source(
         rename_rules: normalize_rename_rules(req.rename_rules),
         prefix: normalize_prefix(req.prefix),
         custom_tags: normalize_custom_tags(req.custom_tags),
+        refresh_interval_secs,
     };
 
     if source.kind == SourceKind::Subscription {
@@ -237,9 +259,15 @@ pub async fn update_source(
     if let Some(tags) = req.custom_tags {
         source.custom_tags = normalize_custom_tags(tags);
     }
+    if let Some(refresh_interval) = req.refresh_interval_secs {
+        source.refresh_interval_secs = refresh_interval;
+    }
     match source.kind {
         SourceKind::Subscription => source.content = None,
-        SourceKind::Manual => source.url = None,
+        SourceKind::Manual => {
+            source.url = None;
+            source.refresh_interval_secs = None;
+        }
     }
 
     if let Some(nodes) = req.nodes {
@@ -263,8 +291,11 @@ pub async fn update_source(
                     );
                 }
                 let should_fetch = prev_kind != SourceKind::Subscription || source.url != prev_url;
-                if should_fetch && let Err(err) = state.source_manager.ingest(&mut source).await {
-                    return json_error(StatusCode::BAD_REQUEST, &err);
+                if should_fetch {
+                    state.source_manager.clear_cooldown(&source.id);
+                    if let Err(err) = state.source_manager.ingest(&mut source).await {
+                        return json_error(StatusCode::BAD_REQUEST, &err);
+                    }
                 }
             }
             SourceKind::Manual => {
@@ -717,6 +748,12 @@ pub async fn get_subscription(
     Path(token): Path<String>,
     headers: HeaderMap,
 ) -> Response {
+    if let Some(profile) = state.profiles.get_by_token(&token).await {
+        state
+            .source_manager
+            .ensure_fresh_sources(&profile.source_ids, state.settings.source_refresh_ttl_secs)
+            .await;
+    }
     match state.compiler.compile_by_token(&token).await {
         Ok(compiled) => {
             if headers
@@ -728,7 +765,7 @@ pub async fn get_subscription(
             }
             Response::builder()
                 .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
                 .header(header::ETAG, compiled.etag)
                 .body(Body::from(compiled.raw_bytes))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())

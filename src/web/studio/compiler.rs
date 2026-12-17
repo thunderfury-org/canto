@@ -113,8 +113,9 @@ impl ProfileCompiler {
         }
 
         let expansion = expand_profile(template_content, &nodes);
-        let raw_bytes = serde_json::to_vec(&expansion.config)
+        let mut raw_bytes = serde_json::to_vec_pretty(&expansion.config)
             .map_err(|err| CompileError::SerializationError(err.to_string()))?;
+        raw_bytes.push(b'\n');
         let etag = etag_for(&raw_bytes);
 
         Ok(CompiledProfile {
@@ -237,6 +238,7 @@ mod tests {
             rename_rules: Vec::new(),
             prefix: None,
             custom_tags: Default::default(),
+            refresh_interval_secs: None,
         };
         source.mark_active(vec![
             json!({ "type": "vless", "tag": "HK-Node", "server": "1.1.1.1" }),
@@ -323,6 +325,7 @@ mod tests {
             rename_rules: Vec::new(),
             prefix: None,
             custom_tags: Default::default(),
+            refresh_interval_secs: None,
         };
         sources.insert(source).await.unwrap();
 
@@ -410,6 +413,7 @@ mod tests {
             rename_rules: Vec::new(),
             prefix: None,
             custom_tags: Default::default(),
+            refresh_interval_secs: None,
         };
         source.mark_active(vec![
             json!({ "type": "vless", "tag": "HK-Node-01", "server": "1.1.1.1" }),

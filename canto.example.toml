@@ -32,5 +32,7 @@ enabled = false
 listen = "0.0.0.0:5800"
 admin_token = "secret_admin_tok_canto_2026"
 # public_url = "http://127.0.0.1:5800"
+# 外部节点源惰性自动更新默认有效期（秒，0 表示关闭，默认 3600）
+# source_refresh_ttl_secs = 3600
 # 纯服务端：network.enabled = false 且 web.enabled = true
 # 网关消费：把 [singbox].source 设为 {public_url}/sub/:token

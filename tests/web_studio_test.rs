@@ -17,6 +17,7 @@ async fn test_public_static_and_spa_fallback() {
         listen: "127.0.0.1:5800".to_string(),
         admin_token: "test_secret_token".to_string(),
         public_url: None,
+        ..WebSettings::default()
     };
     let (state, _dir) = test_state(settings);
     let app = create_app(state);
@@ -94,6 +95,7 @@ async fn test_protected_api_auth_checks() {
         listen: "127.0.0.1:5800".to_string(),
         admin_token: "test_secret_token".to_string(),
         public_url: None,
+        ..WebSettings::default()
     };
     let (state, _dir) = test_state(settings);
     let app = create_app(state);
@@ -261,6 +263,7 @@ async fn test_server_startup_and_graceful_shutdown() {
         listen: "127.0.0.1:0".to_string(),
         admin_token: "test_secret_token".to_string(),
         public_url: None,
+        ..WebSettings::default()
     };
 
     let server = WebServer::new(settings, temp_work_dir());
@@ -302,6 +305,7 @@ fn test_settings() -> WebSettings {
         listen: "127.0.0.1:5800".to_string(),
         admin_token: "test_secret_token".to_string(),
         public_url: None,
+        ..WebSettings::default()
     }
 }
 
@@ -1276,8 +1280,17 @@ async fn test_profiles_crud_preview_and_public_subscription() {
         .unwrap()
         .to_str()
         .unwrap();
-    assert!(content_type.contains("application/json"));
-    let (_, compiled) = json_body(public).await;
+    assert_eq!(content_type, "application/json; charset=utf-8");
+    let raw_sub = String::from_utf8(
+        axum::body::to_bytes(public.into_body(), 1024 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(raw_sub.contains("\n  \"outbounds\""), "{raw_sub}");
+    assert!(raw_sub.ends_with('\n'));
+    let compiled: Value = serde_json::from_str(&raw_sub).unwrap();
     assert_eq!(compiled["outbounds"][1]["outbounds"][0], "HK-01");
     assert_eq!(compiled["outbounds"][3]["server"], "hk.example.com");
     assert_eq!(compiled["log"]["level"], "warn");
@@ -3175,6 +3188,245 @@ async fn test_source_single_node_custom_rename_crud_refresh_and_compilation() {
     assert_eq!(refreshed["customTags"]["HK-01"], "香港VIP 01");
     assert_eq!(refreshed["customTags"]["HK-Old-Missing"], "已下线节点");
 
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn test_subscription_lazy_refresh_ttl_pretty_output_and_preview_isolation() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = temp_work_dir();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let body = Arc::new(tokio::sync::RwLock::new(
+        "vless://uuid@example.com:443#HK-V1".to_string(),
+    ));
+    let hits_clone = Arc::clone(&hits);
+    let body_clone = Arc::clone(&body);
+
+    let feed_app = axum::Router::new().route(
+        "/feed",
+        axum::routing::get(move || {
+            let hits = Arc::clone(&hits_clone);
+            let body = Arc::clone(&body_clone);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                body.read().await.clone()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, feed_app).await;
+    });
+
+    let app = create_app(WebState::new(test_settings(), dir.clone()));
+
+    // Check /api/status exposes default sourceRefreshTtlSecs
+    let (status, status_json) = json_body(
+        app.clone()
+            .oneshot(auth_req("GET", "/api/status", Body::empty()))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status_json["sourceRefreshTtlSecs"], 3600);
+
+    // 1. Create subscription source with refreshIntervalSecs = 1
+    let (status, created_src) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "POST",
+                "/api/sources",
+                Body::from(
+                    json!({
+                        "name": "动态外部源",
+                        "type": "subscription",
+                        "url": format!("http://{addr}/feed"),
+                        "refreshIntervalSecs": 1
+                    })
+                    .to_string(),
+                ),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created_src}");
+    assert_eq!(created_src["refreshIntervalSecs"], 1);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    let src_id = created_src["id"].as_str().unwrap().to_string();
+
+    // 2. Create template & profile
+    let (status, tpl) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "POST",
+                "/api/templates",
+                Body::from(
+                    json!({
+                        "name": "T",
+                        "content": {
+                            "policy_groups": [
+                                { "type": "direct", "tag": "direct" },
+                                { "type": "selector", "tag": "Proxy", "outbounds": ["All"] }
+                            ],
+                            "node_groups": [
+                                { "type": "urltest", "tag": "All", "outbounds": ["{.*}"] }
+                            ]
+                        }
+                    })
+                    .to_string(),
+                ),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{tpl}");
+    let tpl_id = tpl["id"].as_str().unwrap().to_string();
+
+    let (status, prof) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "POST",
+                "/api/profiles",
+                Body::from(
+                    json!({
+                        "name": "P",
+                        "templateId": tpl_id,
+                        "sourceIds": [src_id]
+                    })
+                    .to_string(),
+                ),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{prof}");
+    let prof_id = prof["id"].as_str().unwrap().to_string();
+    let token = prof["token"].as_str().unwrap().to_string();
+
+    // 3. Immediate /sub/:token pull is within 1s TTL -> does NOT hit upstream
+    let sub_resp_1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/sub/{token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sub_resp_1.status(), StatusCode::OK);
+    assert_eq!(
+        sub_resp_1
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "application/json; charset=utf-8"
+    );
+    let raw_1 = String::from_utf8(
+        axum::body::to_bytes(sub_resp_1.into_body(), 1024 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(raw_1.contains('\n') && raw_1.ends_with('\n'));
+    let json_1: Value = serde_json::from_str(&raw_1).unwrap();
+    assert!(json_1["outbounds"].to_string().contains("HK-V1"));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // 4. Advance upstream content & wait past 1s TTL
+    *body.write().await = "vless://uuid@example.com:443#HK-V2".to_string();
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+
+    // 4a. Console /api/profiles/:id/compiled stays pure local (does NOT hit upstream)
+    let (status, preview_json) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "GET",
+                &format!("/api/profiles/{prof_id}/compiled"),
+                Body::empty(),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(preview_json["config"].to_string().contains("HK-V1"));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // 4b. /sub/:token triggers lazy refresh and returns fresh HK-V2
+    let sub_resp_2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/sub/{token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sub_resp_2.status(), StatusCode::OK);
+    let (_, json_2) = json_body(sub_resp_2).await;
+    assert!(json_2["outbounds"].to_string().contains("HK-V2"));
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+    // 5. Disable per-source auto-refresh via PUT refreshIntervalSecs: 0
+    let (status, updated_src) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "PUT",
+                &format!("/api/sources/{src_id}"),
+                Body::from(json!({ "refreshIntervalSecs": 0 }).to_string()),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated_src["refreshIntervalSecs"], 0);
+
+    *body.write().await = "vless://uuid@example.com:443#HK-V3".to_string();
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    let sub_resp_3 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/sub/{token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sub_resp_3.status(), StatusCode::OK);
+    let (_, json_3) = json_body(sub_resp_3).await;
+    assert!(json_3["outbounds"].to_string().contains("HK-V2"));
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+    // 6. Reset to inherit global default via PUT refreshIntervalSecs: null
+    let (status, reset_src) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "PUT",
+                &format!("/api/sources/{src_id}"),
+                Body::from(json!({ "refreshIntervalSecs": null }).to_string()),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(reset_src.get("refreshIntervalSecs").is_none());
+
+    server.abort();
     let _ = std::fs::remove_dir_all(dir);
 }
 

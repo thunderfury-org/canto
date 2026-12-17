@@ -24,13 +24,20 @@ import {
   sourceSaveBlocker,
   updateSourceDraft,
   DEFAULT_RESIDENT_PROTOCOLS,
+  DEFAULT_SOURCE_REFRESH_TTL_SECS,
+  REFRESH_TTL_PRESETS,
   FILTER_REASONS,
   classifyNode,
   classifyNodes,
   collectAvailableProtocols,
   formatNodeCount,
+  formatSourceRefreshSummary,
+  formatTtlDuration,
   getEffectiveNodes,
+  normalizeRefreshIntervalSecs,
   normalizeRegexPattern,
+  refreshSelectValue,
+  resolveDefaultTtlSecs,
   validateFilterRegex,
   validateRenameRegex,
   moveRenameRule,
@@ -52,6 +59,7 @@ test('emptySourceDraft returns default structure', () => {
     renameRules: [],
     prefix: '',
     customTags: {},
+    refreshIntervalSecs: null,
   });
 });
 
@@ -138,6 +146,7 @@ test('cleanSourcePayload trims and isolates payload according to type', () => {
     renameRules: [],
     prefix: '',
     customTags: {},
+    refreshIntervalSecs: null,
   });
 
   const manDraft = {
@@ -157,6 +166,7 @@ test('cleanSourcePayload trims and isolates payload according to type', () => {
     renameRules: [],
     prefix: '',
     customTags: {},
+    refreshIntervalSecs: null,
   });
 });
 
@@ -267,6 +277,7 @@ test('commitSourceSave sends click-time payload, updates saved source, and keeps
     renameRules: [],
     prefix: '',
     customTags: {},
+    refreshIntervalSecs: null,
   });
   assert.equal(saved.sources[0].name, '机场A-新名');
   assert.equal(isSourceDraftDirty(saved.session, 'src_1'), false);
@@ -848,4 +859,56 @@ test('source draft handles customTags in dirty detection and payload cleaning', 
     customTags: { 'HK-01': '香港主力' },
   };
   assert.equal(isSourceDirty(draft, cleanOriginal), false);
+});
+
+test('source refresh TTL helpers format, resolve, and validate refreshIntervalSecs', () => {
+  assert.equal(DEFAULT_SOURCE_REFRESH_TTL_SECS, 3600);
+  assert.deepEqual(REFRESH_TTL_PRESETS, [900, 1800, 3600, 21600, 86400]);
+  assert.equal(normalizeRefreshIntervalSecs(null), null);
+  assert.equal(normalizeRefreshIntervalSecs(undefined), null);
+  assert.equal(normalizeRefreshIntervalSecs(''), null);
+  assert.equal(normalizeRefreshIntervalSecs(0), 0);
+  assert.equal(normalizeRefreshIntervalSecs('1800'), 1800);
+  assert.equal(normalizeRefreshIntervalSecs(-5), null);
+
+  assert.equal(resolveDefaultTtlSecs(null), 3600);
+  assert.equal(resolveDefaultTtlSecs({ sourceRefreshTtlSecs: 0 }), 0);
+  assert.equal(resolveDefaultTtlSecs({ sourceRefreshTtlSecs: 1800 }), 1800);
+
+  assert.equal(formatTtlDuration(0), '已关闭');
+  assert.equal(formatTtlDuration(900), '15 分钟');
+  assert.equal(formatTtlDuration(3600), '1 小时');
+  assert.equal(formatTtlDuration(86400), '1 天');
+  assert.equal(formatTtlDuration(90), '90 秒');
+
+  assert.equal(formatSourceRefreshSummary(null, 3600), '自动更新: 跟随默认 (1 小时)');
+  assert.equal(formatSourceRefreshSummary(null, 0), '自动更新: 跟随默认 (已关闭)');
+  assert.equal(formatSourceRefreshSummary(0, 3600), '自动更新: 已关闭');
+  assert.equal(formatSourceRefreshSummary(1800, 3600), '自动更新: 30 分钟');
+
+  assert.equal(refreshSelectValue(null), 'inherit');
+  assert.equal(refreshSelectValue(0), '0');
+  assert.equal(refreshSelectValue(3600), '3600');
+  assert.equal(refreshSelectValue(600), 'custom');
+
+  const orig = {
+    name: '机场源',
+    type: 'subscription',
+    url: 'https://airport.com/sub',
+  };
+  const baseDraft = createSourceDraft(orig);
+  assert.equal(baseDraft.refreshIntervalSecs, null);
+  assert.equal(isSourceDirty(baseDraft, orig), false);
+
+  const customDraft = { ...baseDraft, refreshIntervalSecs: 600 };
+  assert.equal(isSourceDirty(customDraft, orig), true);
+  assert.equal(cleanSourcePayload(customDraft).refreshIntervalSecs, 600);
+
+  const disabledDraft = { ...baseDraft, refreshIntervalSecs: 0 };
+  assert.equal(isSourceDirty(disabledDraft, orig), true);
+  assert.equal(cleanSourcePayload(disabledDraft).refreshIntervalSecs, 0);
+
+  const invalidDraft = { ...baseDraft, refreshIntervalSecs: -1 };
+  assert.equal(isSourceDirty(invalidDraft, orig), true);
+  assert.equal(sourceSaveBlocker(invalidDraft), '自动更新周期须为非负整数秒');
 });

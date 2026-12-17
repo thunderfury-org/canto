@@ -1,4 +1,59 @@
 export const DEFAULT_RESIDENT_PROTOCOLS = ['vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2'];
+export const DEFAULT_SOURCE_REFRESH_TTL_SECS = 3600;
+export const REFRESH_TTL_PRESETS = [900, 1800, 3600, 21600, 86400];
+
+export function normalizeRefreshIntervalSecs(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw < 0) return null;
+    return Math.floor(raw);
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 0) return null;
+    return Math.floor(parsed);
+  }
+  return null;
+}
+
+export function resolveDefaultTtlSecs(studioStatus) {
+  const raw = studioStatus?.sourceRefreshTtlSecs;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+    return Math.floor(raw);
+  }
+  return DEFAULT_SOURCE_REFRESH_TTL_SECS;
+}
+
+export function formatTtlDuration(secs) {
+  const normalized = normalizeRefreshIntervalSecs(secs);
+  if (normalized === null || normalized === 0) return '已关闭';
+  if (normalized % 86400 === 0) return `${normalized / 86400} 天`;
+  if (normalized % 3600 === 0) return `${normalized / 3600} 小时`;
+  if (normalized % 60 === 0) return `${normalized / 60} 分钟`;
+  return `${normalized} 秒`;
+}
+
+export function formatSourceRefreshSummary(
+  sourceRefreshIntervalSecs,
+  defaultTtlSecs = DEFAULT_SOURCE_REFRESH_TTL_SECS,
+) {
+  const override = normalizeRefreshIntervalSecs(sourceRefreshIntervalSecs);
+  if (override === 0) return '自动更新: 已关闭';
+  if (override !== null) return `自动更新: ${formatTtlDuration(override)}`;
+  const fallback = normalizeRefreshIntervalSecs(defaultTtlSecs);
+  if (fallback === 0) return '自动更新: 跟随默认 (已关闭)';
+  return `自动更新: 跟随默认 (${formatTtlDuration(fallback ?? DEFAULT_SOURCE_REFRESH_TTL_SECS)})`;
+}
+
+export function refreshSelectValue(refreshIntervalSecs) {
+  const normalized = normalizeRefreshIntervalSecs(refreshIntervalSecs);
+  if (normalized === null) return 'inherit';
+  if (normalized === 0) return '0';
+  if (REFRESH_TTL_PRESETS.includes(normalized)) return String(normalized);
+  return 'custom';
+}
 
 export const FILTER_REASONS = {
   PROTOCOL_BLACKLIST: '协议黑名单',
@@ -285,6 +340,7 @@ export function emptySourceDraft() {
     renameRules: [],
     prefix: '',
     customTags: {},
+    refreshIntervalSecs: null,
   };
 }
 
@@ -331,6 +387,12 @@ export function createSourceDraft(source) {
     renameRules,
     prefix: typeof source.prefix === 'string' ? source.prefix : '',
     customTags,
+    refreshIntervalSecs:
+      source.type === 'manual'
+        ? null
+        : normalizeRefreshIntervalSecs(
+            source.refreshIntervalSecs ?? source.refresh_interval_secs ?? null,
+          ),
   };
 }
 
@@ -349,6 +411,16 @@ export function sourceSaveBlocker(draft, source = null) {
     }
     if (!/^https?:\/\//i.test(url)) {
       return '节点源地址须以 http:// 或 https:// 开头';
+    }
+    if (
+      draft.refreshIntervalSecs !== null &&
+      draft.refreshIntervalSecs !== undefined &&
+      draft.refreshIntervalSecs !== ''
+    ) {
+      const n = Number(draft.refreshIntervalSecs);
+      if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0) {
+        return '自动更新周期须为非负整数秒';
+      }
     }
   } else if (draft.type === 'manual') {
     const content = typeof draft.content === 'string' ? draft.content.trim() : '';
@@ -421,6 +493,13 @@ export function cleanSourcePayload(draft) {
     }
   }
 
+  const rawTtl = draft?.refreshIntervalSecs;
+  let refreshIntervalSecs = null;
+  if (type === 'subscription' && rawTtl !== null && rawTtl !== undefined && rawTtl !== '') {
+    const n = Number(rawTtl);
+    refreshIntervalSecs = Number.isFinite(n) && Number.isInteger(n) && n >= 0 ? n : rawTtl;
+  }
+
   return {
     name,
     type,
@@ -432,6 +511,7 @@ export function cleanSourcePayload(draft) {
     renameRules,
     prefix,
     customTags,
+    refreshIntervalSecs,
   };
 }
 
@@ -448,7 +528,8 @@ export function isSourceDirty(draft, original) {
       (draft.excludePattern && draft.excludePattern.trim()) ||
       (draft.renameRules && draft.renameRules.length > 0) ||
       (draft.prefix && draft.prefix.length > 0) ||
-      (draft.customTags && Object.keys(draft.customTags).length > 0),
+      (draft.customTags && Object.keys(draft.customTags).length > 0) ||
+      normalizeRefreshIntervalSecs(draft.refreshIntervalSecs) !== null,
     );
   }
   const left = cleanSourcePayload(draft);
@@ -807,7 +888,8 @@ function samePayload(left, right) {
     left.content !== right.content ||
     left.includePattern !== right.includePattern ||
     left.excludePattern !== right.excludePattern ||
-    left.prefix !== right.prefix
+    left.prefix !== right.prefix ||
+    left.refreshIntervalSecs !== right.refreshIntervalSecs
   ) {
     return false;
   }
