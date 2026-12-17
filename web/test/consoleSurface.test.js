@@ -60,6 +60,9 @@ test('navbar includes exit buttons for both mobile and desktop viewports', () =>
 test('component classes are defined in @layer components so utilities can override display', () => {
   const css = read('app.css');
   assert.match(css, /@layer\s+components\s*\{[\s\S]*\.btn\s*\{/);
+  assert.match(css, /@layer\s+base\s*\{[\s\S]*input:focus-visible\s*\{/);
+  assert.match(css, /\.field-group:has\(input:focus-visible\)/);
+  assert.match(css, /\.field-group\s+input:focus-visible\s*\{\s*outline:\s*none;/);
 });
 
 test('top-level navigation and creation buttons use secondary style, reserving primary for persistence', () => {

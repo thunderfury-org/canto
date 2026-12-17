@@ -134,17 +134,19 @@ input[type='radio']:disabled {
   cursor: not-allowed;
 }
 
-a:focus-visible,
-button:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible,
-[role='button']:focus-visible,
-[role='checkbox']:focus-visible,
-[role='tab']:focus-visible,
-summary:focus-visible {
-  outline: 2px solid #e08a2c;
-  outline-offset: 2px;
+@layer base {
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [role='button']:focus-visible,
+  [role='checkbox']:focus-visible,
+  [role='tab']:focus-visible,
+  summary:focus-visible {
+    outline: 2px solid #e08a2c;
+    outline-offset: 2px;
+  }
 }
 
 @layer components {
@@ -313,10 +315,26 @@ summary:focus-visible {
     border-color: var(--color-slate-600);
   }
 
-  .field-group:focus-within {
+  .field-group {
+    background: #141618;
+    border: 1px solid #3c3a36;
+    border-radius: 0.25rem;
+    color: #e6e4df;
+    transition: border-color 140ms ease;
+  }
+
+  .field-group:hover:not(:has(input:focus-visible)) {
+    border-color: #545049;
+  }
+
+  .field-group:has(input:focus-visible) {
     outline: 2px solid #e08a2c;
     outline-offset: 2px;
     border-color: var(--color-slate-600);
+  }
+
+  .field-group input:focus-visible {
+    outline: none;
   }
 
   .field:disabled {

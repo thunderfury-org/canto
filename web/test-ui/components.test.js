@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/sv
 import MultiSelect from '../src/components/MultiSelect.svelte';
 import ConfirmModal from '../src/components/ConfirmModal.svelte';
 import Drawer from '../src/components/Drawer.svelte';
+import RuleConditionsEditor from '../src/components/RuleConditionsEditor.svelte';
 import TagRenameInput from '../src/components/TagRenameInput.svelte';
 import TemplateEditor from '../src/views/TemplateEditor.svelte';
 import { store } from '../src/data/store.svelte.js';
@@ -287,5 +288,47 @@ describe('TagRenameInput and TemplateEditor cascade rename', () => {
     expect(content.route.final).toBe('OpenAI');
     expect(content.route.rules[0].outbound).toBe('OpenAI');
     expect(content.dns.servers[0].detour).toBe('OpenAI');
+  });
+});
+
+describe('RuleConditionsEditor', () => {
+  it('adds conditions, adds/removes tokens, and deletes conditions', async () => {
+    const onAddCondition = vi.fn();
+    const onRemoveCondition = vi.fn();
+    const conditions = [
+      { field: 'rule_set', kind: 'tokens', tokens: ['geosite-cn'] },
+      { field: 'domain_suffix', kind: 'tokens', tokens: ['example.com'] },
+      { field: 'invert', kind: 'boolean', bool: false },
+    ];
+
+    render(RuleConditionsEditor, {
+      props: {
+        conditions,
+        availableFields: [
+          { field: 'rule_set', kind: 'tokens' },
+          { field: 'domain_suffix', kind: 'tokens' },
+          { field: 'domain_keyword', kind: 'tokens' },
+          { field: 'invert', kind: 'boolean' },
+        ],
+        ruleTags: ['geosite-cn', 'geosite-geolocation-!cn'],
+        onAddCondition,
+        onRemoveCondition,
+      },
+    });
+
+    const picker = screen.getByLabelText('选择匹配条件字段');
+    await fireEvent.change(picker, { target: { value: 'domain_keyword' } });
+    expect(onAddCondition).toHaveBeenCalledWith('domain_keyword');
+
+    const input = screen.getByLabelText('domain_suffix 匹配值');
+    await fireEvent.input(input, { target: { value: 'openai.com' } });
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    expect(conditions[1].tokens).toEqual(['example.com', 'openai.com']);
+
+    await fireEvent.click(screen.getByRole('button', { name: '移除 example.com' }));
+    expect(conditions[1].tokens).toEqual(['openai.com']);
+
+    await fireEvent.click(screen.getByRole('button', { name: '删除条件 invert' }));
+    expect(onRemoveCondition).toHaveBeenCalledWith('invert');
   });
 });
