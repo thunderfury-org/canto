@@ -130,7 +130,7 @@
 <div class="relative w-full" bind:this={containerRef}>
   <!-- Trigger Box (separate from nested tag remove buttons to avoid nested interactive elements) -->
   <div
-    class="field flex w-full min-h-[38px] items-start justify-between gap-2 px-2.5 py-1.5 text-left transition-colors hover:border-slate-700"
+    class="field flex w-full min-h-[38px] items-start justify-between gap-2 px-2.5 py-1.5 text-left"
   >
     <div class="flex flex-wrap items-center gap-1.5 overflow-hidden flex-1 py-0.5">
       {#if !selected || selected.length === 0}
@@ -200,7 +200,7 @@
   {#if isOpen}
     <div
       tabindex="-1"
-      class="absolute left-0 z-50 w-full min-w-0 max-w-lg bg-slate-900 border border-slate-700/90 rounded-lg p-2.5 space-y-2 {openUpward
+      class="absolute left-0 z-50 w-full min-w-0 max-w-lg bg-slate-900 border border-[#3c3a36] rounded p-2.5 space-y-2 {openUpward
         ? 'bottom-full mb-1.5'
         : 'top-full mt-1.5'}"
     >
