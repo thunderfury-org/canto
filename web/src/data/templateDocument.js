@@ -548,6 +548,15 @@ export function findRulesUsingRuleTag(ruleTag, content) {
   return findTagReferences(content, TAG_NAMESPACES.RULE_SET, ruleTag);
 }
 
+const NON_ADDRESS_DNS_SERVER_TYPES = new Set([
+  'local',
+  'hosts',
+  'dhcp',
+  'fakeip',
+  'tailscale',
+  'resolved',
+]);
+
 export function validateTemplateContentLocal(content) {
   const errors = [];
   if (!content || typeof content !== 'object' || Array.isArray(content)) {
@@ -683,6 +692,16 @@ export function validateTemplateContentLocal(content) {
       else dnsServerTags.add(tag);
       if (srv && Object.hasOwn(srv, 'address')) {
         errors.push(`DNS 服务器「${tag || '未命名'}」使用了已移除的旧版 address 字段`);
+      }
+      const srvType = String(srv?.type || '').trim();
+      if (NON_ADDRESS_DNS_SERVER_TYPES.has(srvType)) {
+        const hasServer = srv?.server != null && String(srv.server).trim() !== '';
+        const hasPort = srv?.server_port != null && String(srv.server_port).trim() !== '';
+        if (hasServer || hasPort) {
+          errors.push(
+            `DNS 服务器「${tag || '未命名'}」(${srvType}) 不支持 ${hasServer ? 'server' : 'server_port'} 字段`,
+          );
+        }
       }
     }
     for (const srv of Array.isArray(content.dns.servers) ? content.dns.servers : []) {

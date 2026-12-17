@@ -557,3 +557,31 @@ test('validateTemplateContentLocal allows empty server on non-route dns rules an
     validateTemplateContentLocal(withWhitespaceServerPredefined).some((e) => e.includes('未定义')),
   );
 });
+
+test('validateTemplateContentLocal rejects server and server_port on non-address dns servers', () => {
+  const withFakeipServer = {
+    policy_groups: [{ tag: '直连', type: 'direct' }],
+    dns: {
+      servers: [
+        { tag: 'dns_fakeip', type: 'fakeip', server: '1.1.1.1' },
+        { tag: 'dns_local', type: 'local', server: '1.1.1.1' },
+        { tag: 'dns_dhcp', type: 'dhcp', server_port: 53 },
+      ],
+    },
+  };
+  const errs = validateTemplateContentLocal(withFakeipServer);
+  assert.ok(errs.some((e) => e.includes('dns_fakeip') && e.includes('server')));
+  assert.ok(errs.some((e) => e.includes('dns_local') && e.includes('server')));
+  assert.ok(errs.some((e) => e.includes('dns_dhcp') && e.includes('server_port')));
+
+  const validNonAddress = {
+    policy_groups: [{ tag: '直连', type: 'direct' }],
+    dns: {
+      servers: [
+        { tag: 'dns_fakeip', type: 'fakeip', inet4_range: '198.18.0.0/15' },
+        { tag: 'dns_local', type: 'local' },
+      ],
+    },
+  };
+  assert.deepEqual(validateTemplateContentLocal(validNonAddress), []);
+});

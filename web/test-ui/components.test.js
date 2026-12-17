@@ -5,6 +5,7 @@ import ConfirmModal from '../src/components/ConfirmModal.svelte';
 import Drawer from '../src/components/Drawer.svelte';
 import RuleConditionsEditor from '../src/components/RuleConditionsEditor.svelte';
 import TagRenameInput from '../src/components/TagRenameInput.svelte';
+import DnsEditor from '../src/views/DnsEditor.svelte';
 import TemplateEditor from '../src/views/TemplateEditor.svelte';
 import { store } from '../src/data/store.svelte.js';
 
@@ -330,5 +331,46 @@ describe('RuleConditionsEditor', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: '删除条件 invert' }));
     expect(onRemoveCondition).toHaveBeenCalledWith('invert');
+  });
+});
+
+describe('DnsEditor', () => {
+  it('omits default server address when creating fakeip or local servers and cleans legacy entries', async () => {
+    const onCommit = vi.fn();
+    render(DnsEditor, {
+      props: {
+        dns: {
+          servers: [{ tag: 'dns_legacy_local', type: 'local', server: '1.1.1.1' }],
+          rules: [],
+        },
+        outboundTags: ['直连'],
+        ruleTags: [],
+        onCommit,
+      },
+    });
+
+    expect(screen.getByText('不支持 server 字段（编辑保存后可清理）')).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole('button', { name: '添加 DNS 服务器' }));
+
+    const tagInput = document.querySelector('input[name="dnsServerTag"]');
+    const typeSelect = document.querySelector('select[name="dnsServerType"]');
+    await fireEvent.input(tagInput, { target: { value: 'dns_fakeip' } });
+    await fireEvent.change(typeSelect, { target: { value: 'fakeip' } });
+    await fireEvent.click(screen.getByRole('button', { name: '完成' }));
+
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    const committedServers = onCommit.mock.calls[0][0].servers;
+    expect(committedServers[1]).toEqual({ tag: 'dns_fakeip', type: 'fakeip' });
+    expect(committedServers[1]).not.toHaveProperty('server');
+
+    await fireEvent.click(screen.getByRole('button', { name: '编辑此 DNS 服务器' }));
+    await fireEvent.click(screen.getByRole('button', { name: '完成' }));
+
+    expect(onCommit).toHaveBeenCalledTimes(2);
+    expect(onCommit.mock.calls[1][0].servers[0]).toEqual({
+      tag: 'dns_legacy_local',
+      type: 'local',
+    });
   });
 });

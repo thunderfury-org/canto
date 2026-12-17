@@ -21,8 +21,10 @@
     resolverIssue,
     resolverOptions,
     selectDnsResultMode,
+    selectServerType,
     serverDraftError,
     serverTypeOptions,
+    serverUsesAddress,
     strategyOptions,
     summarizeDnsRule,
     tagOptions,
@@ -425,11 +427,19 @@
         {#each servers as server, index (getServerKey(server, index))}
           {@const resolverState = resolverIssue(server, namedServerTags)}
           {@const detourMissing = missingTag(server?.detour, outboundTags)}
-          {@const displayAddress = server?.server
-            ? `${server.server}${server.server_port ? ':' + server.server_port : ''}${server.path || ''}`
-            : server?.type === 'fakeip'
+          {@const serverType = server?.type || 'https'}
+          {@const usesAddress = serverUsesAddress(serverType)}
+          {@const invalidServerField =
+            !usesAddress &&
+            ((server?.server != null && String(server.server).trim() !== '') ||
+              server?.server_port != null)}
+          {@const displayAddress = usesAddress
+            ? server?.server
+              ? `${server.server}${server.server_port ? ':' + server.server_port : ''}${server.path || ''}`
+              : '无地址'
+            : serverType === 'fakeip'
               ? server?.inet4_range || server?.inet6_range || 'fakeip'
-              : server?.type === 'dhcp'
+              : serverType === 'dhcp'
                 ? server?.interface || 'auto'
                 : '无地址'}
           {@const domainResolverLabel =
@@ -456,10 +466,15 @@
                 class="font-mono text-[11px] text-slate-200 md:w-24 md:shrink-0 text-right md:text-left"
                 >{server?.type || 'https'}</span
               >
-              <span
-                class="col-span-2 md:col-span-1 md:flex-1 min-w-0 truncate font-mono text-xs text-slate-300"
-                >{displayAddress}</span
-              >
+              <span class="col-span-2 md:col-span-1 md:flex-1 min-w-0">
+                <span class="block truncate font-mono text-xs text-slate-300">{displayAddress}</span
+                >
+                {#if invalidServerField}
+                  <span class="text-[10px] text-amber-300"
+                    >不支持 server 字段（编辑保存后可清理）</span
+                  >
+                {/if}
+              </span>
               <span class="min-w-0 md:w-32 md:shrink-0 flex items-center gap-1 md:block">
                 <span class="md:hidden text-[10px] text-slate-500 font-sans shrink-0">Detour:</span>
                 <span class="block truncate font-mono text-xs text-slate-300"
@@ -818,7 +833,10 @@
         <span class="text-xs text-slate-300">协议</span>
         <select
           name="dnsServerType"
-          bind:value={drawer.draft.type}
+          value={drawer.draft.type}
+          onchange={(event) => {
+            drawer.draft = selectServerType(cloneData(drawer.draft), event.currentTarget.value);
+          }}
           class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
         >
           {#each serverTypeOptions(drawer.draft.type) as option}
