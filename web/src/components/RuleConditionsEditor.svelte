@@ -101,7 +101,10 @@
         <div class="rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-1.5">
           <div class="flex items-center justify-between gap-2">
             {#if cond.field !== 'rule_set'}
-              <label for="cond-input-{cond.field}" class="font-mono text-xs text-slate-800 truncate">
+              <label
+                for="cond-input-{cond.field}"
+                class="font-mono text-xs text-slate-800 truncate"
+              >
                 {cond.field}
               </label>
             {:else}
