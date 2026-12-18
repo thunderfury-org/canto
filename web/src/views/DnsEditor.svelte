@@ -463,7 +463,8 @@
                 >{server?.type || 'https'}</span
               >
               <span class="col-span-2 md:col-span-1 md:flex-1 min-w-0">
-                <span class="block truncate font-mono text-xs text-slate-700">{displayAddress}</span>
+                <span class="block truncate font-mono text-xs text-slate-700">{displayAddress}</span
+                >
                 {#if invalidServerField}
                   <span class="text-[10px] text-amber-700"
                     >不支持 server 字段（编辑保存后可清理）</span

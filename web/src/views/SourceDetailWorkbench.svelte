@@ -170,9 +170,7 @@
       const selectVal = refreshSelectValue(resetDraft.refreshIntervalSecs);
       customRefreshMode = selectVal === 'custom';
       if (selectVal === 'custom' && resetDraft.refreshIntervalSecs > 0) {
-        customRefreshMinutes = String(
-          Math.max(1, Math.round(resetDraft.refreshIntervalSecs / 60)),
-        );
+        customRefreshMinutes = String(Math.max(1, Math.round(resetDraft.refreshIntervalSecs / 60)));
       }
     } finally {
       discarding = false;
@@ -487,9 +485,7 @@
             class="field flex-1 px-3 py-1.5 text-xs"
           >
             <option value="inherit">
-              跟随全局默认（{defaultTtlSecs === 0
-                ? '已关闭'
-                : formatTtlDuration(defaultTtlSecs)}）
+              跟随全局默认（{defaultTtlSecs === 0 ? '已关闭' : formatTtlDuration(defaultTtlSecs)}）
             </option>
             <option value="0">关闭自动更新（仅手动刷新）</option>
             {#each REFRESH_TTL_PRESETS as presetSecs}
