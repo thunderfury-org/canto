@@ -23,8 +23,6 @@
   } from '../data/experimental.js';
   import ScrollText from 'lucide-svelte/icons/scroll-text';
   import Radio from 'lucide-svelte/icons/radio';
-  import ChevronDown from 'lucide-svelte/icons/chevron-down';
-  import ChevronRight from 'lucide-svelte/icons/chevron-right';
 
   let {
     log = null,
@@ -239,255 +237,116 @@
 </script>
 
 <div class="space-y-4">
-  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-    <section class="surface-card p-4 space-y-3">
-      <h3 class="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
-        <ScrollText size={15} class="text-slate-400" aria-hidden="true" />
-        <span>日志</span>
-      </h3>
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <label class="block space-y-1">
-          <span class="text-xs text-slate-400">日志级别</span>
-          <select
-            name="logLevel"
-            class="field w-full px-2.5 py-1.5 text-xs font-mono text-slate-200"
-            value={typeof log?.level === 'string' ? log.level : ''}
-            onchange={(event) => commitLog(withLogLevel(log, event.currentTarget.value))}
-          >
-            <option value="">（未设置）</option>
-            {#each levels as option}
-              <option value={option.value}
-                >{option.known ? option.value : `${option.value}（未识别）`}</option
-              >
-            {/each}
-          </select>
-        </label>
-        <label class="block space-y-1">
-          <span class="text-xs text-slate-400">日志文件</span>
-          <input
-            type="text"
-            name="logOutput"
-            autocomplete="off"
-            spellcheck="false"
-            class="field w-full px-2.5 py-1.5 text-xs font-mono text-slate-200"
-            value={outputOverride ?? (typeof log?.output === 'string' ? log.output : '')}
-            oninput={(event) => {
-              outputOverride = event.currentTarget.value;
-            }}
-            onblur={() =>
-              commitText(
-                typeof log?.output === 'string' ? log.output : '',
-                outputOverride,
-                () => {
-                  outputOverride = null;
-                },
-                (value) => commitLog(withLogOutput(log, value)),
-              )}
-          />
-        </label>
-      </div>
-      <div class="flex flex-wrap items-center gap-5">
-        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            name="logTimestamp"
-            checked={log?.timestamp === true}
-            onchange={(event) => commitLog(withLogTimestamp(log, event.currentTarget.checked))}
-          />
-          <span>时间戳</span>
-        </label>
-        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            name="logDisabled"
-            checked={log?.disabled === true}
-            onchange={(event) => commitLog(withLogDisabled(log, event.currentTarget.checked))}
-          />
-          <span>禁用日志 (disabled)</span>
-        </label>
-      </div>
-      <div class="space-y-2 pt-1">
-        <button
-          type="button"
-          class="btn btn-ghost text-xs px-2 py-1 -ml-2"
-          aria-expanded={logOtherOpen}
-          onclick={() => {
-            logOtherOpen = !logOtherOpen;
-          }}
+  <section class="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+    <h3 class="text-sm font-semibold text-slate-800 flex items-center gap-1.5">
+      <ScrollText size={15} class="text-slate-500" aria-hidden="true" />
+      <span>日志</span>
+    </h3>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <label class="block space-y-1">
+        <span class="text-xs text-slate-500">日志级别</span>
+        <select
+          name="logLevel"
+          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
+          value={typeof log?.level === 'string' ? log.level : ''}
+          onchange={(event) => commitLog(withLogLevel(log, event.currentTarget.value))}
         >
-          {#if logOtherOpen}
-            <ChevronDown size={13} aria-hidden="true" />
-          {:else}
-            <ChevronRight size={13} aria-hidden="true" />
-          {/if}
-          <span>其他字段</span>
-        </button>
-        {#if logOtherOpen}
-          <textarea
-            name="logOther"
-            aria-label="日志其他字段 JSON"
-            spellcheck="false"
-            class="field w-full h-28 px-3 py-2 text-xs font-mono"
-            value={logOtherOverride ?? logOtherText(log)}
-            oninput={(event) => {
-              logOtherOverride = event.currentTarget.value;
-              logOtherError = '';
-            }}
-            onblur={() => commitOther('log')}
-          ></textarea>
-          {#if logOtherError}
-            <p aria-live="polite" class="text-[11px] text-rose-300">{logOtherError}</p>
-          {/if}
-        {/if}
-      </div>
-    </section>
-
-    <section class="surface-card p-4 space-y-3">
-      <h3 class="text-sm font-semibold text-slate-100">缓存文件</h3>
-      <div class="flex flex-wrap items-center gap-5">
-        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            name="cacheFileEnabled"
-            checked={experimental?.cache_file?.enabled === true}
-            onchange={(event) =>
-              commitExperimental(withCacheEnabled(experimental, event.currentTarget.checked))}
-          />
-          <span>启用</span>
-        </label>
-        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            name="cacheStoreFakeip"
-            checked={experimental?.cache_file?.store_fakeip === true}
-            onchange={(event) =>
-              commitExperimental(
-                withCacheField(experimental, 'store_fakeip', event.currentTarget.checked),
-              )}
-          />
-          <span>持久化 FakeIP (store_fakeip)</span>
-        </label>
-        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            name="cacheStoreDns"
-            checked={experimental?.cache_file?.store_dns === true}
-            onchange={(event) =>
-              commitExperimental(
-                withCacheField(experimental, 'store_dns', event.currentTarget.checked),
-              )}
-          />
-          <span>持久化 DNS 缓存 (store_dns)</span>
-        </label>
-      </div>
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <label class="block space-y-1">
-          <span class="text-xs text-slate-400">缓存文件路径 (path)</span>
-          <input
-            type="text"
-            name="cachePath"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="cache.db…"
-            class="field w-full px-2.5 py-1.5 text-xs font-mono text-slate-200"
-            value={cachePathOverride ??
-              (typeof experimental?.cache_file?.path === 'string'
-                ? experimental.cache_file.path
-                : '')}
-            oninput={(e) => {
-              cachePathOverride = e.currentTarget.value;
-            }}
-            onblur={() =>
-              commitText(
-                typeof experimental?.cache_file?.path === 'string'
-                  ? experimental.cache_file.path
-                  : '',
-                cachePathOverride,
-                () => {
-                  cachePathOverride = null;
-                },
-                (v) => commitExperimental(withCacheField(experimental, 'path', v)),
-              )}
-          />
-        </label>
-        <label class="block space-y-1">
-          <span class="text-xs text-slate-400">缓存实例 ID (cache_id)</span>
-          <input
-            type="text"
-            name="cacheId"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="可选…"
-            class="field w-full px-2.5 py-1.5 text-xs font-mono text-slate-200"
-            value={cacheIdOverride ??
-              (typeof experimental?.cache_file?.cache_id === 'string'
-                ? experimental.cache_file.cache_id
-                : '')}
-            oninput={(e) => {
-              cacheIdOverride = e.currentTarget.value;
-            }}
-            onblur={() =>
-              commitText(
-                typeof experimental?.cache_file?.cache_id === 'string'
-                  ? experimental.cache_file.cache_id
-                  : '',
-                cacheIdOverride,
-                () => {
-                  cacheIdOverride = null;
-                },
-                (v) => commitExperimental(withCacheField(experimental, 'cache_id', v)),
-              )}
-          />
-        </label>
-      </div>
-      <div class="space-y-2 pt-1">
-        <button
-          type="button"
-          class="btn btn-ghost text-xs px-2 py-1 -ml-2"
-          aria-expanded={cacheOtherOpen}
-          onclick={() => {
-            cacheOtherOpen = !cacheOtherOpen;
+          <option value="">（未设置）</option>
+          {#each levels as option}
+            <option value={option.value}
+              >{option.known ? option.value : `${option.value}（未识别）`}</option
+            >
+          {/each}
+        </select>
+      </label>
+      <label class="block space-y-1">
+        <span class="text-xs text-slate-500">日志文件</span>
+        <input
+          type="text"
+          name="logOutput"
+          autocomplete="off"
+          spellcheck="false"
+          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
+          value={outputOverride ?? (typeof log?.output === 'string' ? log.output : '')}
+          oninput={(event) => {
+            outputOverride = event.currentTarget.value;
           }}
-        >
-          {#if cacheOtherOpen}
-            <ChevronDown size={13} aria-hidden="true" />
-          {:else}
-            <ChevronRight size={13} aria-hidden="true" />
-          {/if}
-          <span>其他字段</span>
-        </button>
-        {#if cacheOtherOpen}
-          <textarea
-            name="cacheOther"
-            aria-label="缓存文件其他字段 JSON"
-            spellcheck="false"
-            class="field w-full h-28 px-3 py-2 text-xs font-mono"
-            value={cacheOtherOverride ?? cacheOtherText(experimental)}
-            oninput={(event) => {
-              cacheOtherOverride = event.currentTarget.value;
-              cacheOtherError = '';
-            }}
-            onblur={() => commitOther('cache')}
-          ></textarea>
-          {#if cacheOtherError}
-            <p aria-live="polite" class="text-[11px] text-rose-300">{cacheOtherError}</p>
-          {/if}
+          onblur={() =>
+            commitText(
+              typeof log?.output === 'string' ? log.output : '',
+              outputOverride,
+              () => {
+                outputOverride = null;
+              },
+              (value) => commitLog(withLogOutput(log, value)),
+            )}
+        />
+      </label>
+    </div>
+    <div class="flex flex-wrap items-center gap-5">
+      <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          name="logTimestamp"
+          class="rounded border-slate-300 bg-white text-slate-700 focus:ring-0 focus:ring-offset-0 cursor-pointer"
+          checked={log?.timestamp === true}
+          onchange={(event) => commitLog(withLogTimestamp(log, event.currentTarget.checked))}
+        />
+        <span>时间戳</span>
+      </label>
+      <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          name="logDisabled"
+          class="rounded border-slate-300 bg-white text-slate-700 focus:ring-0 focus:ring-offset-0 cursor-pointer"
+          checked={log?.disabled === true}
+          onchange={(event) => commitLog(withLogDisabled(log, event.currentTarget.checked))}
+        />
+        <span>禁用日志 (disabled)</span>
+      </label>
+    </div>
+    <div class="space-y-2">
+      <button
+        type="button"
+        class="btn btn-secondary text-xs px-2.5 py-1"
+        aria-expanded={logOtherOpen}
+        onclick={() => {
+          logOtherOpen = !logOtherOpen;
+        }}
+      >
+        其他字段
+      </button>
+      {#if logOtherOpen}
+        <textarea
+          name="logOther"
+          aria-label="日志其他字段 JSON"
+          spellcheck="false"
+          class="field w-full h-28 px-3 py-2 text-xs font-mono"
+          value={logOtherOverride ?? logOtherText(log)}
+          oninput={(event) => {
+            logOtherOverride = event.currentTarget.value;
+            logOtherError = '';
+          }}
+          onblur={() => commitOther('log')}
+        ></textarea>
+        {#if logOtherError}
+          <p aria-live="polite" class="text-[11px] text-rose-700">{logOtherError}</p>
         {/if}
-      </div>
-    </section>
-  </div>
+      {/if}
+    </div>
+  </section>
 
-  <section class="surface-card p-4 space-y-3">
-    <div class="flex items-center justify-between gap-3 border-b border-[#32302c] pb-2.5">
-      <h3 class="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
-        <Radio size={15} class="text-slate-400" aria-hidden="true" />
+  <section class="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+    <div class="flex items-center justify-between gap-3">
+      <h3 class="text-sm font-semibold text-slate-800 flex items-center gap-1.5">
+        <Radio size={15} class="text-slate-500" aria-hidden="true" />
         <span>Clash API</span>
       </h3>
       {#if clash}
         <button
           type="button"
           onclick={() => commitExperimental(disableClashApi(experimental))}
-          class="btn btn-secondary btn-row"
+          class="btn btn-secondary"
         >
           停用
         </button>
@@ -495,7 +354,7 @@
         <button
           type="button"
           onclick={() => commitExperimental(enableClashApi(experimental))}
-          class="btn btn-secondary btn-row"
+          class="btn btn-secondary"
         >
           启用
         </button>
@@ -504,15 +363,15 @@
     {#if !clash}
       <p class="text-xs text-slate-500">未启用</p>
     {:else}
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <label class="block space-y-1">
-          <span class="text-xs text-slate-400">控制器监听地址</span>
+          <span class="text-xs text-slate-500">控制器监听地址</span>
           <input
             type="text"
             name="clashExternalController"
             autocomplete="off"
             spellcheck="false"
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             value={controllerOverride ??
               (typeof clash.external_controller === 'string' ? clash.external_controller : '')}
             oninput={(event) => {
@@ -531,13 +390,13 @@
           />
         </label>
         <label class="block space-y-1">
-          <span class="text-xs text-slate-400">密钥</span>
+          <span class="text-xs text-slate-500">密钥</span>
           <input
             type="password"
             name="clashSecret"
             autocomplete="off"
             spellcheck="false"
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             value={secretOverride ?? (typeof clash.secret === 'string' ? clash.secret : '')}
             oninput={(event) => {
               secretOverride = event.currentTarget.value;
@@ -554,10 +413,10 @@
           />
         </label>
         <label class="block space-y-1">
-          <span class="text-xs text-slate-400">默认模式</span>
+          <span class="text-xs text-slate-500">默认模式</span>
           <select
             name="clashDefaultMode"
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             value={clash.default_mode || ''}
             onchange={(event) =>
               commitExperimental(
@@ -573,13 +432,13 @@
           </select>
         </label>
         <label class="block space-y-1">
-          <span class="text-xs text-slate-400">外部面板</span>
+          <span class="text-xs text-slate-500">外部面板</span>
           <input
             type="text"
             name="clashExternalUi"
             autocomplete="off"
             spellcheck="false"
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             value={uiOverride ?? (typeof clash.external_ui === 'string' ? clash.external_ui : '')}
             oninput={(event) => {
               uiOverride = event.currentTarget.value;
@@ -596,13 +455,13 @@
           />
         </label>
         <label class="block space-y-1">
-          <span class="text-xs text-slate-400">面板下载地址</span>
+          <span class="text-xs text-slate-500">面板下载地址</span>
           <input
             type="url"
             name="clashExternalUiDownloadUrl"
             autocomplete="off"
             spellcheck="false"
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             value={downloadOverride ??
               (typeof clash.external_ui_download_url === 'string'
                 ? clash.external_ui_download_url
@@ -627,13 +486,13 @@
           />
         </label>
         <label class="block space-y-1">
-          <span class="text-xs text-slate-400">下载 Detour (external_ui_download_detour)</span>
+          <span class="text-xs text-slate-500">下载 Detour (external_ui_download_detour)</span>
           <input
             type="text"
             name="clashExternalUiDownloadDetour"
             autocomplete="off"
             spellcheck="false"
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             value={downloadDetourOverride ??
               (typeof clash.external_ui_download_detour === 'string'
                 ? clash.external_ui_download_detour
@@ -657,8 +516,8 @@
               )}
           />
         </label>
-        <label class="block space-y-1 sm:col-span-2 lg:col-span-3">
-          <span class="text-xs text-slate-400"
+        <label class="block space-y-1 sm:col-span-2">
+          <span class="text-xs text-slate-500"
             >CORS 允许来源 (access_control_allow_origin，逗号/空格分隔)</span
           >
           <input
@@ -667,7 +526,7 @@
             autocomplete="off"
             spellcheck="false"
             placeholder="如 * 或 http://127.0.0.1:9090…"
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             value={allowOriginOverride ??
               (Array.isArray(clash.access_control_allow_origin)
                 ? clash.access_control_allow_origin.join(', ')
@@ -683,12 +542,11 @@
             }}
           />
         </label>
-        <label
-          class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none sm:col-span-2 lg:col-span-3"
-        >
+        <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer sm:col-span-2">
           <input
             type="checkbox"
             name="clashAllowPrivateNetwork"
+            class="rounded border-slate-300 bg-white"
             checked={clash.access_control_allow_private_network === true}
             onchange={(event) =>
               commitExperimental(
@@ -702,21 +560,16 @@
           <span>允许私有网络访问 (access_control_allow_private_network)</span>
         </label>
       </div>
-      <div class="space-y-2 pt-1">
+      <div class="space-y-2">
         <button
           type="button"
-          class="btn btn-ghost text-xs px-2 py-1 -ml-2"
+          class="btn btn-secondary text-xs px-2.5 py-1"
           aria-expanded={clashOtherOpen}
           onclick={() => {
             clashOtherOpen = !clashOtherOpen;
           }}
         >
-          {#if clashOtherOpen}
-            <ChevronDown size={13} aria-hidden="true" />
-          {:else}
-            <ChevronRight size={13} aria-hidden="true" />
-          {/if}
-          <span>其他字段</span>
+          其他字段
         </button>
         {#if clashOtherOpen}
           <textarea
@@ -732,43 +585,175 @@
             onblur={() => commitOther('clash')}
           ></textarea>
           {#if clashOtherError}
-            <p aria-live="polite" class="text-[11px] text-rose-300">{clashOtherError}</p>
+            <p aria-live="polite" class="text-[11px] text-rose-700">{clashOtherError}</p>
           {/if}
         {/if}
       </div>
     {/if}
   </section>
 
+  <section class="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+    <h3 class="text-sm font-semibold text-slate-800">缓存文件</h3>
+    <div class="flex flex-wrap items-center gap-5">
+      <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          name="cacheFileEnabled"
+          class="rounded border-slate-300 bg-white text-slate-700 focus:ring-0 focus:ring-offset-0 cursor-pointer"
+          checked={experimental?.cache_file?.enabled === true}
+          onchange={(event) =>
+            commitExperimental(withCacheEnabled(experimental, event.currentTarget.checked))}
+        />
+        <span>启用</span>
+      </label>
+      <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          name="cacheStoreFakeip"
+          class="rounded border-slate-300 bg-white"
+          checked={experimental?.cache_file?.store_fakeip === true}
+          onchange={(event) =>
+            commitExperimental(
+              withCacheField(experimental, 'store_fakeip', event.currentTarget.checked),
+            )}
+        />
+        <span>持久化 FakeIP (store_fakeip)</span>
+      </label>
+      <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          name="cacheStoreDns"
+          class="rounded border-slate-300 bg-white"
+          checked={experimental?.cache_file?.store_dns === true}
+          onchange={(event) =>
+            commitExperimental(
+              withCacheField(experimental, 'store_dns', event.currentTarget.checked),
+            )}
+        />
+        <span>持久化 DNS 缓存 (store_dns)</span>
+      </label>
+    </div>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <label class="block space-y-1">
+        <span class="text-xs text-slate-500">缓存文件路径 (path)</span>
+        <input
+          type="text"
+          name="cachePath"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="cache.db…"
+          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
+          value={cachePathOverride ??
+            (typeof experimental?.cache_file?.path === 'string'
+              ? experimental.cache_file.path
+              : '')}
+          oninput={(e) => {
+            cachePathOverride = e.currentTarget.value;
+          }}
+          onblur={() =>
+            commitText(
+              typeof experimental?.cache_file?.path === 'string'
+                ? experimental.cache_file.path
+                : '',
+              cachePathOverride,
+              () => {
+                cachePathOverride = null;
+              },
+              (v) => commitExperimental(withCacheField(experimental, 'path', v)),
+            )}
+        />
+      </label>
+      <label class="block space-y-1">
+        <span class="text-xs text-slate-500">缓存实例 ID (cache_id)</span>
+        <input
+          type="text"
+          name="cacheId"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="可选…"
+          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
+          value={cacheIdOverride ??
+            (typeof experimental?.cache_file?.cache_id === 'string'
+              ? experimental.cache_file.cache_id
+              : '')}
+          oninput={(e) => {
+            cacheIdOverride = e.currentTarget.value;
+          }}
+          onblur={() =>
+            commitText(
+              typeof experimental?.cache_file?.cache_id === 'string'
+                ? experimental.cache_file.cache_id
+                : '',
+              cacheIdOverride,
+              () => {
+                cacheIdOverride = null;
+              },
+              (v) => commitExperimental(withCacheField(experimental, 'cache_id', v)),
+            )}
+        />
+      </label>
+    </div>
+    <div class="space-y-2">
+      <button
+        type="button"
+        class="btn btn-secondary text-xs px-2.5 py-1"
+        aria-expanded={cacheOtherOpen}
+        onclick={() => {
+          cacheOtherOpen = !cacheOtherOpen;
+        }}
+      >
+        其他字段
+      </button>
+      {#if cacheOtherOpen}
+        <textarea
+          name="cacheOther"
+          aria-label="缓存文件其他字段 JSON"
+          spellcheck="false"
+          class="field w-full h-28 px-3 py-2 text-xs font-mono"
+          value={cacheOtherOverride ?? cacheOtherText(experimental)}
+          oninput={(event) => {
+            cacheOtherOverride = event.currentTarget.value;
+            cacheOtherError = '';
+          }}
+          onblur={() => commitOther('cache')}
+        ></textarea>
+        {#if cacheOtherError}
+          <p aria-live="polite" class="text-[11px] text-rose-700">{cacheOtherError}</p>
+        {/if}
+      {/if}
+    </div>
+  </section>
+
   <!-- 高级实验分区与 1.14 顶层扩展模块 (JSON 兜底卡) -->
-  <section class="surface-card p-4 space-y-3">
+  <section class="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
     <div>
-      <h3 class="text-sm font-semibold text-slate-100">高级实验与顶层扩展模块 (JSON)</h3>
-      <p class="text-xs text-slate-400 mt-0.5">
+      <h3 class="text-sm font-semibold text-slate-800">高级实验与顶层扩展模块 (JSON)</h3>
+      <p class="text-xs text-slate-500 mt-0.5">
         用于按需配置 <code>experimental.v2ray_api</code>、<code>experimental.debug</code> 及顶层
         <code>ntp</code>、<code>certificate</code>、<code>services</code> 模块。
       </p>
     </div>
 
-    <div class="space-y-2">
+    <div class="space-y-2.5">
       {#each [{ key: 'v2ray_api', label: 'experimental.v2ray_api', empty: '{}', value: experimental?.v2ray_api }, { key: 'debug', label: 'experimental.debug', empty: '{}', value: experimental?.debug }, { key: 'ntp', label: 'ntp (时间同步)', empty: '{}', value: ntp }, { key: 'certificate', label: 'certificate (自定义证书)', empty: '{}', value: certificate }, { key: 'services', label: 'services (内置服务数组)', empty: '[]', value: services }] as mod}
         {@const isOpen = advancedOpen[mod.key]}
         {@const hasData =
           mod.value != null &&
           (Array.isArray(mod.value) ? mod.value.length > 0 : Object.keys(mod.value).length > 0)}
-        <div class="surface-well p-2.5 space-y-2">
+        <div class="rounded border border-slate-200 bg-slate-50 p-2.5 space-y-2">
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2 text-xs">
-              <span class="font-mono font-semibold text-slate-200">{mod.label}</span>
+              <span class="font-mono font-semibold text-slate-800">{mod.label}</span>
               {#if hasData}
                 <span
-                  class="px-1.5 py-0.5 rounded bg-emerald-950/50 border border-emerald-800/50 text-emerald-300 text-[10px]"
+                  class="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px]"
                   >已配置</span
                 >
               {/if}
             </div>
             <button
               type="button"
-              class="btn btn-secondary btn-row"
+              class="btn btn-secondary text-xs px-2.5 py-1"
               aria-expanded={isOpen}
               onclick={() => {
                 advancedOpen = { ...advancedOpen, [mod.key]: !isOpen };
@@ -791,7 +776,7 @@
               onblur={() => commitAdvancedSection(mod.key)}
             ></textarea>
             {#if advancedErrors[mod.key]}
-              <p aria-live="polite" class="text-[11px] text-rose-300">{advancedErrors[mod.key]}</p>
+              <p aria-live="polite" class="text-[11px] text-rose-700">{advancedErrors[mod.key]}</p>
             {/if}
           {/if}
         </div>

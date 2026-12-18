@@ -34,6 +34,7 @@
   import Trash2 from 'lucide-svelte/icons/trash-2';
   import Pencil from 'lucide-svelte/icons/pencil';
   import Drawer from '../components/Drawer.svelte';
+  import ActionMenu from '../components/ActionMenu.svelte';
 
   const getInboundKey = createStableKeyResolver('inbound');
   const getEndpointKey = createStableKeyResolver('endpoint');
@@ -250,90 +251,81 @@
 </script>
 
 <div class="space-y-4">
-  <div class="surface-card p-4 space-y-3">
-    <div
-      class="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[#32302c] pb-3 gap-3"
-    >
+  <div class="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+    <div class="flex items-center justify-between border-b border-slate-200 pb-3 gap-3">
       <div>
-        <h3 class="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
-          <Cable size={15} class="text-slate-400" aria-hidden="true" />
+        <h3 class="text-sm font-semibold text-slate-800 flex items-center gap-1.5">
+          <Cable size={15} class="text-slate-500" aria-hidden="true" />
           <span>入站</span>
         </h3>
-        <span class="text-xs text-slate-400">
+        <span class="text-xs text-slate-500">
           网关运行时会用 canto.toml 里的 mixed / tproxy / dns 入站替换模板入站。端点、日志和 Clash
           API 仍会进入运行配置。
         </span>
       </div>
-      <button
-        type="button"
-        onclick={openInboundCreate}
-        class="btn btn-secondary btn-cta btn-row shrink-0 self-start sm:self-auto"
-      >
+      <button type="button" onclick={openInboundCreate} class="btn btn-secondary shrink-0">
         <Plus size={13} aria-hidden="true" />
         <span>添加入站</span>
       </button>
     </div>
 
-    <div class="surface-well overflow-hidden">
+    <div class="border border-slate-200 rounded-lg overflow-hidden bg-slate-50">
       <div
-        class="hidden md:flex items-center gap-3 px-3 py-2 bg-[#1b1d1f] border-b border-[#32302c] text-[11px] text-slate-400"
+        class="hidden md:flex items-center gap-3 px-3 py-2 bg-slate-50 border-b border-slate-200 text-[11px] text-slate-500"
       >
         <span class="w-36 shrink-0">标签</span>
         <span class="w-28 shrink-0">类型</span>
         <span class="flex-1 min-w-0">摘要</span>
-        <span class="w-32 shrink-0 text-right">操作</span>
+        <span class="w-10 shrink-0 text-right">操作</span>
       </div>
       {#if inboundItems.length === 0}
-        <div class="py-8 text-center text-xs text-slate-400">还没有入站</div>
+        <div class="py-8 text-center text-xs text-slate-500">还没有入站</div>
       {/if}
-      <div class="divide-y divide-[#2a2c2f]">
+      <div class="divide-y divide-slate-200">
         {#each inboundItems as inbound, index (getInboundKey(inbound, index))}
           {@const summary = summarizeInbound(inbound)}
           <div
-            class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 px-3 py-2.5 hover:bg-[#242628] transition-colors"
+            class="group flex items-center gap-3 px-3 py-2.5 bg-white hover:bg-slate-50 transition-colors"
           >
             <button
               type="button"
-              class="flex-1 min-w-0 grid grid-cols-2 md:flex md:items-center gap-x-3 gap-y-1 text-left cursor-pointer bg-transparent border-0 p-0 rounded"
+              class="flex-1 min-w-0 grid grid-cols-2 md:flex md:items-center gap-x-3 gap-y-1 text-left cursor-pointer bg-transparent border-0 p-0"
               onclick={() => openInboundEdit(index)}
             >
               <span class="w-full md:w-36 md:shrink-0 min-w-0">
-                <span class="block truncate font-mono text-xs font-semibold text-slate-50"
+                <span
+                  class="block truncate font-mono text-xs font-semibold text-slate-900 group-hover:text-brand-600 transition-colors"
                   >{summary.tag || '未命名'}</span
                 >
                 {#if summary.tag && inboundDupes.has(summary.tag)}
-                  <span class="text-[10px] text-amber-300">标签重复</span>
+                  <span class="text-[10px] text-amber-700">标签重复</span>
                 {/if}
               </span>
-              <span
-                class="font-mono text-[11px] text-slate-200 md:w-28 md:shrink-0 text-right md:text-left"
+              <span class="font-mono text-[11px] text-slate-700 md:w-28 md:shrink-0"
                 >{summary.type || '未设置'}</span
               >
-              <span class="col-span-2 md:flex-1 min-w-0 truncate font-mono text-xs text-slate-300"
+              <span class="col-span-2 md:flex-1 min-w-0 truncate font-mono text-xs text-slate-600"
                 >{summary.summary}</span
               >
             </button>
-            <div class="flex items-center justify-end gap-1.5 shrink-0">
-              <button
-                type="button"
-                title="编辑此入站"
-                aria-label="编辑此入站"
-                onclick={() => openInboundEdit(index)}
-                class="btn btn-secondary btn-row"
-              >
-                <Pencil size={12} aria-hidden="true" />
-                <span>编辑</span>
-              </button>
-              <button
-                type="button"
-                title="删除此入站"
-                aria-label="删除此入站"
-                onclick={() => removeInbound(index)}
-                class="btn btn-secondary btn-danger btn-row"
-              >
-                <Trash2 size={12} aria-hidden="true" />
-                <span>删除</span>
-              </button>
+            <div class="w-10 flex items-center justify-end shrink-0">
+              <ActionMenu
+                ariaLabel="操作入站 {summary.tag || index + 1}"
+                items={[
+                  {
+                    label: '编辑入站',
+                    icon: Pencil,
+                    onclick: () => openInboundEdit(index),
+                  },
+                  {
+                    label: '删除入站',
+                    icon: Trash2,
+                    danger: true,
+                    dividerBefore: true,
+                    onclick: () => removeInbound(index),
+                  },
+                ]}
+              />
             </div>
           </div>
         {/each}
@@ -341,86 +333,77 @@
     </div>
   </div>
 
-  <div class="surface-card p-4 space-y-3">
-    <div
-      class="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[#32302c] pb-3 gap-3"
-    >
+  <div class="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+    <div class="flex items-center justify-between border-b border-slate-200 pb-3 gap-3">
       <div>
-        <h3 class="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
-          <Waypoints size={15} class="text-slate-400" aria-hidden="true" />
+        <h3 class="text-sm font-semibold text-slate-800 flex items-center gap-1.5">
+          <Waypoints size={15} class="text-slate-500" aria-hidden="true" />
           <span>端点</span>
         </h3>
       </div>
-      <button
-        type="button"
-        onclick={openEndpointCreate}
-        class="btn btn-secondary btn-cta btn-row shrink-0 self-start sm:self-auto"
-      >
+      <button type="button" onclick={openEndpointCreate} class="btn btn-secondary shrink-0">
         <Plus size={13} aria-hidden="true" />
         <span>添加端点</span>
       </button>
     </div>
 
-    <div class="surface-well overflow-hidden">
+    <div class="border border-slate-200 rounded-lg overflow-hidden bg-slate-50">
       <div
-        class="hidden md:flex items-center gap-3 px-3 py-2 bg-[#1b1d1f] border-b border-[#32302c] text-[11px] text-slate-400"
+        class="hidden md:flex items-center gap-3 px-3 py-2 bg-slate-50 border-b border-slate-200 text-[11px] text-slate-500"
       >
         <span class="w-36 shrink-0">标签</span>
         <span class="w-28 shrink-0">类型</span>
         <span class="flex-1 min-w-0">摘要</span>
-        <span class="w-32 shrink-0 text-right">操作</span>
+        <span class="w-10 shrink-0 text-right">操作</span>
       </div>
       {#if endpointItems.length === 0}
-        <div class="py-8 text-center text-xs text-slate-400">还没有端点</div>
+        <div class="py-8 text-center text-xs text-slate-500">还没有端点</div>
       {/if}
-      <div class="divide-y divide-[#2a2c2f]">
+      <div class="divide-y divide-slate-200">
         {#each endpointItems as endpoint, index (getEndpointKey(endpoint, index))}
           {@const summary = summarizeEndpoint(endpoint)}
           <div
-            class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 px-3 py-2.5 hover:bg-[#242628] transition-colors"
+            class="group flex items-center gap-3 px-3 py-2.5 bg-white hover:bg-slate-50 transition-colors"
           >
             <button
               type="button"
-              class="flex-1 min-w-0 grid grid-cols-2 md:flex md:items-center gap-x-3 gap-y-1 text-left cursor-pointer bg-transparent border-0 p-0 rounded"
+              class="flex-1 min-w-0 grid grid-cols-2 md:flex md:items-center gap-x-3 gap-y-1 text-left cursor-pointer bg-transparent border-0 p-0"
               onclick={() => openEndpointEdit(index)}
             >
               <span class="w-full md:w-36 md:shrink-0 min-w-0">
-                <span class="block truncate font-mono text-xs font-semibold text-slate-50"
+                <span
+                  class="block truncate font-mono text-xs font-semibold text-slate-900 group-hover:text-brand-600 transition-colors"
                   >{summary.tag || '未命名'}</span
                 >
                 {#if summary.tag && endpointDupes.has(summary.tag)}
-                  <span class="text-[10px] text-amber-300">标签重复</span>
+                  <span class="text-[10px] text-amber-700">标签重复</span>
                 {/if}
               </span>
-              <span
-                class="font-mono text-[11px] text-slate-200 md:w-28 md:shrink-0 text-right md:text-left"
+              <span class="font-mono text-[11px] text-slate-700 md:w-28 md:shrink-0"
                 >{summary.type || '未设置'}</span
               >
-              <span class="col-span-2 md:flex-1 min-w-0 truncate font-mono text-xs text-slate-300"
+              <span class="col-span-2 md:flex-1 min-w-0 truncate font-mono text-xs text-slate-600"
                 >{summary.summary}</span
               >
             </button>
-            <div class="flex items-center justify-end gap-1.5 shrink-0">
-              <button
-                type="button"
-                title="编辑此端点"
-                aria-label="编辑此端点"
-                onclick={() => openEndpointEdit(index)}
-                class="btn btn-secondary btn-row"
-              >
-                <Pencil size={12} aria-hidden="true" />
-                <span>编辑</span>
-              </button>
-              <button
-                type="button"
-                title="删除此端点"
-                aria-label="删除此端点"
-                onclick={() => removeEndpoint(index)}
-                class="btn btn-secondary btn-danger btn-row"
-              >
-                <Trash2 size={12} aria-hidden="true" />
-                <span>删除</span>
-              </button>
+            <div class="w-10 flex items-center justify-end shrink-0">
+              <ActionMenu
+                ariaLabel="操作端点 {summary.tag || index + 1}"
+                items={[
+                  {
+                    label: '编辑端点',
+                    icon: Pencil,
+                    onclick: () => openEndpointEdit(index),
+                  },
+                  {
+                    label: '删除端点',
+                    icon: Trash2,
+                    danger: true,
+                    dividerBefore: true,
+                    onclick: () => removeEndpoint(index),
+                  },
+                ]}
+              />
             </div>
           </div>
         {/each}
@@ -440,23 +423,23 @@
     bodyClass="space-y-4"
   >
     <label class="block space-y-1">
-      <span class="text-xs text-slate-300">标签</span>
+      <span class="text-xs text-slate-700">标签</span>
       <input
         type="text"
         name="entryTag"
         autocomplete="off"
         spellcheck="false"
         bind:value={drawer.draft.tag}
-        class="field w-full px-2 py-1.5 text-xs font-mono text-slate-100"
+        class="field w-full px-2 py-1.5 text-xs font-mono text-slate-900"
       />
     </label>
 
     {#if drawer.kind === 'inbound'}
       <label class="block space-y-1">
-        <span class="text-xs text-slate-300">类型</span>
+        <span class="text-xs text-slate-700">类型</span>
         <select
           name="inboundType"
-          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
           value={drawer.draft.type}
           onchange={onInboundType}
         >
@@ -470,7 +453,7 @@
       {#if inboundFamily(drawer.draft.type) === 'tun'}
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">接口名</span>
+            <span class="text-xs text-slate-700">接口名</span>
             <input
               type="text"
               name="inboundInterfaceName"
@@ -480,11 +463,11 @@
               oninput={() => {
                 drawer.draft.interfaceOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">协议栈 (stack)</span>
+            <span class="text-xs text-slate-700">协议栈 (stack)</span>
             <select
               name="inboundStack"
               value={drawer.draft.stack || ''}
@@ -492,7 +475,7 @@
                 drawer.draft.stack = e.currentTarget.value;
                 drawer.draft.stackOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             >
               <option value="">(默认)</option>
               {#each TUN_STACKS as st}
@@ -502,7 +485,7 @@
           </label>
         </div>
         <label class="block space-y-1">
-          <span class="text-xs text-slate-300">地址 (address，逗号或换行分隔)</span>
+          <span class="text-xs text-slate-700">地址 (address，逗号或换行分隔)</span>
           <input
             type="text"
             name="inboundAddress"
@@ -512,12 +495,12 @@
             oninput={() => {
               drawer.draft.addressOwned = true;
             }}
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
           />
         </label>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">MTU</span>
+            <span class="text-xs text-slate-700">MTU</span>
             <input
               type="text"
               name="inboundMtu"
@@ -527,11 +510,11 @@
               oninput={() => {
                 drawer.draft.mtuOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">UDP 超时 (udp_timeout)</span>
+            <span class="text-xs text-slate-700">UDP 超时 (udp_timeout)</span>
             <input
               type="text"
               name="inboundTunUdpTimeout"
@@ -542,12 +525,12 @@
               oninput={() => {
                 drawer.draft.udpTimeoutOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
         </div>
         <label class="block space-y-1">
-          <span class="text-xs text-slate-300">route_address (可选)</span>
+          <span class="text-xs text-slate-700">route_address (可选)</span>
           <input
             type="text"
             name="inboundRouteAddress"
@@ -557,11 +540,11 @@
             oninput={() => {
               drawer.draft.routeAddressOwned = true;
             }}
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
           />
         </label>
         <label class="block space-y-1">
-          <span class="text-xs text-slate-300">route_exclude_address (可选)</span>
+          <span class="text-xs text-slate-700">route_exclude_address (可选)</span>
           <input
             type="text"
             name="inboundRouteExcludeAddress"
@@ -571,15 +554,15 @@
             oninput={() => {
               drawer.draft.routeExcludeAddressOwned = true;
             }}
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
           />
         </label>
-        <div class="grid grid-cols-2 gap-2 text-xs text-slate-300">
+        <div class="grid grid-cols-2 gap-2 text-xs text-slate-700">
           <label class="flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"
               name="inboundAutoRoute"
-              class="rounded border-slate-700 bg-slate-900"
+              class="rounded border-slate-300 bg-white"
               checked={drawer.draft.autoRoute === true}
               onchange={(event) => {
                 drawer.draft.autoRoute = event.currentTarget.checked;
@@ -592,7 +575,7 @@
             <input
               type="checkbox"
               name="inboundStrictRoute"
-              class="rounded border-slate-700 bg-slate-900"
+              class="rounded border-slate-300 bg-white"
               checked={drawer.draft.strictRoute === true}
               onchange={(event) => {
                 drawer.draft.strictRoute = event.currentTarget.checked;
@@ -605,7 +588,7 @@
             <input
               type="checkbox"
               name="inboundAutoRedirect"
-              class="rounded border-slate-700 bg-slate-900"
+              class="rounded border-slate-300 bg-white"
               checked={drawer.draft.autoRedirect === true}
               onchange={(event) => {
                 drawer.draft.autoRedirect = event.currentTarget.checked;
@@ -618,7 +601,7 @@
             <input
               type="checkbox"
               name="inboundEndpointIndependentNat"
-              class="rounded border-slate-700 bg-slate-900"
+              class="rounded border-slate-300 bg-white"
               checked={drawer.draft.endpointIndependentNat === true}
               onchange={(event) => {
                 drawer.draft.endpointIndependentNat = event.currentTarget.checked;
@@ -631,7 +614,7 @@
       {:else if inboundFamily(drawer.draft.type) === 'listen'}
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">监听地址</span>
+            <span class="text-xs text-slate-700">监听地址</span>
             <input
               type="text"
               name="inboundListen"
@@ -641,11 +624,11 @@
               oninput={() => {
                 drawer.draft.listenOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">监听端口</span>
+            <span class="text-xs text-slate-700">监听端口</span>
             <input
               type="text"
               name="inboundListenPort"
@@ -655,11 +638,11 @@
               oninput={() => {
                 drawer.draft.portOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">network (可选)</span>
+            <span class="text-xs text-slate-700">network (可选)</span>
             <select
               name="inboundNetwork"
               value={drawer.draft.network || ''}
@@ -667,7 +650,7 @@
                 drawer.draft.network = e.currentTarget.value;
                 drawer.draft.networkOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             >
               <option value="">(默认 tcp+udp)</option>
               <option value="tcp">tcp</option>
@@ -675,7 +658,7 @@
             </select>
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">UDP 超时 (udp_timeout)</span>
+            <span class="text-xs text-slate-700">UDP 超时 (udp_timeout)</span>
             <input
               type="text"
               name="inboundUdpTimeout"
@@ -686,11 +669,11 @@
               oninput={() => {
                 drawer.draft.udpTimeoutOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">override_address</span>
+            <span class="text-xs text-slate-700">override_address</span>
             <input
               type="text"
               name="inboundOverrideAddress"
@@ -700,11 +683,11 @@
               oninput={() => {
                 drawer.draft.overrideAddressOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">override_port</span>
+            <span class="text-xs text-slate-700">override_port</span>
             <input
               type="text"
               name="inboundOverridePort"
@@ -714,11 +697,11 @@
               oninput={() => {
                 drawer.draft.overridePortOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
         </div>
-        <div class="flex flex-wrap gap-4 text-xs text-slate-300">
+        <div class="flex flex-wrap gap-4 text-xs text-slate-700">
           <label class="flex items-center gap-1.5 cursor-pointer">
             <input
               type="checkbox"
@@ -728,7 +711,7 @@
                 drawer.draft.tcpFastOpen = e.currentTarget.checked;
                 drawer.draft.tcpFastOpenOwned = true;
               }}
-              class="rounded border-slate-700 bg-slate-900"
+              class="rounded border-slate-300 bg-white"
             />
             <span>tcp_fast_open</span>
           </label>
@@ -741,7 +724,7 @@
                 drawer.draft.tcpMultiPath = e.currentTarget.checked;
                 drawer.draft.tcpMultiPathOwned = true;
               }}
-              class="rounded border-slate-700 bg-slate-900"
+              class="rounded border-slate-300 bg-white"
             />
             <span>tcp_multi_path</span>
           </label>
@@ -754,7 +737,7 @@
                 drawer.draft.udpFragment = e.currentTarget.checked;
                 drawer.draft.udpFragmentOwned = true;
               }}
-              class="rounded border-slate-700 bg-slate-900"
+              class="rounded border-slate-300 bg-white"
             />
             <span>udp_fragment</span>
           </label>
@@ -764,10 +747,10 @@
       {/if}
     {:else}
       <label class="block space-y-1">
-        <span class="text-xs text-slate-300">类型</span>
+        <span class="text-xs text-slate-700">类型</span>
         <select
           name="endpointType"
-          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
           value={drawer.draft.type}
           onchange={onEndpointType}
         >
@@ -781,7 +764,7 @@
       {#if endpointFamily(drawer.draft.type) === 'tailscale'}
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <label class="block space-y-1 sm:col-span-2">
-            <span class="text-xs text-slate-300">Auth Key</span>
+            <span class="text-xs text-slate-700">Auth Key</span>
             <input
               type="password"
               name="endpointAuthKey"
@@ -791,11 +774,11 @@
               oninput={() => {
                 drawer.draft.authOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">主机名 (hostname)</span>
+            <span class="text-xs text-slate-700">主机名 (hostname)</span>
             <input
               type="text"
               name="endpointHostname"
@@ -805,11 +788,11 @@
               oninput={() => {
                 drawer.draft.hostnameOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">state_directory</span>
+            <span class="text-xs text-slate-700">state_directory</span>
             <input
               type="text"
               name="endpointStateDir"
@@ -819,11 +802,11 @@
               oninput={() => {
                 drawer.draft.stateDirectoryOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">control_url (Headscale)</span>
+            <span class="text-xs text-slate-700">control_url (Headscale)</span>
             <input
               type="url"
               name="endpointControlUrl"
@@ -833,11 +816,11 @@
               oninput={() => {
                 drawer.draft.controlUrlOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">detour</span>
+            <span class="text-xs text-slate-700">detour</span>
             <select
               name="endpointDetour"
               value={drawer.draft.detour || ''}
@@ -845,7 +828,7 @@
                 drawer.draft.detour = e.currentTarget.value;
                 drawer.draft.detourOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             >
               <option value="">(无)</option>
               {#each outboundTags as oTag}
@@ -857,7 +840,7 @@
             </select>
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">exit_node</span>
+            <span class="text-xs text-slate-700">exit_node</span>
             <input
               type="text"
               name="endpointExitNode"
@@ -867,11 +850,11 @@
               oninput={() => {
                 drawer.draft.exitNodeOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">udp_timeout</span>
+            <span class="text-xs text-slate-700">udp_timeout</span>
             <input
               type="text"
               name="endpointTsUdpTimeout"
@@ -881,12 +864,12 @@
               oninput={() => {
                 drawer.draft.udpTimeoutOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
         </div>
         <label class="block space-y-1">
-          <span class="text-xs text-slate-300">advertise_routes (CIDR 列表)</span>
+          <span class="text-xs text-slate-700">advertise_routes (CIDR 列表)</span>
           <input
             type="text"
             name="endpointAdvertiseRoutes"
@@ -896,15 +879,15 @@
             oninput={() => {
               drawer.draft.advertiseRoutesOwned = true;
             }}
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
           />
         </label>
-        <div class="grid grid-cols-2 gap-2 text-xs text-slate-300">
+        <div class="grid grid-cols-2 gap-2 text-xs text-slate-700">
           <label class="flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"
               name="endpointAcceptRoutes"
-              class="rounded border-slate-700 bg-slate-900"
+              class="rounded border-slate-300 bg-white"
               checked={drawer.draft.acceptRoutes === true}
               onchange={(event) => {
                 drawer.draft.acceptRoutes = event.currentTarget.checked;
@@ -917,7 +900,7 @@
             <input
               type="checkbox"
               name="endpointEphemeral"
-              class="rounded border-slate-700 bg-slate-900"
+              class="rounded border-slate-300 bg-white"
               checked={drawer.draft.ephemeral === true}
               onchange={(event) => {
                 drawer.draft.ephemeral = event.currentTarget.checked;
@@ -930,7 +913,7 @@
             <input
               type="checkbox"
               name="endpointAdvertiseExitNode"
-              class="rounded border-slate-700 bg-slate-900"
+              class="rounded border-slate-300 bg-white"
               checked={drawer.draft.advertiseExitNode === true}
               onchange={(event) => {
                 drawer.draft.advertiseExitNode = event.currentTarget.checked;
@@ -943,7 +926,7 @@
             <input
               type="checkbox"
               name="endpointAllowLan"
-              class="rounded border-slate-700 bg-slate-900"
+              class="rounded border-slate-300 bg-white"
               checked={drawer.draft.exitNodeAllowLanAccess === true}
               onchange={(event) => {
                 drawer.draft.exitNodeAllowLanAccess = event.currentTarget.checked;
@@ -955,7 +938,7 @@
         </div>
       {:else if endpointFamily(drawer.draft.type) === 'wireguard'}
         <label class="block space-y-1">
-          <span class="text-xs text-slate-300">私钥 (private_key)</span>
+          <span class="text-xs text-slate-700">私钥 (private_key)</span>
           <input
             type="password"
             name="endpointPrivateKey"
@@ -965,11 +948,11 @@
             oninput={() => {
               drawer.draft.privateOwned = true;
             }}
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
           />
         </label>
         <label class="block space-y-1">
-          <span class="text-xs text-slate-300">本地地址 (address)</span>
+          <span class="text-xs text-slate-700">本地地址 (address)</span>
           <input
             type="text"
             name="endpointAddress"
@@ -979,12 +962,12 @@
             oninput={() => {
               drawer.draft.addressOwned = true;
             }}
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
           />
         </label>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">接口名 (name)</span>
+            <span class="text-xs text-slate-700">接口名 (name)</span>
             <input
               type="text"
               name="endpointWgName"
@@ -994,11 +977,11 @@
               oninput={() => {
                 drawer.draft.wgNameOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">监听端口</span>
+            <span class="text-xs text-slate-700">监听端口</span>
             <input
               type="text"
               name="endpointListenPort"
@@ -1008,11 +991,11 @@
               oninput={() => {
                 drawer.draft.portOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">MTU</span>
+            <span class="text-xs text-slate-700">MTU</span>
             <input
               type="text"
               name="endpointMtu"
@@ -1022,11 +1005,11 @@
               oninput={() => {
                 drawer.draft.mtuOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">workers</span>
+            <span class="text-xs text-slate-700">workers</span>
             <input
               type="text"
               name="endpointWorkers"
@@ -1036,13 +1019,13 @@
               oninput={() => {
                 drawer.draft.workersOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">udp_timeout</span>
+            <span class="text-xs text-slate-700">udp_timeout</span>
             <input
               type="text"
               name="endpointWgUdpTimeout"
@@ -1052,10 +1035,10 @@
               oninput={() => {
                 drawer.draft.udpTimeoutOwned = true;
               }}
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
-          <label class="flex items-center gap-2 text-xs text-slate-300 pt-4 cursor-pointer">
+          <label class="flex items-center gap-2 text-xs text-slate-700 pt-4 cursor-pointer">
             <input
               type="checkbox"
               name="endpointWgSystem"
@@ -1064,13 +1047,13 @@
                 drawer.draft.wgSystem = e.currentTarget.checked;
                 drawer.draft.wgSystemOwned = true;
               }}
-              class="rounded border-slate-700 bg-slate-900"
+              class="rounded border-slate-300 bg-white"
             />
             <span>system 接口模式</span>
           </label>
         </div>
         <label class="block space-y-1">
-          <span class="text-xs text-slate-300">对端节点列表 (peers JSON Array)</span>
+          <span class="text-xs text-slate-700">对端节点列表 (peers JSON Array)</span>
           <textarea
             name="endpointWgPeers"
             rows="4"
@@ -1079,7 +1062,7 @@
             oninput={() => {
               drawer.draft.peersOwned = true;
             }}
-            class="field w-full px-2.5 py-1.5 text-xs font-mono text-slate-200"
+            class="field w-full px-2.5 py-1.5 text-xs font-mono text-slate-800"
           ></textarea>
         </label>
       {:else if drawer.draft.type}
@@ -1091,7 +1074,7 @@
       <button
         type="button"
         aria-expanded={drawer.draft.otherExpanded}
-        class="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+        class="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
         onclick={() => {
           drawer.draft.otherExpanded = !drawer.draft.otherExpanded;
         }}

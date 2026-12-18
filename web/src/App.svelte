@@ -1,5 +1,6 @@
 <script>
   import { onMount } from 'svelte';
+  import { Tooltip } from 'bits-ui';
   import { store } from './data/store.svelte.js';
   import { AUTH_CHECKING, AUTH_ENTERED } from './data/studioAuth.js';
   import { initRouter, syncHash } from './data/router.js';
@@ -10,6 +11,8 @@
   import SourceManager from './views/SourceManager.svelte';
   import ProfileView from './views/ProfileView.svelte';
   import ConfirmModal from './components/ConfirmModal.svelte';
+  import ToastContainer from './components/ToastContainer.svelte';
+  import SkeletonBlock from './components/SkeletonBlock.svelte';
 
   onMount(() => {
     const cleanup = initRouter(store);
@@ -59,36 +62,51 @@
   });
 </script>
 
-<div
-  class="min-h-screen bg-[#1b1d1f] text-slate-100 flex flex-col font-sans selection:bg-slate-600 selection:text-slate-100"
->
-  <a
-    href="#main-content"
-    class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 btn btn-primary"
+<Tooltip.Provider delayDuration={250}>
+  <div
+    class="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans selection:bg-brand-100 selection:text-brand-700"
   >
-    跳到主内容
-  </a>
-  {#if store.authPhase === AUTH_CHECKING}
-    <header class="px-4 py-3">
-      <span class="font-semibold tracking-tight text-slate-100" translate="no">Canto</span>
-    </header>
-    <div id="main-content" tabindex="-1" class="flex-1"></div>
-  {:else if store.authPhase !== AUTH_ENTERED}
-    <AuthGate />
-  {:else}
-    <Navbar />
+    <a
+      href="#main-content"
+      class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 btn btn-primary"
+    >
+      跳到主内容
+    </a>
+    {#if store.authPhase === AUTH_CHECKING}
+      <header class="bg-white border-b border-slate-200 px-4 py-3">
+        <div class="max-w-6xl mx-auto">
+          <span class="font-semibold tracking-tight text-slate-900" translate="no">Canto</span>
+        </div>
+      </header>
+      <main
+        id="main-content"
+        tabindex="-1"
+        class="flex-1 max-w-6xl w-full mx-auto px-4 py-6 md:px-6 md:py-8"
+      >
+        <SkeletonBlock variant="page" rows={3} />
+      </main>
+    {:else if store.authPhase !== AUTH_ENTERED}
+      <AuthGate />
+    {:else}
+      <Navbar />
 
-    <main id="main-content" tabindex="-1" class="flex-1 max-w-7xl w-full mx-auto p-4 md:p-6">
-      {#if store.currentTab === 'dashboard'}
-        <DashboardView />
-      {:else if store.currentTab === 'templates'}
-        <TemplateEditor />
-      {:else if store.currentTab === 'sources'}
-        <SourceManager />
-      {:else if store.currentTab === 'profiles'}
-        <ProfileView />
-      {/if}
-    </main>
-  {/if}
-  <ConfirmModal />
-</div>
+      <main
+        id="main-content"
+        tabindex="-1"
+        class="flex-1 max-w-6xl w-full mx-auto px-4 py-6 md:px-6 md:py-8"
+      >
+        {#if store.currentTab === 'dashboard'}
+          <DashboardView />
+        {:else if store.currentTab === 'templates'}
+          <TemplateEditor />
+        {:else if store.currentTab === 'sources'}
+          <SourceManager />
+        {:else if store.currentTab === 'profiles'}
+          <ProfileView />
+        {/if}
+      </main>
+    {/if}
+    <ConfirmModal />
+    <ToastContainer />
+  </div>
+</Tooltip.Provider>

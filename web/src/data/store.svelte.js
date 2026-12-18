@@ -83,13 +83,30 @@ class StudioStore {
   // True only after /api/templates replaces the in-memory demo.
   templatesLoaded = $state(false);
   sourcesLoaded = $state(false);
+  profilesLoaded = $state(false);
   profileSaveError = $state('');
   leaveOpen = $state(false);
   leaveScope = $state('logout');
   leaveAction = null;
   studioStatus = $state(null);
+  statusLoading = $state(false);
   statusError = $state('');
   confirmState = $state(createConfirmState());
+  toasts = $state([]);
+  _toastSeq = 0;
+
+  notify(message, tone = 'success', duration = 3000) {
+    if (!message) return;
+    const id = ++this._toastSeq;
+    this.toasts = [...this.toasts.slice(-3), { id, message: String(message), tone }];
+    if (duration > 0 && typeof setTimeout === 'function') {
+      setTimeout(() => this.dismissToast(id), duration);
+    }
+  }
+
+  dismissToast(id) {
+    this.toasts = this.toasts.filter((t) => t.id !== id);
+  }
 
   // Computed
   selectedTemplate = $derived(
@@ -294,6 +311,7 @@ class StudioStore {
     this.profiles = [];
     this.templatesLoaded = false;
     this.sourcesLoaded = false;
+    this.profilesLoaded = false;
     this.studioStatus = null;
   }
 
@@ -652,6 +670,7 @@ class StudioStore {
       this.studioStatus = null;
       return false;
     }
+    this.statusLoading = true;
     try {
       const res = await fetch('/api/status', {
         credentials: 'same-origin',
@@ -668,6 +687,8 @@ class StudioStore {
     } catch (err) {
       this.statusError = '无法获取服务状态: ' + (err.message || err);
       return false;
+    } finally {
+      this.statusLoading = false;
     }
   }
 
@@ -949,6 +970,7 @@ class StudioStore {
       }
       const data = await res.json();
       this.profiles = Array.isArray(data) ? data : [];
+      this.profilesLoaded = true;
       if (this.selectedProfileId && !this.profiles.some((p) => p.id === this.selectedProfileId)) {
         this.selectedProfileId = null;
       }

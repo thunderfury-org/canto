@@ -59,6 +59,7 @@
   import RuleConditionsEditor from '../components/RuleConditionsEditor.svelte';
   import { store } from '../data/store.svelte.js';
   import Drawer from '../components/Drawer.svelte';
+  import ActionMenu from '../components/ActionMenu.svelte';
   import Radio from 'lucide-svelte/icons/radio';
   import Plus from 'lucide-svelte/icons/plus';
   import Trash2 from 'lucide-svelte/icons/trash-2';
@@ -102,12 +103,12 @@
   }
 
   const TONE_CLASS = {
-    server: 'text-slate-200 font-medium bg-slate-800 border-slate-600',
-    reject: 'text-rose-400 font-medium bg-rose-950/40 border-rose-800/50',
-    predefined: 'text-amber-300 font-medium bg-amber-950/40 border-amber-800/50',
-    missing: 'text-rose-400 bg-rose-950/40 border-rose-800/50',
-    other: 'text-slate-300 bg-slate-900/80 border-slate-800',
-    none: 'text-slate-500 bg-slate-900/80 border-slate-800',
+    server: 'text-slate-800 font-medium bg-slate-100 border-slate-300',
+    reject: 'text-rose-700 font-medium bg-rose-50 border-rose-200',
+    predefined: 'text-amber-700 font-medium bg-amber-50 border-amber-200',
+    missing: 'text-rose-700 bg-rose-50 border-rose-200',
+    other: 'text-slate-700 bg-white border-slate-200',
+    none: 'text-slate-500 bg-white border-slate-200',
   };
 
   const TYPE_LABEL = {
@@ -388,42 +389,36 @@
 </script>
 
 <div class="space-y-4">
-  <div class="surface-card p-4 space-y-3">
-    <div
-      class="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[#32302c] pb-3 gap-3"
-    >
+  <div class="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+    <div class="flex items-center justify-between border-b border-slate-200 pb-3 gap-3">
       <div>
-        <h3 class="text-sm font-semibold text-slate-100 flex items-center gap-1.5">
-          <Radio size={15} class="text-slate-400" aria-hidden="true" />
+        <h3 class="text-sm font-semibold text-slate-800 flex items-center gap-1.5">
+          <Radio size={15} class="text-slate-500" aria-hidden="true" />
           <span>上游 DNS 服务器</span>
         </h3>
-        <span class="text-xs text-slate-400">配置协议、上游地址、出站 detour 和域名解析</span>
+        <span class="text-xs text-slate-500">配置协议、上游地址、出站 detour 和域名解析</span>
       </div>
-      <button
-        type="button"
-        onclick={openServerCreate}
-        class="btn btn-secondary btn-cta btn-row shrink-0 self-start sm:self-auto"
-      >
+      <button type="button" onclick={openServerCreate} class="btn btn-secondary shrink-0">
         <Plus size={13} aria-hidden="true" />
         <span>添加 DNS 服务器</span>
       </button>
     </div>
 
-    <div class="surface-well overflow-hidden">
+    <div class="border border-slate-200 rounded-lg overflow-hidden bg-slate-50">
       <div
-        class="hidden md:flex items-center gap-3 px-3 py-2 bg-[#1b1d1f] border-b border-[#32302c] text-[11px] text-slate-400"
+        class="hidden md:flex items-center gap-3 px-3 py-2 bg-slate-50 border-b border-slate-200 text-[11px] text-slate-500"
       >
         <span class="w-36 shrink-0">标签</span>
-        <span class="w-24 shrink-0">协议</span>
+        <span class="w-28 shrink-0">协议</span>
         <span class="flex-1 min-w-0">地址</span>
-        <span class="w-32 shrink-0">Detour</span>
-        <span class="w-36 shrink-0">域名解析</span>
-        <span class="w-32 shrink-0 text-right">操作</span>
+        <span class="w-36 shrink-0">Detour</span>
+        <span class="w-40 shrink-0">域名解析</span>
+        <span class="w-10 shrink-0 text-right">操作</span>
       </div>
       {#if servers.length === 0}
-        <div class="py-8 text-center text-xs text-slate-400">还没有 DNS 服务器</div>
+        <div class="py-8 text-center text-xs text-slate-500">还没有 DNS 服务器</div>
       {/if}
-      <div class="divide-y divide-[#2a2c2f]">
+      <div class="divide-y divide-slate-200">
         {#each servers as server, index (getServerKey(server, index))}
           {@const resolverState = resolverIssue(server, namedServerTags)}
           {@const detourMissing = missingTag(server?.detour, outboundTags)}
@@ -447,76 +442,71 @@
               ? server.domain_resolver
               : server?.domain_resolver?.server || ''}
           <div
-            class="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3 px-3 py-2.5 hover:bg-[#242628] transition-colors"
+            class="group flex items-center gap-3 px-3 py-2.5 bg-white hover:bg-slate-50 transition-colors"
           >
             <button
               type="button"
-              class="flex-1 min-w-0 grid grid-cols-2 md:flex md:items-center gap-x-3 gap-y-1.5 text-left cursor-pointer bg-transparent border-0 p-0"
+              aria-label="编辑此 DNS 服务器"
+              class="flex-1 min-w-0 grid grid-cols-2 md:flex md:items-center gap-x-3 gap-y-1 text-left cursor-pointer bg-transparent border-0 p-0"
               onclick={() => openServerEdit(index)}
             >
               <span class="w-full md:w-36 md:shrink-0 min-w-0">
-                <span class="block truncate font-mono text-xs font-semibold text-slate-50"
+                <span
+                  class="block truncate font-mono text-xs font-semibold text-slate-900 group-hover:text-brand-600 transition-colors"
                   >{server?.tag || '未命名'}</span
                 >
                 {#if server?.tag && duplicatedTags.has(server.tag)}
-                  <span class="text-[10px] text-amber-300">标签重复</span>
+                  <span class="text-[10px] text-amber-700">标签重复</span>
                 {/if}
               </span>
-              <span
-                class="font-mono text-[11px] text-slate-200 md:w-24 md:shrink-0 text-right md:text-left"
+              <span class="font-mono text-[11px] text-slate-700 md:w-28 md:shrink-0"
                 >{server?.type || 'https'}</span
               >
               <span class="col-span-2 md:col-span-1 md:flex-1 min-w-0">
-                <span class="block truncate font-mono text-xs text-slate-300">{displayAddress}</span
-                >
+                <span class="block truncate font-mono text-xs text-slate-700">{displayAddress}</span>
                 {#if invalidServerField}
-                  <span class="text-[10px] text-amber-300"
+                  <span class="text-[10px] text-amber-700"
                     >不支持 server 字段（编辑保存后可清理）</span
                   >
                 {/if}
               </span>
-              <span class="min-w-0 md:w-32 md:shrink-0 flex items-center gap-1 md:block">
-                <span class="md:hidden text-[10px] text-slate-500 font-sans shrink-0">Detour:</span>
-                <span class="block truncate font-mono text-xs text-slate-300"
+              <span class="min-w-0 md:w-36 md:shrink-0">
+                <span class="block truncate font-mono text-xs text-slate-700"
                   >{server?.detour || '无'}</span
                 >
                 {#if detourMissing}
-                  <span class="text-[10px] text-amber-300">未定义</span>
+                  <span class="text-[10px] text-amber-700">未定义</span>
                 {/if}
               </span>
-              <span class="min-w-0 md:w-36 md:shrink-0 flex items-center gap-1 md:block">
-                <span class="md:hidden text-[10px] text-slate-500 font-sans shrink-0">解析:</span>
-                <span class="block truncate font-mono text-xs text-slate-300"
+              <span class="min-w-0 md:w-40 md:shrink-0">
+                <span class="block truncate font-mono text-xs text-slate-700"
                   >{domainResolverLabel || '无'}</span
                 >
                 {#if resolverState === 'self'}
-                  <span class="text-[10px] text-amber-300">指向自身</span>
+                  <span class="text-[10px] text-amber-700">指向自身</span>
                 {:else if resolverState === 'missing'}
-                  <span class="text-[10px] text-amber-300">未定义</span>
+                  <span class="text-[10px] text-amber-700">未定义</span>
                 {/if}
               </span>
             </button>
-            <div class="flex items-center justify-end gap-1.5 shrink-0">
-              <button
-                type="button"
-                title="编辑此 DNS 服务器"
-                aria-label="编辑此 DNS 服务器"
-                onclick={() => openServerEdit(index)}
-                class="btn btn-secondary btn-row"
-              >
-                <Pencil size={12} aria-hidden="true" />
-                <span>编辑</span>
-              </button>
-              <button
-                type="button"
-                title="删除此 DNS 服务器"
-                aria-label="删除此 DNS 服务器"
-                onclick={() => removeServer(index)}
-                class="btn btn-secondary btn-danger btn-row"
-              >
-                <Trash2 size={12} aria-hidden="true" />
-                <span>删除</span>
-              </button>
+            <div class="w-10 flex items-center justify-end shrink-0">
+              <ActionMenu
+                ariaLabel="操作 DNS 服务器 {server?.tag || index + 1}"
+                items={[
+                  {
+                    label: '编辑',
+                    icon: Pencil,
+                    onclick: () => openServerEdit(index),
+                  },
+                  {
+                    label: '删除服务器',
+                    icon: Trash2,
+                    danger: true,
+                    dividerBefore: true,
+                    onclick: () => removeServer(index),
+                  },
+                ]}
+              />
             </div>
           </div>
         {/each}
@@ -524,34 +514,34 @@
     </div>
   </div>
 
-  <div class="surface-card p-4 space-y-3.5">
-    <div
-      class="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[#32302c] pb-3 gap-3"
-    >
+  <div class="bg-white border border-slate-200 rounded-lg p-4 space-y-3.5">
+    <div class="flex items-center justify-between border-b border-slate-200 pb-3 gap-3">
       <div>
-        <h3 class="text-sm font-semibold text-slate-100">DNS 分流规则</h3>
-        <span class="text-xs text-slate-400"
+        <h3 class="text-sm font-semibold text-slate-800">DNS 分流规则</h3>
+        <span class="text-xs text-slate-500"
           >从上到下逐条评估 DNS 查询，首条匹配即使用对应解析结果</span
         >
       </div>
       <div class="flex flex-wrap items-center gap-2 shrink-0">
-        <button type="button" onclick={openLogicalRuleCreate} class="btn btn-secondary btn-row">
+        <button type="button" onclick={openLogicalRuleCreate} class="btn btn-secondary">
           <Plus size={13} aria-hidden="true" />
           <span>新建逻辑规则</span>
         </button>
-        <button type="button" onclick={openRuleCreate} class="btn btn-secondary btn-cta btn-row">
+        <button type="button" onclick={openRuleCreate} class="btn btn-secondary">
           <Plus size={13} aria-hidden="true" />
           <span>添加 DNS 规则</span>
         </button>
       </div>
     </div>
 
-    <div class="surface-well px-3.5 py-2.5 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
-      <label class="flex items-center gap-2 text-slate-400">
-        <span class="text-slate-400">解析策略</span>
+    <div
+      class="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs"
+    >
+      <label class="flex items-center gap-2 text-slate-500">
+        <span class="text-slate-500">解析策略</span>
         <select
           name="dnsStrategy"
-          class="field px-2 py-0.5 text-xs font-mono text-slate-200 cursor-pointer"
+          class="bg-white border border-slate-200 rounded px-2 py-0.5 text-xs font-mono text-slate-800 cursor-pointer"
           value={dns?.strategy || ''}
           onchange={(event) => onCommit(withDnsStrategy(baseDns(), event.currentTarget.value))}
         >
@@ -564,10 +554,11 @@
         </select>
       </label>
       {#each DNS_FLAGS as flag}
-        <label class="flex items-center gap-2 text-slate-300 cursor-pointer select-none">
+        <label class="flex items-center gap-2 text-slate-700 cursor-pointer select-none">
           <input
             type="checkbox"
             name="dnsFlag-{flag.key}"
+            class="rounded border-slate-300 bg-white text-slate-700 focus:ring-0 focus:ring-offset-0 cursor-pointer"
             checked={dns?.[flag.key] === true}
             onchange={(event) =>
               onCommit(withDnsFlag(baseDns(), flag.key, event.currentTarget.checked))}
@@ -575,8 +566,8 @@
           <span>{flag.label}</span>
         </label>
       {/each}
-      <label class="flex items-center gap-1.5 text-slate-400">
-        <span class="text-slate-400">全局 client_subnet</span>
+      <label class="flex items-center gap-1.5 text-slate-500">
+        <span class="text-slate-500">全局 client_subnet</span>
         <input
           type="text"
           name="dnsGlobalClientSubnet"
@@ -589,8 +580,8 @@
         />
       </label>
       <div class="flex flex-col gap-0.5">
-        <label class="flex items-center gap-1.5 text-slate-400">
-          <span class="text-slate-400">cache_capacity</span>
+        <label class="flex items-center gap-1.5 text-slate-500">
+          <span class="text-slate-500">cache_capacity</span>
           <input
             type="number"
             name="dnsCacheCapacity"
@@ -604,23 +595,23 @@
           />
         </label>
         {#if cacheCapacityError}
-          <span aria-live="polite" class="text-[10px] text-rose-400">{cacheCapacityError}</span>
+          <span aria-live="polite" class="text-[10px] text-rose-700">{cacheCapacityError}</span>
         {/if}
       </div>
     </div>
 
-    <div class="surface-well overflow-hidden">
+    <div class="border border-slate-200 rounded-lg overflow-hidden bg-slate-50">
       <div
-        class="hidden md:flex items-center gap-3 px-3 py-2 bg-[#1b1d1f] border-b border-[#32302c] text-[11px] text-slate-400"
+        class="flex items-center gap-3 px-3 py-2 bg-slate-50 border-b border-slate-200 text-[11px] text-slate-500"
       >
         <span class="w-14 text-center shrink-0">序号</span>
         <span class="flex-1 min-w-0">匹配规则</span>
-        <span class="w-44 shrink-0 pl-5">解析结果</span>
-        <span class="w-[244px] text-right shrink-0 pr-1">操作</span>
+        <span class="w-48 shrink-0 pl-5">解析结果</span>
+        <span class="w-10 text-right shrink-0">操作</span>
       </div>
-      <div class="divide-y divide-[#2a2c2f]" role="list">
+      <div class="divide-y divide-slate-200" role="list">
         {#if rules.length === 0}
-          <div class="py-10 text-center text-xs text-slate-400">还没有 DNS 规则</div>
+          <div class="py-10 text-center text-xs text-slate-500">还没有 DNS 规则</div>
         {/if}
         {#each rules as rule, rIdx (getRuleKey(rule, rIdx))}
           {@const summary = summarizeDnsRule(rule)}
@@ -632,39 +623,39 @@
           <div
             role="listitem"
             animate:flip={{ duration: reducedMotion ? 0 : 220, easing: cubicOut }}
-            class="group relative flex flex-col md:flex-row md:items-center gap-2 md:gap-3 px-3 py-2 transition-colors {isDragging
-              ? 'opacity-25 bg-[#242628]'
+            class="group relative flex items-center gap-3 px-3 py-2.5 bg-white transition-colors {isDragging
+              ? 'opacity-30 bg-slate-50'
               : isOver
-                ? 'bg-[#2c2e31] ring-1 ring-slate-400/70 z-10'
-                : 'hover:bg-[#242628]'}"
+                ? 'bg-brand-50/60 ring-1 ring-brand-500/40 z-10'
+                : 'hover:bg-slate-50'}"
             ondragover={(event) => onDragOver(event, rIdx)}
             ondrop={(event) => onDrop(event, rIdx)}
           >
-            <div class="flex items-start md:items-center gap-2 md:gap-3 min-w-0 w-full md:contents">
-              <div
-                class="w-12 md:w-14 flex items-center justify-start md:justify-center gap-1 md:gap-1.5 shrink-0 text-slate-500 pt-0.5 md:pt-0"
-              >
-                <button
-                  type="button"
-                  draggable="true"
-                  title="拖动排序"
-                  aria-label="拖动排序"
-                  class="text-slate-600 group-hover:text-slate-300 hover:!text-slate-200 cursor-grab active:cursor-grabbing p-0.5 bg-transparent border-0"
-                  ondragstart={(event) => onDragStart(event, rIdx)}
-                  ondragend={onDragEnd}
-                >
-                  <GripVertical size={13} aria-hidden="true" />
-                </button>
-                <span class="font-mono tabular-nums text-[11px] text-slate-400"
-                  >{String(rIdx + 1).padStart(2, '0')}</span
-                >
-              </div>
+            <div class="w-14 flex items-center justify-center gap-1.5 shrink-0 text-slate-500">
               <button
                 type="button"
-                class="flex-1 min-w-0 py-0.5 text-left cursor-pointer bg-transparent border-0"
-                onclick={() => openRuleEdit(rIdx)}
+                draggable="true"
+                title="拖动排序"
+                aria-label="拖动排序"
+                class="text-slate-400 group-hover:text-slate-700 hover:!text-slate-800 cursor-grab active:cursor-grabbing p-0.5 bg-transparent border-0"
+                ondragstart={(event) => onDragStart(event, rIdx)}
+                ondragend={onDragEnd}
               >
-                <div class="font-mono text-xs text-slate-200 break-words">
+                <GripVertical size={13} aria-hidden="true" />
+              </button>
+              <span class="font-mono tabular-nums text-[11px] text-slate-500"
+                >{String(rIdx + 1).padStart(2, '0')}</span
+              >
+            </div>
+            <button
+              type="button"
+              class="flex-1 min-w-0 flex items-center gap-3 py-0.5 text-left cursor-pointer bg-transparent border-0"
+              onclick={() => openRuleEdit(rIdx)}
+            >
+              <div class="flex-1 min-w-0">
+                <div
+                  class="font-mono text-xs text-slate-800 group-hover:text-brand-600 transition-colors break-words"
+                >
                   {#if summary.conditionsText}
                     <span>{summary.conditionsText}</span>
                   {:else}
@@ -674,122 +665,101 @@
                 {#if summary.unknown || missing.length > 0}
                   <div class="flex flex-wrap items-center gap-2 mt-1 text-[10px]">
                     {#if summary.unknown}
-                      <span class="surface-chip text-slate-300 px-1.5 py-0.5">另含未识别字段</span>
+                      <span
+                        class="text-slate-500 bg-white border border-slate-200 px-1.5 py-0.5 rounded"
+                        >另含未识别字段</span
+                      >
                     {/if}
                     {#if missing.length > 0}
                       <span
-                        class="text-amber-300 bg-amber-950/60 border border-amber-800/60 px-1.5 py-0.5 rounded"
+                        class="text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded"
                       >
                         未定义规则集：{missing.join('、')}
                       </span>
                     {/if}
                   </div>
                 {/if}
-              </button>
-            </div>
-            <div
-              class="flex items-center justify-between pl-7 md:pl-0 w-full md:contents gap-2 min-w-0"
-            >
-              <button
-                type="button"
-                class="flex md:w-44 shrink-0 items-center gap-1.5 text-left cursor-pointer bg-transparent border-0"
-                onclick={() => openRuleEdit(rIdx)}
-              >
-                <span class="text-slate-600 shrink-0">→</span>
+              </div>
+              <div class="w-48 shrink-0 flex items-center gap-2">
+                <span class="text-slate-400 shrink-0">→</span>
                 {#if summary.resultText}
                   <span
                     class="inline-flex items-center px-2 py-0.5 rounded text-[11px] border font-mono {TONE_CLASS[
                       missingServer ? 'missing' : dnsResultTone(summary)
                     ] || TONE_CLASS.none}"
                   >
-                    <span class="truncate max-w-[160px] md:max-w-[130px]"
+                    <span class="truncate max-w-[140px]"
                       >{missingServer
                         ? `${summary.resultText}（未定义）`
                         : summary.resultText}</span
                     >
                   </span>
                 {:else}
-                  <span class="text-slate-600 text-xs">未指定</span>
+                  <span class="text-slate-400 text-xs">未指定</span>
                 {/if}
-              </button>
-              <div
-                class="flex md:w-[244px] shrink-0 flex-wrap md:flex-nowrap items-center justify-end gap-1"
-              >
-                <button
-                  type="button"
-                  title="编辑此规则"
-                  aria-label="编辑此规则"
-                  onclick={() => openRuleEdit(rIdx)}
-                  class="btn btn-secondary btn-row"
-                >
-                  <Pencil size={12} aria-hidden="true" />
-                  <span>编辑</span>
-                </button>
-                <button
-                  type="button"
-                  title="上移"
-                  aria-label="上移"
-                  disabled={rIdx === 0}
-                  onclick={() => move(rIdx, -1)}
-                  class="btn btn-secondary btn-row disabled:opacity-30"
-                >
-                  <ArrowUp size={12} aria-hidden="true" />
-                  <span>上移</span>
-                </button>
-                <button
-                  type="button"
-                  title="下移"
-                  aria-label="下移"
-                  disabled={rIdx === rules.length - 1}
-                  onclick={() => move(rIdx, 1)}
-                  class="btn btn-secondary btn-row disabled:opacity-30"
-                >
-                  <ArrowDown size={12} aria-hidden="true" />
-                  <span>下移</span>
-                </button>
-                <button
-                  type="button"
-                  title="删除此规则"
-                  aria-label="删除此规则"
-                  onclick={() => removeAt(rIdx)}
-                  class="btn btn-secondary btn-danger btn-row"
-                >
-                  <Trash2 size={12} aria-hidden="true" />
-                  <span>删除</span>
-                </button>
               </div>
+            </button>
+            <div class="w-10 shrink-0 flex items-center justify-end">
+              <ActionMenu
+                ariaLabel="操作第 {rIdx + 1} 条 DNS 规则"
+                items={[
+                  {
+                    label: '编辑规则',
+                    icon: Pencil,
+                    onclick: () => openRuleEdit(rIdx),
+                  },
+                  {
+                    label: '上移',
+                    icon: ArrowUp,
+                    disabled: rIdx === 0,
+                    dividerBefore: true,
+                    onclick: () => move(rIdx, -1),
+                  },
+                  {
+                    label: '下移',
+                    icon: ArrowDown,
+                    disabled: rIdx === rules.length - 1,
+                    onclick: () => move(rIdx, 1),
+                  },
+                  {
+                    label: '删除规则',
+                    icon: Trash2,
+                    danger: true,
+                    dividerBefore: true,
+                    onclick: () => removeAt(rIdx),
+                  },
+                ]}
+              />
             </div>
           </div>
         {/each}
       </div>
       <div
-        class="flex flex-col md:flex-row md:items-center gap-2 md:gap-3 px-3 py-2.5 bg-[#1b1d1f] border-t border-dashed border-[#32302c] text-xs"
+        class="flex items-center gap-3 px-3 py-2.5 bg-slate-50 border-t border-dashed border-slate-200 text-xs"
       >
-        <div class="flex items-center gap-2 flex-1 min-w-0">
-          <div
-            class="w-14 flex items-center justify-start md:justify-center shrink-0 text-slate-600"
-            aria-hidden="true"
-          >
-            ↳
-          </div>
-          <div class="flex-1 min-w-0">
-            <span class="text-slate-200 font-medium">兜底服务器</span>
-            <span class="text-slate-400 text-[11px] ml-2 hidden sm:inline"
-              >未命中上方任何规则时使用的 DNS 服务器</span
-            >
-          </div>
+        <div
+          class="w-14 flex items-center justify-center shrink-0 text-slate-400"
+          aria-hidden="true"
+        >
+          ↳
         </div>
-        <div class="w-full md:w-44 shrink-0 flex items-center gap-2 pl-7 md:pl-0">
-          <span class="text-slate-600 shrink-0" aria-hidden="true">→</span>
+        <div class="flex-1 min-w-0">
+          <span class="text-slate-700 font-medium">兜底服务器</span>
+          <span class="text-slate-500 text-[11px] ml-2 hidden sm:inline"
+            >未命中上方任何规则时使用的 DNS 服务器</span
+          >
+        </div>
+        <div class="md:w-48 shrink-0 flex items-center gap-2">
+          <span class="text-slate-400 shrink-0" aria-hidden="true">→</span>
           <select
             name="dnsFinal"
             aria-label="兜底 DNS 服务器"
-            class="field px-2.5 py-1 text-xs font-mono cursor-pointer {missingTag(
+            class="bg-white border border-slate-200 rounded px-2.5 py-1 text-xs font-mono cursor-pointer {missingTag(
               dns?.final,
               namedServerTags,
             )
-              ? 'text-rose-300'
-              : 'text-slate-200'}"
+              ? 'text-rose-700'
+              : 'text-slate-800'}"
             value={dns?.final || ''}
             onchange={(event) => onCommit(withDnsFinal(baseDns(), event.currentTarget.value))}
           >
@@ -819,25 +789,25 @@
   >
     {#if drawer.kind === 'server'}
       <label class="block space-y-1">
-        <span class="text-xs text-slate-300">标签</span>
+        <span class="text-xs text-slate-700">标签</span>
         <input
           type="text"
           name="dnsServerTag"
           autocomplete="off"
           spellcheck="false"
           bind:value={drawer.draft.tag}
-          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-100"
+          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-900"
         />
       </label>
       <label class="block space-y-1">
-        <span class="text-xs text-slate-300">协议</span>
+        <span class="text-xs text-slate-700">协议</span>
         <select
           name="dnsServerType"
           value={drawer.draft.type}
           onchange={(event) => {
             drawer.draft = selectServerType(cloneData(drawer.draft), event.currentTarget.value);
           }}
-          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
         >
           {#each serverTypeOptions(drawer.draft.type) as option}
             <option value={option.value}
@@ -849,7 +819,7 @@
       {#if ADDRESS_REQUIRED_SERVER_TYPES.has(drawer.draft.type)}
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           <label class="block space-y-1 sm:col-span-2">
-            <span class="text-xs text-slate-300">服务器地址 (server)</span>
+            <span class="text-xs text-slate-700">服务器地址 (server)</span>
             <input
               type="text"
               name="dnsServerAddress"
@@ -857,11 +827,11 @@
               spellcheck="false"
               bind:value={drawer.draft.server}
               placeholder="如 1.1.1.1 或 dns.google…"
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">端口 (可选)</span>
+            <span class="text-xs text-slate-700">端口 (可选)</span>
             <input
               type="text"
               name="dnsServerPort"
@@ -869,14 +839,14 @@
               autocomplete="off"
               bind:value={drawer.draft.serverPort}
               placeholder="默认…"
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
         </div>
       {/if}
       {#if drawer.draft.type === 'https' || drawer.draft.type === 'h3'}
         <label class="block space-y-1">
-          <span class="text-xs text-slate-300">DoH 路径 (path，可选)</span>
+          <span class="text-xs text-slate-700">DoH 路径 (path，可选)</span>
           <input
             type="text"
             name="dnsServerPath"
@@ -884,12 +854,12 @@
             spellcheck="false"
             bind:value={drawer.draft.path}
             placeholder="/dns-query…"
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
           />
         </label>
       {:else if drawer.draft.type === 'dhcp'}
         <label class="block space-y-1">
-          <span class="text-xs text-slate-300">网络接口 (interface，可选)</span>
+          <span class="text-xs text-slate-700">网络接口 (interface，可选)</span>
           <input
             type="text"
             name="dnsServerInterface"
@@ -897,13 +867,13 @@
             spellcheck="false"
             bind:value={drawer.draft.interfaceName}
             placeholder="留空自动检测…"
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
           />
         </label>
       {:else if drawer.draft.type === 'fakeip'}
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">IPv4 网段 (inet4_range)</span>
+            <span class="text-xs text-slate-700">IPv4 网段 (inet4_range)</span>
             <input
               type="text"
               name="dnsServerInet4Range"
@@ -911,11 +881,11 @@
               spellcheck="false"
               bind:value={drawer.draft.inet4Range}
               placeholder="198.18.0.0/15…"
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-xs text-slate-300">IPv6 网段 (inet6_range)</span>
+            <span class="text-xs text-slate-700">IPv6 网段 (inet6_range)</span>
             <input
               type="text"
               name="dnsServerInet6Range"
@@ -923,17 +893,17 @@
               spellcheck="false"
               bind:value={drawer.draft.inet6Range}
               placeholder="fc00::/18…"
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             />
           </label>
         </div>
       {/if}
       <label class="block space-y-1">
-        <span class="text-xs text-slate-300">Detour</span>
+        <span class="text-xs text-slate-700">Detour</span>
         <select
           name="dnsServerDetour"
           bind:value={drawer.draft.detour}
-          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
         >
           <option value="">(无)</option>
           {#each tagOptions(outboundTags, drawer.draft.detour) as option}
@@ -944,11 +914,11 @@
         </select>
       </label>
       <label class="block space-y-1">
-        <span class="text-xs text-slate-300">域名解析</span>
+        <span class="text-xs text-slate-700">域名解析</span>
         <select
           name="dnsServerDomainResolver"
           bind:value={drawer.draft.domainResolver}
-          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
         >
           <option value="">(无)</option>
           {#each resolverOptions(namedServerTags, drawer.draft.tag, drawer.draft.domainResolver) as option}
@@ -968,7 +938,7 @@
         aria-label="逻辑规则 JSON"
         bind:value={drawer.draft.rawText}
         spellcheck="false"
-        class="w-full h-[28rem] bg-slate-950 border border-slate-800 rounded px-3 py-2 text-xs font-mono text-slate-200"
+        class="w-full h-[28rem] bg-slate-50 border border-slate-200 rounded px-3 py-2 text-xs font-mono text-slate-800"
       ></textarea>
     {:else}
       <RuleConditionsEditor
@@ -980,11 +950,11 @@
       />
 
       <section class="space-y-2">
-        <h5 class="text-xs font-medium text-slate-300">结果</h5>
+        <h5 class="text-xs font-medium text-slate-700">结果</h5>
         {#if drawer.draft.resultMode === 'other'}
-          <p class="text-[11px] text-amber-300">当前是自定义动作，选择下面的结果会替换它。</p>
+          <p class="text-[11px] text-amber-700">当前是自定义动作，选择下面的结果会替换它。</p>
         {/if}
-        <div class="flex flex-wrap rounded border border-slate-800 overflow-hidden">
+        <div class="flex flex-wrap rounded border border-slate-200 overflow-hidden">
           {#each DNS_RESULT_MODES as mode}
             <button
               type="button"
@@ -992,8 +962,8 @@
               onclick={() => chooseResult(mode.id)}
               class="px-3 py-1.5 text-xs font-mono cursor-pointer {drawer.draft.resultMode ===
               mode.id
-                ? 'bg-slate-700 text-slate-100'
-                : 'text-slate-400 hover:bg-slate-800'}"
+                ? 'bg-slate-200 text-slate-900'
+                : 'text-slate-500 hover:bg-slate-100'}"
             >
               {mode.label}
             </button>
@@ -1003,7 +973,7 @@
           <select
             name="dnsRuleServer"
             aria-label="解析 DNS 服务器"
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
             value={drawer.draft.server}
             onchange={(event) => {
               drawer.draft.server = event.currentTarget.value;
@@ -1018,10 +988,10 @@
           </select>
         {:else if drawer.draft.resultMode === 'reject'}
           <label class="block space-y-1">
-            <span class="text-xs text-slate-400">拒绝方式 (method，可选)</span>
+            <span class="text-xs text-slate-500">拒绝方式 (method，可选)</span>
             <select
               name="dnsRuleRejectMethod"
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-200"
+              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
               bind:value={drawer.draft.method}
             >
               {#each REJECT_METHODS as rm}
@@ -1033,7 +1003,7 @@
           <select
             name="dnsRuleRcode"
             aria-label="预定义 Rcode"
-            class="field w-full px-2 py-1.5 text-xs font-mono text-amber-200"
+            class="field w-full px-2 py-1.5 text-xs font-mono text-amber-700"
             value={drawer.draft.rcode}
             onchange={(event) => {
               drawer.draft.rcode = event.currentTarget.value;
@@ -1049,11 +1019,11 @@
         {/if}
       </section>
 
-      <section class="rounded border border-slate-800/80 bg-slate-950/40 p-3 space-y-2.5">
-        <h5 class="text-xs font-medium text-slate-300">规则选项 (sing-box 1.14)</h5>
+      <section class="rounded border border-slate-200 bg-slate-50 p-3 space-y-2.5">
+        <h5 class="text-xs font-medium text-slate-700">规则选项 (sing-box 1.14)</h5>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
           <label class="block space-y-1">
-            <span class="text-slate-400">策略 (strategy)</span>
+            <span class="text-slate-500">策略 (strategy)</span>
             <select
               name="dnsRuleStrategy"
               class="field w-full px-2 py-1 font-mono text-xs"
@@ -1066,7 +1036,7 @@
             </select>
           </label>
           <label class="block space-y-1">
-            <span class="text-slate-400">rewrite_ttl (秒)</span>
+            <span class="text-slate-500">rewrite_ttl (秒)</span>
             <input
               type="text"
               name="dnsRuleRewriteTtl"
@@ -1077,7 +1047,7 @@
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-slate-400">client_subnet</span>
+            <span class="text-slate-500">client_subnet</span>
             <input
               type="text"
               name="dnsRuleClientSubnet"
@@ -1088,12 +1058,12 @@
               class="field w-full px-2 py-1 font-mono text-xs"
             />
           </label>
-          <label class="flex items-center gap-2 text-slate-300 pt-5 cursor-pointer">
+          <label class="flex items-center gap-2 text-slate-700 pt-5 cursor-pointer">
             <input
               type="checkbox"
               name="dnsRuleDisableCache"
               bind:checked={drawer.draft.disableCache}
-              class="rounded border-slate-700 bg-slate-900"
+              class="rounded border-slate-300 bg-white"
             />
             <span>禁用本条缓存 (disable_cache)</span>
           </label>
@@ -1106,7 +1076,7 @@
         <button
           type="button"
           aria-expanded={drawer.draft.otherExpanded}
-          class="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+          class="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
           onclick={() => {
             drawer.draft.otherExpanded = !drawer.draft.otherExpanded;
           }}

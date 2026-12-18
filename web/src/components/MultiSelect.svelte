@@ -15,6 +15,7 @@
   let isOpen = $state(false);
   let searchTerm = $state('');
   let openUpward = $state(false);
+  let popoverStyle = $state('');
   let containerRef = $state(null);
   const instanceId = Math.random().toString(36).slice(2);
 
@@ -40,15 +41,25 @@
     }),
   );
 
+  function updatePopoverPosition() {
+    if (!containerRef) return;
+    const rect = containerRef.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    openUpward = spaceBelow < 360 && rect.top > 280;
+    const width = Math.min(Math.max(rect.width, 260), 512, window.innerWidth - 24);
+    const left = Math.min(Math.max(rect.left, 12), window.innerWidth - width - 12);
+    if (openUpward) {
+      popoverStyle = `left:${left}px;bottom:${window.innerHeight - rect.top + 6}px;width:${width}px;`;
+    } else {
+      popoverStyle = `left:${left}px;top:${rect.bottom + 6}px;width:${width}px;`;
+    }
+  }
+
   function toggleOpen(e) {
     e.stopPropagation();
     if (!isOpen) {
       window.dispatchEvent(new CustomEvent('close-multiselect', { detail: { id: instanceId } }));
-      if (containerRef) {
-        const rect = containerRef.getBoundingClientRect();
-        const spaceBelow = window.innerHeight - rect.bottom;
-        openUpward = spaceBelow < 420 && rect.top > 320;
-      }
+      updatePopoverPosition();
     }
     isOpen = !isOpen;
     if (isOpen) {
@@ -130,7 +141,7 @@
 <div class="relative w-full" bind:this={containerRef}>
   <!-- Trigger Box (separate from nested tag remove buttons to avoid nested interactive elements) -->
   <div
-    class="field flex w-full min-h-[38px] items-start justify-between gap-2 px-2.5 py-1.5 text-left"
+    class="field flex w-full min-h-[38px] items-start justify-between gap-2 px-2.5 py-1.5 text-left transition-colors hover:border-slate-300"
   >
     <div class="flex flex-wrap items-center gap-1.5 overflow-hidden flex-1 py-0.5">
       {#if !selected || selected.length === 0}
@@ -148,17 +159,17 @@
       {:else}
         {#each selected as item (item)}
           <span
-            class="surface-chip inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-mono text-slate-200 hover:border-[#5c564e] transition-colors"
+            class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono bg-white border border-slate-200 text-slate-800 hover:border-slate-300 transition-colors"
           >
             <span
               class="truncate max-w-[150px] {item === '直连'
-                ? 'text-emerald-300 font-semibold'
-                : 'text-slate-200'}">{item}</span
+                ? 'text-emerald-700 font-semibold'
+                : 'text-slate-800'}">{item}</span
             >
             <button
               type="button"
               onclick={(e) => removeSingleTag(item, e)}
-              class="text-slate-400 hover:text-rose-300 font-bold leading-none cursor-pointer bg-transparent border-0 p-0 ml-0.5"
+              class="text-slate-500 hover:text-rose-700 font-bold leading-none cursor-pointer bg-transparent border-0 p-0 ml-0.5"
               title="移除此分组"
               aria-label="移除 {item}"
             >
@@ -180,29 +191,28 @@
         : isOpen
           ? '收起选项列表'
           : '展开选项列表'}
-      class="flex items-center gap-1.5 shrink-0 ml-1 mt-0.5 text-slate-400 hover:text-slate-200 bg-transparent border-0 p-0.5 rounded cursor-pointer"
+      class="flex items-center gap-1.5 shrink-0 ml-1 mt-0.5 text-slate-500 hover:text-slate-700 bg-transparent border-0 p-0.5 rounded cursor-pointer"
     >
       {#if selected && selected.length > 0}
         <span
-          class="text-[10px] font-mono tabular-nums text-slate-300 bg-[#242628] px-1.5 py-0.5 rounded border border-[#3c3a36]"
+          class="text-[10px] font-mono tabular-nums text-slate-500 bg-white px-1.5 py-0.5 rounded border border-slate-200"
           >共 {selected.length} 项</span
         >
       {/if}
       <ChevronDown
         size={13}
         aria-hidden="true"
-        class="transition-transform duration-150 {isOpen ? 'rotate-180 text-slate-300' : ''}"
+        class="transition-transform duration-150 {isOpen ? 'rotate-180 text-slate-700' : ''}"
       />
     </button>
   </div>
 
-  <!-- Popover Dropdown -->
+  <!-- Popover Dropdown (fixed to avoid clipping inside overflow-x-auto tables) -->
   {#if isOpen}
     <div
       tabindex="-1"
-      class="absolute left-0 z-50 w-full min-w-0 max-w-lg bg-slate-900 border border-[#3c3a36] rounded p-2.5 space-y-2 {openUpward
-        ? 'bottom-full mb-1.5'
-        : 'top-full mt-1.5'}"
+      style={popoverStyle}
+      class="fixed z-50 min-w-0 max-w-lg bg-white border border-slate-200 rounded-lg p-2.5 space-y-2"
     >
       <!-- Search Input -->
       <div class="relative">
@@ -221,7 +231,7 @@
 
       <!-- Action Bar: Select all / Clear -->
       <div
-        class="flex items-center justify-between text-[11px] text-slate-400 px-1 border-b border-slate-800 pb-1.5"
+        class="flex items-center justify-between text-[11px] text-slate-500 px-1 border-b border-slate-200 pb-1.5"
       >
         <span class="font-mono tabular-nums"
           >已选 {selected.length} / {normalizedOptions.length}</span
@@ -230,7 +240,7 @@
           <button
             type="button"
             onclick={selectAll}
-            class="text-slate-300 hover:text-slate-100 cursor-pointer font-medium"
+            class="text-slate-700 hover:text-slate-900 cursor-pointer font-medium"
           >
             全选
           </button>
@@ -238,7 +248,7 @@
           <button
             type="button"
             onclick={clearAll}
-            class="text-slate-400 hover:text-rose-400 cursor-pointer"
+            class="text-slate-500 hover:text-rose-700 cursor-pointer"
           >
             清空
           </button>
@@ -250,36 +260,36 @@
         id="multiselect-list-{instanceId}"
         role="listbox"
         aria-multiselectable="true"
-        class="max-h-[420px] overflow-y-auto overscroll-contain space-y-0.5 pr-1 [scrollbar-width:thin] [scrollbar-color:var(--color-slate-600)_transparent]"
+        class="max-h-[360px] overflow-y-auto overscroll-contain space-y-0.5 pr-1 [scrollbar-width:thin]"
       >
         {#each filteredOptions as opt (opt.value)}
           {@const isChecked = selected.includes(opt.value)}
           <label
-            class="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-slate-800/80 cursor-pointer text-xs transition-colors select-none [content-visibility:auto] {isChecked
-              ? 'bg-slate-800/50 text-slate-100'
-              : 'text-slate-400'}"
+            class="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-slate-100 cursor-pointer text-xs transition-colors select-none [content-visibility:auto] {isChecked
+              ? 'bg-slate-100 text-slate-900'
+              : 'text-slate-500'}"
           >
             <input
               type="checkbox"
               checked={isChecked}
               onchange={(e) => toggleOption(opt.value, e)}
-              class="rounded border-slate-700 bg-slate-950 text-slate-300 cursor-pointer"
+              class="rounded border-slate-300 bg-slate-50 text-slate-700 cursor-pointer"
             />
             <span
               class="font-mono flex-1 truncate text-xs {isChecked
-                ? 'text-slate-100 font-medium'
-                : 'text-slate-300'}"
+                ? 'text-slate-900 font-medium'
+                : 'text-slate-700'}"
             >
               {opt.label}
             </span>
             {#if opt.type === 'direct'}
               <span
-                class="text-[10px] px-1 py-0.5 rounded font-mono bg-emerald-950/80 border border-emerald-800/60 text-emerald-400"
+                class="text-[10px] px-1 py-0.5 rounded font-mono bg-emerald-50 border border-emerald-200 text-emerald-700"
                 >直连</span
               >
             {:else}
               <span
-                class="text-[10px] px-1 py-0.5 rounded font-mono bg-slate-800 border border-slate-600 text-slate-300"
+                class="text-[10px] px-1 py-0.5 rounded font-mono bg-slate-100 border border-slate-300 text-slate-700"
                 >分组</span
               >
             {/if}

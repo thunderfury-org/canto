@@ -1,4 +1,7 @@
 <script>
+  import ActionMenu from './ActionMenu.svelte';
+  import EmptyState from './EmptyState.svelte';
+  import TruncatedText from './TruncatedText.svelte';
   import FileCode2 from 'lucide-svelte/icons/file-code-2';
   import Plus from 'lucide-svelte/icons/plus';
   import Copy from 'lucide-svelte/icons/copy';
@@ -41,15 +44,18 @@
   }
 </script>
 
-<div class="space-y-5">
-  <!-- Top Header -->
+<div class="space-y-6">
+  <!-- Top Bar -->
   <div
-    class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#2e3033]"
+    class="bg-white border border-slate-200 rounded-lg p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
   >
     <div class="min-w-0">
-      <h1 class="text-lg font-semibold tracking-tight text-slate-50">配置模板</h1>
-      <p class="text-xs text-slate-400 mt-0.5">
-        管理分流规则、出站策略组、DNS 与端点模板，供订阅绑定并编译导出
+      <h1 class="text-lg font-semibold text-slate-900 flex items-center gap-2 tracking-tight">
+        <FileCode2 size={18} class="text-slate-500" aria-hidden="true" />
+        <span>配置模板</span>
+      </h1>
+      <p class="text-xs text-slate-500 mt-1">
+        管理配置模板，包含分流规则、出站策略组、DNS 与端点，供订阅绑定
       </p>
     </div>
 
@@ -57,7 +63,7 @@
       type="button"
       onclick={() => onCreateTemplate()}
       disabled={creating}
-      class="btn btn-secondary btn-cta shrink-0"
+      class="btn btn-primary shrink-0"
     >
       <Plus size={14} aria-hidden="true" />
       <span>{creating ? '创建中…' : '新建配置模板'}</span>
@@ -66,26 +72,16 @@
 
   <!-- Single-Column Master-Row List -->
   {#if templates.length === 0}
-    <div class="surface-card border-dashed p-10 text-center space-y-2.5">
-      <FileCode2 size={28} class="mx-auto text-slate-500" aria-hidden="true" />
-      <h2 class="text-sm font-semibold text-slate-100">还没有配置模板</h2>
-      <p class="text-xs text-slate-400 max-w-md mx-auto">
-        创建第一份配置模板，定义节点分组、分流策略与路由规则。
-      </p>
-      <div class="pt-1">
-        <button
-          type="button"
-          onclick={() => onCreateTemplate()}
-          disabled={creating}
-          class="btn btn-secondary btn-cta"
-        >
-          <Plus size={14} aria-hidden="true" />
-          <span>立即创建</span>
-        </button>
-      </div>
-    </div>
+    <EmptyState
+      icon={FileCode2}
+      title="还没有配置模板"
+      description="创建第一份配置模板，定义节点分组、出站策略组、DNS 与分流规则。"
+      actionLabel={creating ? '创建中…' : '立即创建'}
+      actionDisabled={creating}
+      onAction={() => onCreateTemplate()}
+    />
   {:else}
-    <div class="space-y-3">
+    <div class="space-y-4">
       {#each templates as tpl (tpl.id)}
         {@const dirty = isDirty(tpl.id)}
         {@const stale = isStale(tpl.id)}
@@ -97,37 +93,40 @@
         {@const dnsN = dnsServersCount(tpl)}
 
         <div
-          class="surface-card hover:border-[#5c564e] p-4 transition-colors flex flex-col md:flex-row md:items-center justify-between gap-4 group"
+          class="bg-white border border-slate-200 hover:border-slate-300 hover:bg-slate-50/50 rounded-lg p-5 transition-all duration-150 flex flex-col md:flex-row md:items-center justify-between gap-4 group"
         >
-          <!-- Left: Summary, Metadata & Metrics -->
-          <div class="space-y-1.5 min-w-0 flex-1">
+          <!-- Left: Clickable Summary, Metadata & Metrics -->
+          <button
+            type="button"
+            onclick={() => onSelectTemplate(tpl.id)}
+            class="space-y-2 min-w-0 flex-1 text-left cursor-pointer bg-transparent border-0 p-0"
+          >
             <!-- Title & Status Badges -->
             <div class="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onclick={() => onSelectTemplate(tpl.id)}
-                class="font-semibold text-slate-50 text-sm hover:underline text-left cursor-pointer bg-transparent border-0 p-0"
+              <span
+                class="font-semibold text-slate-900 text-sm group-hover:text-brand-600 transition-colors max-w-full truncate"
+                title={tpl.name || '未命名模板'}
               >
                 {tpl.name || '未命名模板'}
-              </button>
+              </span>
 
               {#if dirty}
                 <span
-                  class="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-800/60 text-amber-300"
+                  class="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-700"
                 >
                   ● 未保存
                 </span>
               {/if}
               {#if stale}
                 <span
-                  class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-800/60 text-amber-200"
+                  class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-700"
                 >
                   基准已旧
                 </span>
               {/if}
               {#if missing}
                 <span
-                  class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-950/60 border border-rose-800/60 text-rose-300"
+                  class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700"
                 >
                   已丢失
                 </span>
@@ -136,7 +135,7 @@
 
             <!-- Description -->
             {#if tpl.description}
-              <p class="text-xs text-slate-400">
+              <p class="text-xs text-slate-500 line-clamp-2" title={tpl.description}>
                 {tpl.description}
               </p>
             {/if}
@@ -144,65 +143,57 @@
             <!-- Metrics Summary & Bound Profiles -->
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-0.5 text-xs">
               <div
-                class="flex flex-wrap items-center gap-1.5 text-[11px] font-mono tabular-nums text-slate-400"
+                class="flex flex-wrap items-center gap-1.5 text-[11px] font-mono tabular-nums text-slate-500"
               >
-                <span><strong class="text-slate-100 font-semibold">{rulesN}</strong> 规则</span>
-                <span class="text-slate-600" aria-hidden="true">·</span>
-                <span><strong class="text-slate-100 font-semibold">{pgN}</strong> 策略</span>
-                <span class="text-slate-600" aria-hidden="true">·</span>
-                <span><strong class="text-slate-100 font-semibold">{ngN}</strong> 节点组</span>
-                <span class="text-slate-600" aria-hidden="true">·</span>
-                <span><strong class="text-slate-100 font-semibold">{dnsN}</strong> DNS</span>
+                <span><strong class="text-slate-900 font-semibold">{rulesN}</strong> 规则</span>
+                <span class="text-slate-300" aria-hidden="true">·</span>
+                <span><strong class="text-slate-900 font-semibold">{pgN}</strong> 策略</span>
+                <span class="text-slate-300" aria-hidden="true">·</span>
+                <span><strong class="text-slate-900 font-semibold">{ngN}</strong> 节点组</span>
+                <span class="text-slate-300" aria-hidden="true">·</span>
+                <span><strong class="text-slate-900 font-semibold">{dnsN}</strong> DNS</span>
               </div>
 
               {#if prows.length > 0}
                 <div
-                  class="text-slate-400 flex items-center gap-1.5 text-xs pl-2 sm:border-l sm:border-[#3c3a36]"
+                  class="text-slate-500 flex items-center gap-1.5 text-xs pl-2 sm:border-l sm:border-slate-200 min-w-0"
                 >
-                  <Boxes size={12} class="text-slate-500 shrink-0" aria-hidden="true" />
-                  <span>
+                  <Boxes size={12} class="text-slate-400 shrink-0" aria-hidden="true" />
+                  <span class="truncate" title={prows.map((p) => p.name).join('、')}>
                     已关联订阅:
-                    <span class="text-slate-200 font-medium">
+                    <span class="text-slate-700 font-medium">
                       {prows.map((p) => p.name).join('、')}
                     </span>
                   </span>
                 </div>
               {/if}
             </div>
-          </div>
+          </button>
 
-          <!-- Right: Actions -->
-          <div class="flex items-center gap-1.5 shrink-0 self-end md:self-center">
-            <button
-              type="button"
-              onclick={() => onCloneTemplate(tpl)}
-              class="btn btn-secondary btn-row"
-              title="克隆为副本"
-              aria-label="克隆模板 {tpl.name}"
-            >
-              <Copy size={12} aria-hidden="true" />
-              <span>克隆</span>
-            </button>
-            <button
-              type="button"
-              onclick={() => onSelectTemplate(tpl.id)}
-              class="btn btn-secondary btn-row"
-              title="编辑模板配置"
-              aria-label="编辑模板配置 {tpl.name}"
-            >
-              <Pencil size={12} aria-hidden="true" />
-              <span>编辑</span>
-            </button>
-            <button
-              type="button"
-              onclick={() => onDeleteTemplate(tpl.id, tpl.name)}
-              class="btn btn-secondary btn-danger btn-row"
-              title="删除模板"
-              aria-label="删除模板 {tpl.name}"
-            >
-              <Trash2 size={12} aria-hidden="true" />
-              <span>删除</span>
-            </button>
+          <!-- Right: Overflow menu -->
+          <div class="flex items-center gap-2 shrink-0 self-end md:self-center">
+            <ActionMenu
+              ariaLabel="更多操作：{tpl.name}"
+              items={[
+                {
+                  label: '编辑模板',
+                  icon: Pencil,
+                  onclick: () => onSelectTemplate(tpl.id),
+                },
+                {
+                  label: '克隆副本',
+                  icon: Copy,
+                  onclick: () => onCloneTemplate(tpl),
+                },
+                {
+                  label: '删除模板',
+                  icon: Trash2,
+                  danger: true,
+                  dividerBefore: true,
+                  onclick: () => onDeleteTemplate(tpl.id, tpl.name),
+                },
+              ]}
+            />
           </div>
         </div>
       {/each}

@@ -41,14 +41,14 @@
 
 <section class="space-y-2.5">
   <div class="flex items-center justify-between gap-2">
-    <h5 class="text-xs font-medium text-slate-300">条件</h5>
+    <h5 class="text-xs font-medium text-slate-700">条件</h5>
     <select
       name="condition-field"
       aria-label="选择匹配条件字段"
       disabled={availableFields.every((field) =>
         conditions.some((cond) => cond.field === field.field),
       )}
-      class="field w-40 shrink-0 px-2.5 py-1 text-xs font-mono text-slate-200 cursor-pointer"
+      class="field w-40 shrink-0 px-2.5 py-1 text-xs font-mono text-slate-800 cursor-pointer"
       bind:value={conditionPicker}
       onchange={(event) => handleAdd(event.currentTarget.value)}
     >
@@ -62,7 +62,9 @@
   </div>
 
   {#if conditions.length === 0}
-    <div class="surface-well px-3 py-4 text-center text-[11px] text-slate-500">
+    <div
+      class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-4 text-center text-[11px] text-slate-500"
+    >
       暂无匹配条件，可从右上角添加
     </div>
   {/if}
@@ -70,8 +72,10 @@
   <div class="space-y-2">
     {#each conditions as cond (cond.field)}
       {#if cond.kind === 'boolean'}
-        <div class="surface-well px-2.5 py-2 flex items-center justify-between gap-2">
-          <label class="flex items-center gap-2 text-xs text-slate-200 cursor-pointer min-w-0">
+        <div
+          class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 flex items-center justify-between gap-2"
+        >
+          <label class="flex items-center gap-2 text-xs text-slate-800 cursor-pointer min-w-0">
             <input
               type="checkbox"
               name="cond-{cond.field}"
@@ -80,38 +84,35 @@
                 cond.bool = event.currentTarget.checked;
               }}
             />
-            <span class="font-mono truncate">{cond.field}</span>
-            <span class="text-[11px] text-slate-400 shrink-0">{cond.bool ? '是' : '否'}</span>
+            <span class="font-mono text-xs text-slate-800 truncate">{cond.field}</span>
+            <span class="text-[11px] text-slate-500 shrink-0">{cond.bool ? '是' : '否'}</span>
           </label>
           <button
             type="button"
             title="删除条件 {cond.field}"
             aria-label="删除条件 {cond.field}"
             onclick={() => handleRemove(cond.field)}
-            class="btn btn-ghost btn-icon w-6 h-6 min-h-6 text-slate-500 hover:text-rose-400 shrink-0"
+            class="btn btn-ghost btn-icon w-6 h-6 min-h-6 text-slate-400 hover:text-rose-600 shrink-0"
           >
             <X size={13} aria-hidden="true" />
           </button>
         </div>
       {:else}
-        <div class="surface-well p-2.5 space-y-1.5">
-          <div class="flex items-center justify-between gap-2 min-w-0">
+        <div class="rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
             {#if cond.field !== 'rule_set'}
-              <label
-                for="cond-input-{cond.field}"
-                class="font-mono text-xs text-slate-200 truncate"
-              >
+              <label for="cond-input-{cond.field}" class="font-mono text-xs text-slate-800 truncate">
                 {cond.field}
               </label>
             {:else}
-              <span class="font-mono text-xs text-slate-200 truncate">{cond.field}</span>
+              <span class="font-mono text-xs text-slate-800 truncate">{cond.field}</span>
             {/if}
             <button
               type="button"
               title="删除条件 {cond.field}"
               aria-label="删除条件 {cond.field}"
               onclick={() => handleRemove(cond.field)}
-              class="btn btn-ghost btn-icon w-6 h-6 min-h-6 text-slate-500 hover:text-rose-400 shrink-0"
+              class="btn btn-ghost btn-icon w-6 h-6 min-h-6 text-slate-400 hover:text-rose-600 shrink-0"
             >
               <X size={13} aria-hidden="true" />
             </button>
@@ -126,7 +127,7 @@
               ariaLabel="rule_set 规则集"
             />
             {#if missing.length > 0}
-              <p class="text-[11px] text-amber-300" aria-live="polite">
+              <p class="text-[11px] text-amber-700" aria-live="polite">
                 未定义规则集：{missing.join('、')}
               </p>
             {/if}
@@ -136,13 +137,13 @@
                 <button
                   type="button"
                   aria-label="移除 {token}"
-                  class="surface-chip inline-flex items-center gap-1.5 px-2 py-0.5 font-mono text-[11px] text-slate-200 hover:border-[#5c564e] hover:text-slate-50 transition-colors cursor-pointer"
+                  class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[11px] text-slate-800 hover:border-slate-300 hover:text-slate-900 transition-colors cursor-pointer"
                   onclick={() => {
                     cond.tokens = cond.tokens.filter((_, i) => i !== tokenIndex);
                   }}
                 >
                   <span class="break-all text-left">{token}</span>
-                  <span class="text-slate-400 leading-none" aria-hidden="true">×</span>
+                  <span class="text-slate-500 leading-none" aria-hidden="true">×</span>
                 </button>
               {/each}
               <input
@@ -153,7 +154,7 @@
                 spellcheck="false"
                 aria-label="{cond.field} 匹配值"
                 placeholder="输入后回车或逗号添加…"
-                class="flex-1 min-w-28 bg-transparent focus:outline-none text-xs font-mono text-slate-200 placeholder:text-slate-500 py-0.5"
+                class="flex-1 min-w-28 bg-transparent focus:outline-none text-xs font-mono text-slate-800 placeholder:text-slate-400 py-0.5"
                 onkeydown={(event) => {
                   if (event.key === 'Enter' || event.key === ',' || event.key === '、') {
                     event.preventDefault();
