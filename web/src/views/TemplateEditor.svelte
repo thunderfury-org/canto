@@ -1,6 +1,8 @@
 <script>
   import { onMount } from 'svelte';
   import { store } from '../data/store.svelte.js';
+  import SkeletonBlock from '../components/SkeletonBlock.svelte';
+  import EmptyState from '../components/EmptyState.svelte';
   import { getEffectiveNodes } from '../data/sourceDraft.js';
   import {
     TAG_NAMESPACES,
@@ -147,15 +149,6 @@
   }
 
   $effect(() => {
-    const tab = currentSubTab;
-    if (typeof document === 'undefined' || !tab) return;
-    document.getElementById(`template-tab-${tab}`)?.scrollIntoView?.({
-      inline: 'nearest',
-      block: 'nearest',
-    });
-  });
-
-  $effect(() => {
     const tpl = store.selectedTemplate;
     const loaded = store.templatesLoaded;
     if (!tpl || !tpl.content) return;
@@ -171,8 +164,9 @@
     }
   });
 
-  function showSavedNotice() {
+  function showSavedNotice(notifyToast = false) {
     savedNotice = true;
+    if (notifyToast) store.notify('配置模板已保存');
     setTimeout(() => {
       savedNotice = false;
     }, 2000);
@@ -185,7 +179,7 @@
       return;
     }
     store.touchTemplate(store.selectedTemplateId);
-    showSavedNotice();
+    showSavedNotice(false);
   }
 
   let localErrors = $derived([
@@ -204,7 +198,7 @@
     saveError = '';
     const ok = await store.saveTemplate(store.selectedTemplateId);
     saving = false;
-    if (ok) showSavedNotice();
+    if (ok) showSavedNotice(true);
   }
 
   async function handleDiscardTemplate() {
@@ -665,7 +659,7 @@
   {#if saveError || store.templateSaveError}
     <div
       aria-live="polite"
-      class="p-2.5 bg-rose-950/60 border border-rose-800/60 rounded text-xs text-rose-300 flex items-center gap-2"
+      class="p-2.5 bg-rose-50 border border-rose-200 rounded text-xs text-rose-700 flex items-center gap-2"
     >
       <AlertCircle size={14} class="shrink-0" aria-hidden="true" />
       <span>{saveError || store.templateSaveError}</span>
@@ -675,26 +669,19 @@
   {#if !store.selectedTemplate}
     {#if store.selectedTemplateId}
       {#if store.isAuthenticated && !store.templatesLoaded}
-        <div
-          class="bg-slate-900/90 border border-slate-800 rounded-lg p-8 text-center text-xs text-slate-400 font-mono"
-        >
-          正在加载配置模板…
-        </div>
+        <SkeletonBlock variant="page" rows={3} />
       {:else}
-        <div class="bg-slate-900/90 border border-slate-800 rounded-lg p-8 text-center space-y-3">
-          <FileCode2 size={28} class="mx-auto text-slate-400" aria-hidden="true" />
-          <h1 class="text-sm font-semibold text-slate-100">未找到对应的配置模板</h1>
-          <p class="text-xs text-slate-400">该模板可能已被删除或链接无效。</p>
-          <button
-            type="button"
-            onclick={() => selectTemplate(null)}
-            class="btn btn-secondary inline-flex items-center gap-1.5"
-          >
-            <ArrowLeft size={13} aria-hidden="true" />
-            <span>返回模板列表</span>
-          </button>
-        </div>
+        <EmptyState
+          icon={FileCode2}
+          title="未找到对应的配置模板"
+          description="该模板可能已被删除或链接无效。"
+          actionLabel="返回模板列表"
+          actionVariant="secondary"
+          onAction={() => selectTemplate(null)}
+        />
       {/if}
+    {:else if store.isAuthenticated && !store.templatesLoaded}
+      <SkeletonBlock variant="page" rows={3} />
     {:else}
       <TemplateCardGrid
         templates={store.templates}
@@ -711,99 +698,97 @@
     {/if}
   {:else}
     <div class="space-y-4">
-      <!-- Compact Breadcrumb & Metadata Header -->
-      <div class="space-y-2.5">
-        <div class="flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onclick={() => selectTemplate(null)}
-            class="text-xs text-slate-400 hover:text-slate-100 transition-colors inline-flex items-center gap-1.5 py-1 px-2 rounded hover:bg-[#242628] -ml-2 cursor-pointer"
-          >
-            <ArrowLeft size={14} aria-hidden="true" />
-            <span>返回模板列表</span>
-          </button>
+      <div class="flex items-center justify-between gap-3">
+        <button
+          type="button"
+          onclick={() => selectTemplate(null)}
+          class="text-xs text-slate-500 hover:text-slate-900 transition-colors flex items-center gap-1.5 py-1 px-2 rounded hover:bg-slate-100 -ml-2 cursor-pointer"
+        >
+          <ArrowLeft size={14} aria-hidden="true" />
+          <span>返回模板列表</span>
+        </button>
+      </div>
 
-          <span aria-live="polite" class="inline-flex items-center gap-2 text-xs font-mono">
-            {#if currentDraft.dirty}
-              <span class="text-amber-300">● 未保存更改</span>
-            {:else if savedNotice}
-              <span class="text-emerald-400 inline-flex items-center gap-1">
-                <Check size={13} aria-hidden="true" /> 已保存
-              </span>
-            {:else}
-              <span class="text-slate-500">已同步</span>
+      <div class="bg-white border border-slate-200 rounded-lg p-3.5 space-y-3">
+        <h1 class="sr-only">编辑配置模板：{store.selectedTemplate.name || '未命名模板'}</h1>
+        <div class="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
+          <div class="min-w-0 flex-1 space-y-1.5">
+            <input
+              type="text"
+              name="templateName"
+              autocomplete="off"
+              bind:value={store.selectedTemplate.name}
+              oninput={triggerUpdate}
+              aria-label="模板名称"
+              placeholder="模板名称…"
+              class="field w-full px-2.5 py-1 text-base font-semibold"
+            />
+            <input
+              type="text"
+              name="templateDescription"
+              autocomplete="off"
+              bind:value={store.selectedTemplate.description}
+              oninput={triggerUpdate}
+              aria-label="用途说明"
+              placeholder="用途说明…"
+              class="field w-full px-2.5 py-1 text-xs text-slate-700"
+            />
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 shrink-0 md:self-center">
+            <span aria-live="polite" class="inline-flex items-center gap-1">
+              {#if currentDraft.dirty}
+                <span class="text-xs text-amber-700 font-mono">● 未保存</span>
+              {:else if savedNotice}
+                <span class="text-xs text-emerald-700 flex items-center gap-1 font-mono">
+                  <Check size={13} aria-hidden="true" /> 已保存
+                </span>
+              {/if}
+            </span>
+            {#if currentDraft.stale}
+              <span class="text-xs text-amber-700">服务器上的模板已更新</span>
             {/if}
-          </span>
-        </div>
-
-        <div class="surface-card px-4 py-3">
-          <h1 class="sr-only">编辑配置模板：{store.selectedTemplate.name || '未命名模板'}</h1>
-          <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-            <div class="min-w-0 flex-1 space-y-1">
-              <input
-                type="text"
-                name="templateName"
-                autocomplete="off"
-                bind:value={store.selectedTemplate.name}
-                oninput={triggerUpdate}
-                aria-label="模板名称"
-                placeholder="模板名称…"
-                class="w-full max-w-xl bg-transparent border border-transparent hover:border-[#3c3a36] focus:border-[#3c3a36] focus:bg-[#141618] rounded px-2 -mx-2 py-0.5 text-base font-semibold text-slate-50 placeholder-slate-500 transition-colors"
-              />
-              <input
-                type="text"
-                name="templateDescription"
-                autocomplete="off"
-                bind:value={store.selectedTemplate.description}
-                oninput={triggerUpdate}
-                aria-label="用途说明"
-                placeholder="点击补充用途说明…"
-                class="w-full max-w-xl bg-transparent border border-transparent hover:border-[#3c3a36] focus:border-[#3c3a36] focus:bg-[#141618] rounded px-2 -mx-2 py-0.5 text-xs text-slate-400 placeholder-slate-500 transition-colors"
-              />
-            </div>
-
-            <div class="flex flex-wrap items-center gap-2 shrink-0">
-              {#if currentDraft.stale}
-                <span class="text-xs text-amber-200">服务器上的模板已更新</span>
-              {/if}
-              {#if currentDraft.missing}
-                <span class="text-xs text-rose-300">模板已不在服务器上</span>
-              {/if}
-              {#if store.isAuthenticated}
-                <button type="button" onclick={openPreviewModal} class="btn btn-secondary">
-                  <Eye size={13} aria-hidden="true" />
-                  <span>预览编译</span>
-                </button>
-                {#if currentDraft.dirty}
-                  <button
-                    type="button"
-                    onclick={handleDiscardTemplate}
-                    disabled={saving || discarding}
-                    class="btn btn-secondary"
-                  >
-                    放弃
-                  </button>
-                {/if}
-                {#if currentDraft.dirty && currentDraft.stale && !currentDraft.missing}
-                  <button
-                    type="button"
-                    onclick={handleForceSave}
-                    disabled={saving || discarding}
-                    class="btn btn-secondary btn-warning"
-                  >
-                    强制保存
-                  </button>
-                {/if}
+            {#if currentDraft.missing}
+              <span class="text-xs text-rose-700">模板已不在服务器上</span>
+            {/if}
+            {#if store.isAuthenticated}
+              <button
+                type="button"
+                onclick={openPreviewModal}
+                class="btn btn-secondary flex items-center gap-1"
+              >
+                <Eye size={13} aria-hidden="true" />
+                <span>预览编译</span>
+              </button>
+              <button
+                type="button"
+                onclick={handleSaveTemplate}
+                disabled={!currentDraft.dirty || currentDraft.stale || saving || discarding}
+                class="btn btn-primary"
+              >
+                {saving ? '保存中…' : '保存'}
+              </button>
+              {#if currentDraft.dirty}
                 <button
                   type="button"
-                  onclick={handleSaveTemplate}
-                  disabled={!currentDraft.dirty || currentDraft.stale || saving || discarding}
-                  class="btn btn-primary"
+                  onclick={handleDiscardTemplate}
+                  disabled={saving || discarding}
+                  class="btn btn-secondary"
                 >
-                  {saving ? '保存中…' : '保存'}
+                  放弃
                 </button>
               {/if}
-            </div>
+              {#if currentDraft.dirty && currentDraft.stale && !currentDraft.missing}
+                <button
+                  type="button"
+                  onclick={handleForceSave}
+                  disabled={saving || discarding}
+                  class="btn btn-secondary btn-warning"
+                >
+                  强制保存
+                </button>
+              {/if}
+            {/if}
           </div>
         </div>
       </div>
@@ -811,7 +796,7 @@
       {#if renameNotice}
         <div
           aria-live="polite"
-          class="px-3 py-2 bg-emerald-950/40 border border-emerald-800/50 rounded text-xs text-emerald-300 flex items-center justify-between gap-2"
+          class="px-3 py-2 bg-emerald-50 border border-emerald-200 rounded text-xs text-emerald-700 flex items-center justify-between gap-2"
         >
           <div class="flex items-center gap-1.5 min-w-0">
             <Check size={13} class="shrink-0" aria-hidden="true" />
@@ -820,7 +805,7 @@
           <button
             type="button"
             onclick={clearRenameNotice}
-            class="text-emerald-400/80 hover:text-emerald-200 p-0.5 rounded shrink-0 cursor-pointer"
+            class="text-emerald-700 hover:text-emerald-700 p-0.5 rounded shrink-0 cursor-pointer"
             aria-label="关闭同步提示"
           >
             <X size={12} aria-hidden="true" />
@@ -831,13 +816,13 @@
       {#if localErrors.length > 0}
         <div
           aria-live="polite"
-          class="p-2.5 bg-amber-950/50 border border-amber-800/60 rounded text-xs text-amber-200 space-y-1"
+          class="p-2.5 bg-amber-50 border border-amber-200 rounded text-xs text-amber-700 space-y-1"
         >
           <div class="font-semibold flex items-center gap-1.5">
             <AlertCircle size={13} class="shrink-0" aria-hidden="true" />
             <span>存在 {localErrors.length} 项配置校验问题，请修复后再保存：</span>
           </div>
-          <ul class="list-disc pl-5 space-y-0.5 text-[11px] text-amber-100/90">
+          <ul class="list-disc pl-5 space-y-0.5 text-[11px] text-amber-700">
             {#each localErrors.slice(0, 5) as errMsg}
               <li>{errMsg}</li>
             {/each}
@@ -848,9 +833,9 @@
         </div>
       {/if}
 
-      <div class="space-y-4">
+      <div class="space-y-3">
         <div
-          class="flex items-center gap-1 border-b border-[#32302c] text-xs overflow-x-auto no-scrollbar"
+          class="flex items-center gap-1.5 bg-white p-1 rounded-lg border border-slate-200 text-xs overflow-x-auto no-scrollbar"
           role="tablist"
           aria-label="模板分区"
         >
@@ -862,18 +847,15 @@
             aria-selected={currentSubTab === 'node_groups'}
             aria-label="节点分组，{store.selectedTemplate.content?.node_groups?.length || 0} 项"
             onclick={() => switchSubTab('node_groups')}
-            class="flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer {currentSubTab ===
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-colors {currentSubTab ===
             'node_groups'
-              ? 'border-[#e6e4df] text-slate-50 bg-[#242628]/80'
-              : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-[#242628]/40'}"
+              ? 'bg-brand-50 text-brand-700 border border-brand-200'
+              : 'text-slate-500 hover:text-slate-800'}"
           >
             <Layers size={13} aria-hidden="true" />
             <span>节点分组</span>
             <span
-              class="font-mono tabular-nums text-[11px] px-1.5 py-0.2 rounded {currentSubTab ===
-              'node_groups'
-                ? 'bg-[#2e3033] text-slate-200'
-                : 'text-slate-500'}"
+              class="font-mono tabular-nums text-slate-500 bg-slate-50 px-1 rounded"
               aria-hidden="true">{store.selectedTemplate.content?.node_groups?.length || 0}</span
             >
           </button>
@@ -886,18 +868,15 @@
             aria-selected={currentSubTab === 'policy_groups'}
             aria-label="出站策略组，{userPolicyGroups.length} 项"
             onclick={() => switchSubTab('policy_groups')}
-            class="flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer {currentSubTab ===
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-colors {currentSubTab ===
             'policy_groups'
-              ? 'border-[#e6e4df] text-slate-50 bg-[#242628]/80'
-              : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-[#242628]/40'}"
+              ? 'bg-brand-50 text-brand-700 border border-brand-200'
+              : 'text-slate-500 hover:text-slate-800'}"
           >
             <Sparkles size={13} aria-hidden="true" />
             <span>出站策略组</span>
             <span
-              class="font-mono tabular-nums text-[11px] px-1.5 py-0.2 rounded {currentSubTab ===
-              'policy_groups'
-                ? 'bg-[#2e3033] text-slate-200'
-                : 'text-slate-500'}"
+              class="font-mono tabular-nums text-slate-500 bg-slate-50 px-1 rounded"
               aria-hidden="true">{userPolicyGroups.length}</span
             >
           </button>
@@ -910,18 +889,15 @@
             aria-selected={currentSubTab === 'rule_sets'}
             aria-label="规则集，{allDefinedRuleTags.length} 项"
             onclick={() => switchSubTab('rule_sets')}
-            class="flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer {currentSubTab ===
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-colors {currentSubTab ===
             'rule_sets'
-              ? 'border-[#e6e4df] text-slate-50 bg-[#242628]/80'
-              : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-[#242628]/40'}"
+              ? 'bg-brand-50 text-brand-700 border border-brand-200'
+              : 'text-slate-500 hover:text-slate-800'}"
           >
             <Bookmark size={13} aria-hidden="true" />
             <span>规则集</span>
             <span
-              class="font-mono tabular-nums text-[11px] px-1.5 py-0.2 rounded {currentSubTab ===
-              'rule_sets'
-                ? 'bg-[#2e3033] text-slate-200'
-                : 'text-slate-500'}"
+              class="font-mono tabular-nums text-slate-500 bg-slate-50 px-1 rounded"
               aria-hidden="true">{allDefinedRuleTags.length}</span
             >
           </button>
@@ -935,18 +911,15 @@
             aria-label="DNS 服务器与分流，{store.selectedTemplate.content?.dns?.servers?.length ||
               0} 项"
             onclick={() => switchSubTab('dns')}
-            class="flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer {currentSubTab ===
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-colors {currentSubTab ===
             'dns'
-              ? 'border-[#e6e4df] text-slate-50 bg-[#242628]/80'
-              : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-[#242628]/40'}"
+              ? 'bg-brand-50 text-brand-700 border border-brand-200'
+              : 'text-slate-500 hover:text-slate-800'}"
           >
             <Radio size={13} aria-hidden="true" />
             <span>DNS 服务器与分流</span>
             <span
-              class="font-mono tabular-nums text-[11px] px-1.5 py-0.2 rounded {currentSubTab ===
-              'dns'
-                ? 'bg-[#2e3033] text-slate-200'
-                : 'text-slate-500'}"
+              class="font-mono tabular-nums text-slate-500 bg-slate-50 px-1 rounded"
               aria-hidden="true">{store.selectedTemplate.content?.dns?.servers?.length || 0}</span
             >
           </button>
@@ -960,18 +933,15 @@
             aria-label="路由分流规则，{store.selectedTemplate.content?.route?.rules?.length ||
               0} 项"
             onclick={() => switchSubTab('route')}
-            class="flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer {currentSubTab ===
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-colors {currentSubTab ===
             'route'
-              ? 'border-[#e6e4df] text-slate-50 bg-[#242628]/80'
-              : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-[#242628]/40'}"
+              ? 'bg-brand-50 text-brand-700 border border-brand-200'
+              : 'text-slate-500 hover:text-slate-800'}"
           >
             <Layers size={13} aria-hidden="true" />
             <span>路由分流规则</span>
             <span
-              class="font-mono tabular-nums text-[11px] px-1.5 py-0.2 rounded {currentSubTab ===
-              'route'
-                ? 'bg-[#2e3033] text-slate-200'
-                : 'text-slate-500'}"
+              class="font-mono tabular-nums text-slate-500 bg-slate-50 px-1 rounded"
               aria-hidden="true">{store.selectedTemplate.content?.route?.rules?.length || 0}</span
             >
           </button>
@@ -985,18 +955,15 @@
             aria-label="入站与端点，{(store.selectedTemplate.content?.inbounds?.length || 0) +
               (store.selectedTemplate.content?.endpoints?.length || 0)} 项"
             onclick={() => switchSubTab('inbounds')}
-            class="flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer {currentSubTab ===
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-colors {currentSubTab ===
             'inbounds'
-              ? 'border-[#e6e4df] text-slate-50 bg-[#242628]/80'
-              : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-[#242628]/40'}"
+              ? 'bg-brand-50 text-brand-700 border border-brand-200'
+              : 'text-slate-500 hover:text-slate-800'}"
           >
             <Cable size={13} aria-hidden="true" />
             <span>入站与端点</span>
             <span
-              class="font-mono tabular-nums text-[11px] px-1.5 py-0.2 rounded {currentSubTab ===
-              'inbounds'
-                ? 'bg-[#2e3033] text-slate-200'
-                : 'text-slate-500'}"
+              class="font-mono tabular-nums text-slate-500 bg-slate-50 px-1 rounded"
               aria-hidden="true"
             >
               {(store.selectedTemplate.content?.inbounds?.length || 0) +
@@ -1012,10 +979,10 @@
             aria-selected={currentSubTab === 'experimental'}
             aria-label="运行与高级"
             onclick={() => switchSubTab('experimental')}
-            class="flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer {currentSubTab ===
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded font-medium whitespace-nowrap shrink-0 transition-colors {currentSubTab ===
             'experimental'
-              ? 'border-[#e6e4df] text-slate-50 bg-[#242628]/80'
-              : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-[#242628]/40'}"
+              ? 'bg-slate-100 text-slate-800 border border-slate-300'
+              : 'text-slate-500 hover:text-slate-800'}"
           >
             <SlidersHorizontal size={13} aria-hidden="true" />
             <span>运行与高级</span>
@@ -1130,16 +1097,16 @@
     if (e.target === previewDialogEl) previewOpen = false;
   }}
   aria-label="预览编译结果"
-  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none overscroll-contain border-0 bg-transparent p-4 text-slate-100 backdrop:bg-black/75 open:flex open:items-center open:justify-center"
+  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none overscroll-contain border-0 bg-transparent p-4 text-slate-900 backdrop:bg-slate-900/35 open:flex open:items-center open:justify-center"
 >
   {#if previewOpen}
     <div
-      class="bg-slate-900 border border-slate-700 rounded-lg w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden"
+      class="bg-white border border-slate-300 rounded-lg w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden"
     >
-      <div class="flex items-center justify-between px-4 py-3 border-b border-slate-800">
+      <div class="flex items-center justify-between px-4 py-3 border-b border-slate-200">
         <div>
-          <h3 class="text-sm font-semibold text-slate-100">预览编译结果</h3>
-          <p class="text-[11px] text-slate-400">
+          <h3 class="text-sm font-semibold text-slate-900">预览编译结果</h3>
+          <p class="text-[11px] text-slate-500">
             选择参与编译的节点源并执行 sing-box 1.14 展开预览。
           </p>
         </div>
@@ -1156,19 +1123,19 @@
 
       <div class="p-4 space-y-3 overflow-y-auto flex-1 text-xs">
         {#if currentDraft.dirty}
-          <div class="rounded border border-amber-800/60 bg-amber-950/40 px-3 py-2 text-amber-200">
+          <div class="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-amber-700">
             当前正在预览未保存草稿内容；如存在本地校验错误请先修复，持久化请点击页头「保存」。
           </div>
         {/if}
 
-        <div class="rounded border border-slate-800 bg-slate-950/60 p-3 space-y-2">
+        <div class="rounded border border-slate-200 bg-slate-50 p-3 space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="font-medium text-slate-300">选择节点源：</span>
-            <label class="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+            <span class="font-medium text-slate-700">选择节点源：</span>
+            <label class="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
                 bind:checked={previewCheck}
-                class="rounded border-slate-700 bg-slate-900"
+                class="rounded border-slate-300 bg-white"
               />
               <span>运行 sing-box check</span>
             </label>
@@ -1176,13 +1143,13 @@
           <div class="flex flex-wrap gap-2">
             {#each store.sources as src}
               <label
-                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-800 bg-slate-900 text-slate-200 cursor-pointer"
+                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-200 bg-white text-slate-800 cursor-pointer"
               >
                 <input
                   type="checkbox"
                   checked={previewSourceIds.includes(src.id)}
                   onchange={() => togglePreviewSource(src.id)}
-                  class="rounded border-slate-700 bg-slate-950"
+                  class="rounded border-slate-300 bg-slate-50"
                 />
                 <span>{src.name}</span>
               </label>
@@ -1204,7 +1171,7 @@
         </div>
 
         {#if previewError}
-          <div class="rounded border border-rose-800/70 bg-rose-950/40 p-3 text-rose-200">
+          <div class="rounded border border-rose-200 bg-rose-50 p-3 text-rose-700">
             预览失败：{previewError}
           </div>
         {/if}
@@ -1214,10 +1181,10 @@
             {@const check = previewResult.singBoxCheck}
             <div
               class="rounded border p-2.5 {check.available === false
-                ? 'border-slate-700 bg-slate-950/70 text-slate-300'
+                ? 'border-slate-300 bg-slate-50 text-slate-700'
                 : check.ok
-                  ? 'border-emerald-800/60 bg-emerald-950/40 text-emerald-200'
-                  : 'border-rose-800/70 bg-rose-950/50 text-rose-200'}"
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  : 'border-rose-200 bg-rose-50 text-rose-700'}"
             >
               {#if check.available === false}
                 <span>环境未安装 sing-box，已跳过 CLI `sing-box check` 校验。</span>
@@ -1236,13 +1203,13 @@
           {/if}
 
           {#if previewResult.matchedMap && Object.keys(previewResult.matchedMap).length > 0}
-            <div class="rounded border border-slate-800 bg-slate-950/60 p-3 space-y-1.5">
-              <div class="font-medium text-slate-300">节点分组命中映射：</div>
+            <div class="rounded border border-slate-200 bg-slate-50 p-3 space-y-1.5">
+              <div class="font-medium text-slate-700">节点分组命中映射：</div>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono text-[11px]">
                 {#each Object.entries(previewResult.matchedMap) as [groupTag, matched]}
-                  <div class="rounded border border-slate-800 bg-slate-900/70 px-2.5 py-1.5">
-                    <span class="text-slate-200 font-semibold">{groupTag}</span>
-                    <span class="text-slate-400"> → {matched.length} 个节点</span>
+                  <div class="rounded border border-slate-200 bg-white px-2.5 py-1.5">
+                    <span class="text-slate-800 font-semibold">{groupTag}</span>
+                    <span class="text-slate-500"> → {matched.length} 个节点</span>
                   </div>
                 {/each}
               </div>
@@ -1250,9 +1217,9 @@
           {/if}
 
           <div class="space-y-1">
-            <div class="font-medium text-slate-300">编译输出 JSON：</div>
+            <div class="font-medium text-slate-700">编译输出 JSON：</div>
             <pre
-              class="rounded border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] text-slate-200 overflow-x-auto max-h-80">{JSON.stringify(
+              class="rounded border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-slate-800 overflow-x-auto max-h-80">{JSON.stringify(
                 previewResult.config,
                 null,
                 2,

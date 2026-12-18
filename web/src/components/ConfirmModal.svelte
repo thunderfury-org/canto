@@ -73,29 +73,31 @@
   onclick={handleBackdropClick}
   onkeydown={handleKeydown}
   aria-labelledby="confirm-modal-title"
-  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none overscroll-contain border-0 bg-transparent p-4 text-slate-100 backdrop:bg-black/70 open:flex open:items-center open:justify-center"
+  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none overscroll-contain border-0 bg-transparent p-4 text-slate-900 backdrop:bg-slate-900/35 open:flex open:items-center open:justify-center"
 >
   {#if store.confirmState.open}
-    <div class="surface-card rounded-lg max-w-md w-full p-5 text-slate-100 flex flex-col gap-3.5">
+    <div
+      class="bg-white border border-slate-300 rounded max-w-md w-full p-5 text-slate-900 flex flex-col gap-3.5"
+    >
       <!-- Title & Icon -->
       <div class="flex items-center gap-2">
         {#if store.confirmState.tone === 'danger'}
-          <span class="text-rose-400 shrink-0" aria-hidden="true">
+          <span class="text-rose-700 shrink-0" aria-hidden="true">
             <AlertTriangle size={18} aria-hidden="true" />
           </span>
         {:else if store.confirmState.tone === 'warning'}
-          <span class="text-amber-400 shrink-0" aria-hidden="true">
+          <span class="text-amber-700 shrink-0" aria-hidden="true">
             <AlertTriangle size={18} aria-hidden="true" />
           </span>
         {/if}
-        <h2 id="confirm-modal-title" class="text-sm font-semibold text-slate-100">
+        <h2 id="confirm-modal-title" class="text-sm font-semibold text-slate-900">
           {store.confirmState.title}
         </h2>
       </div>
 
       <!-- Message -->
       {#if store.confirmState.message}
-        <p class="text-xs text-slate-300 leading-relaxed whitespace-pre-line">
+        <p class="text-xs text-slate-700 leading-relaxed whitespace-pre-line">
           {store.confirmState.message}
         </p>
       {/if}
@@ -103,11 +105,11 @@
       <!-- Structured Impacts -->
       {#if store.confirmState.impacts}
         {@const impacts = store.confirmState.impacts}
-        <div class="surface-well rounded-md p-2.5 space-y-1.5">
-          <div class="text-[11px] font-medium text-slate-400 font-sans">
+        <div class="bg-slate-50 border border-slate-200 rounded p-2.5 space-y-1.5">
+          <div class="text-[11px] font-medium text-slate-500 font-sans">
             {impacts.title}
           </div>
-          <div class="max-h-36 overflow-y-auto space-y-1 text-xs font-mono text-slate-300">
+          <div class="max-h-36 overflow-y-auto space-y-1 text-xs font-mono text-slate-700">
             {#each impacts.items as item}
               <div class="flex items-start gap-1.5 break-all">
                 <span class="text-slate-500 shrink-0 select-none" aria-hidden="true">·</span>
@@ -116,7 +118,7 @@
             {/each}
           </div>
           {#if impacts.warning}
-            <div class="text-[11px] text-amber-400 font-sans pt-1 border-t border-slate-800/80">
+            <div class="text-[11px] text-amber-700 font-sans pt-1 border-t border-slate-200">
               {impacts.warning}
             </div>
           {/if}

@@ -273,7 +273,9 @@ describe('TagRenameInput and TemplateEditor cascade rename', () => {
 
     render(TemplateEditor);
 
-    const policyTagInput = screen.getByLabelText('策略组标签');
+    await fireEvent.click(screen.getByText('AI'));
+
+    const policyTagInput = await screen.findByLabelText('策略组标签');
     await fireEvent.focus(policyTagInput);
     await fireEvent.input(policyTagInput, { target: { value: 'OpenAI' } });
     await fireEvent.keyDown(policyTagInput, { key: 'Enter' });

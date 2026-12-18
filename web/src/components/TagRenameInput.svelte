@@ -150,11 +150,11 @@
     aria-invalid={hasError ? 'true' : undefined}
     {placeholder}
     {title}
-    class="{inputClass} {hasError ? 'border-rose-700 text-rose-200' : ''}"
+    class="{inputClass} {hasError ? 'border-rose-300 text-rose-700' : ''}"
   />
   {#if liveError}
-    <p class="text-[11px] font-sans text-rose-400" role="alert">{liveError}</p>
+    <p class="text-[11px] font-sans text-rose-700" role="alert">{liveError}</p>
   {:else if revertNotice}
-    <p class="text-[11px] font-sans text-rose-400" role="alert">{revertNotice}</p>
+    <p class="text-[11px] font-sans text-rose-700" role="alert">{revertNotice}</p>
   {/if}
 </div>
