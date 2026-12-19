@@ -4,7 +4,7 @@
 
 ## Rust
 
-- **命名与模块职责**：类型使用 `PascalCase`，函数/变量/模块使用 `snake_case`，常量与固定路由标记使用 `SCREAMING_SNAKE_CASE`。保持单文件职责内聚，避免超过千行的单体模型或测试文件继续膨胀。
+- **命名与模块职责**：类型使用 `PascalCase`，函数/变量/模块使用 `snake_case`，常量与固定路由标记使用 `SCREAMING_SNAKE_CASE`。保持单文件职责内聚（行数上限与棘轮由 `scripts/check-file-lines.sh` 守卫）。
 - **统一错误处理**：领域与接口错误统一收敛到 `src/error.rs` 中的 `CantoError`，通过 `?` 向上传播；非测试代码禁止 `.unwrap()` / `.expect()`（由 `Cargo.toml` `[lints.clippy]` + `clippy.toml` 自动拦截）。
 - **网络状态异常安全**：任何对系统网络状态（nftables / 策略路由）的变更必须依托 `NetworkGuard` 实现 `Drop` 自动回滚，确保进程崩溃或收到中断信号时撤销残留规则；网络单测优先使用 mock 或规则生成断言，避免污染宿主网络。
 - **测试组织**：单元测试放在同模块 `#[cfg(test)] mod tests`，命名采用 `test_<被测行为>`；HTTP/端到端集成测试按领域置于 `tests/studio_*_test.rs`，避免真实墙钟短 TTL 竞态（使用可测时间边界或充裕缓存窗口）。

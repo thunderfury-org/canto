@@ -71,3 +71,17 @@ test('views import WHOLE_OVERRIDE_MODULES from templateOverlay.js instead of dup
 
   assert.deepEqual(hits, []);
 });
+
+test('views rely on templateOverlay.js seam helpers instead of raw canonical or base rule primitives', () => {
+  const viewsDir = join(srcRoot, 'views');
+  const forbidden =
+    /\b(?:canonicalJsonKey|canonicalizeJson|canonicalJsonEqual|getBaseRulesForScope|isBaseRuleSuppressed)\b/;
+  const hits = walkFiles(viewsDir, /\.svelte$/).flatMap((path) => {
+    const lines = readFileSync(path, 'utf8').split('\n');
+    return lines.flatMap((line, index) =>
+      forbidden.test(line) ? [`${relative(srcRoot, path)}:${index + 1}: ${line.trim()}`] : [],
+    );
+  });
+
+  assert.deepEqual(hits, []);
+});

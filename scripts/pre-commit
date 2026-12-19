@@ -4,5 +4,7 @@ set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
+./scripts/check-file-lines.sh
 cargo fmt --all -- --check
 npm --prefix web run format:check
+node --test web/test/codingStandards.test.js web/test/consoleSurface.test.js

@@ -30,6 +30,9 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Check file line budgets
+        run: ./scripts/check-file-lines.sh
+
       - name: Check code formatting
         run: cargo fmt --all -- --check
 
