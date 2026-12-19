@@ -10,6 +10,7 @@ import TemplateEditor from '../src/views/TemplateEditor.svelte';
 import TemplateCardGrid from '../src/components/TemplateCardGrid.svelte';
 import InboundEditor from '../src/views/InboundEditor.svelte';
 import ExperimentalEditor from '../src/views/ExperimentalEditor.svelte';
+import RouteRules from '../src/views/RouteRules.svelte';
 import { createTemplateSession } from '../src/data/templateDraft.js';
 import { store } from '../src/data/store.svelte.js';
 import { seedStoreTemplates } from './helpers.js';
@@ -634,5 +635,246 @@ describe('Template Inheritance UI (#81)', () => {
     expect(screen.getByText('本端覆写')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '添加入站' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '添加端点' })).not.toBeDisabled();
+  });
+});
+
+describe('Route and DNS Overlay UI (#82)', () => {
+  it('renders derived RouteRules in prepend -> base -> append order, handles suppress, stale cleanup, scalar override, and draft save', async () => {
+    const { base, derived } = makeBaseAndDerived();
+    base.content.route = {
+      final: '默认代理',
+      default_domain_resolver: 'local_dns',
+      auto_detect_interface: true,
+      rules: [{ action: 'sniff' }, { protocol: 'dns', action: 'hijack-dns' }],
+    };
+    derived.overlay = {
+      modules: {},
+      route: {
+        rules: {
+          prepend: [{ wifi_ssid: ['Office'], outbound: '默认代理' }],
+          append: [{ ip_is_private: true, outbound: '直连' }],
+          suppress: [{ domain: ['stale.example'], outbound: '直连' }],
+        },
+      },
+    };
+    derived.content = {
+      ...JSON.parse(JSON.stringify(base.content)),
+      route: {
+        final: '默认代理',
+        default_domain_resolver: 'local_dns',
+        auto_detect_interface: true,
+        rules: [
+          { wifi_ssid: ['Office'], outbound: '默认代理' },
+          { action: 'sniff' },
+          { protocol: 'dns', action: 'hijack-dns' },
+          { ip_is_private: true, outbound: '直连' },
+        ],
+      },
+    };
+
+    seedStoreTemplates(store, [base, derived], 'tpl_child', 'route');
+
+    let savedBody = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init) => {
+        if (url === '/api/templates/tpl_child' && init?.method === 'PUT') {
+          savedBody = JSON.parse(init.body);
+          return new Response(
+            JSON.stringify({
+              ...derived,
+              updatedAt: '2026-12-10T03:00:00Z',
+              overlay: savedBody.overlay,
+              content: JSON.parse(JSON.stringify(store.selectedTemplate.content)),
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url === '/api/templates/tpl_child') {
+          return new Response(
+            JSON.stringify({
+              ...derived,
+              updatedAt: '2026-12-10T03:00:00Z',
+              overlay: savedBody ? savedBody.overlay : derived.overlay,
+              content: derived.content,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify([base, derived]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    render(ConfirmModal);
+    render(TemplateEditor);
+
+    // Execution order: prepend -> base -> append
+    const listItems = Array.from(document.querySelectorAll('[role="listitem"][data-rule-zone]'));
+    expect(listItems.map((el) => el.getAttribute('data-rule-zone'))).toEqual([
+      'prepend',
+      'base',
+      'base',
+      'append',
+    ]);
+
+    // Stale suppress alert + cleanup
+    expect(screen.getByText(/失效屏蔽项：/)).toBeInTheDocument();
+    expect(screen.getByText(/stale\.example/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: '一键清理失效屏蔽项' }));
+    expect(screen.queryByText(/失效屏蔽项：/)).toBeNull();
+    expect(store.selectedTemplate.overlay.route.rules.suppress).toBeUndefined();
+    expect(store.isTemplateDirty('tpl_child')).toBe(true);
+
+    // Suppress second base rule (hijack-dns), then verify synthesized route.rules & unsuppress
+    const suppressBtns = screen.getAllByRole('button', { name: '屏蔽此基础规则' });
+    expect(suppressBtns.length).toBe(2);
+    await fireEvent.click(suppressBtns[1]);
+    expect(screen.getByText('已屏蔽')).toBeInTheDocument();
+    expect(store.selectedTemplate.content.route.rules).toHaveLength(3);
+    expect(store.selectedTemplate.content.route.rules.map((r) => r.action)).not.toContain(
+      'hijack-dns',
+    );
+
+    // Scalar override on route.final (last "覆写" button is on final row)
+    expect(document.querySelector('select[name="routeFinal"]')).toBeDisabled();
+    const overrideBtns = screen.getAllByRole('button', { name: '覆写' });
+    await fireEvent.click(overrideBtns[overrideBtns.length - 1]);
+    const finalSelect = document.querySelector('select[name="routeFinal"]');
+    expect(finalSelect).not.toBeDisabled();
+    await fireEvent.change(finalSelect, { target: { value: '直连' } });
+    expect(store.selectedTemplate.overlay.route.scalars.final).toBe('直连');
+
+    // Add a prepended rule via "前置规则" Drawer
+    await fireEvent.click(screen.getByRole('button', { name: '前置规则' }));
+    const outboundSelect = document.querySelector('select[name="routeRuleOutbound"]');
+    await fireEvent.change(outboundSelect, { target: { value: '直连' } });
+    await fireEvent.click(screen.getByRole('button', { name: '确定' }));
+    expect(store.selectedTemplate.overlay.route.rules.prepend).toHaveLength(2);
+    expect(store.selectedTemplate.content.route.rules[1]).toEqual({ outbound: '直连' });
+
+    // Save sends route overlay accurately
+    await fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(savedBody).not.toBeNull();
+    });
+    expect(savedBody.overlay.route.scalars.final).toBe('直连');
+    expect(savedBody.overlay.route.rules.prepend).toHaveLength(2);
+    expect(savedBody.overlay.route.rules.suppress).toEqual([
+      { action: 'hijack-dns', protocol: 'dns' },
+    ]);
+
+    // Unsuppress restores inherited rule into draft & marks dirty
+    await fireEvent.click(screen.getByRole('button', { name: '取消屏蔽' }));
+    expect(screen.queryByText('已屏蔽')).toBeNull();
+    expect(store.isTemplateDirty('tpl_child')).toBe(true);
+
+    // Discard restores saved snapshot
+    await fireEvent.click(screen.getByRole('button', { name: '放弃' }));
+    await waitFor(() => {
+      expect(store.selectedTemplate.overlay.route.rules.suppress).toEqual([
+        { action: 'hijack-dns', protocol: 'dns' },
+      ]);
+    });
+  });
+
+  it('keeps DNS servers/scalars inherited read-only while supporting dns.rules overlay & stale cleanup in DnsEditor', async () => {
+    const baseContent = {
+      dns: {
+        servers: [
+          { tag: 'dns_direct', type: 'local' },
+          { tag: 'dns_proxy', type: 'https', server: '1.1.1.1' },
+        ],
+        strategy: 'prefer_ipv4',
+        final: 'dns_direct',
+        rules: [
+          { domain_keyword: ['stun.'], server: 'dns_direct' },
+          { rule_set: ['cn'], server: 'dns_direct' },
+        ],
+      },
+    };
+    let overlay = {
+      modules: {},
+      dns: {
+        rules: {
+          prepend: [{ clash_mode: 'global', server: 'dns_proxy' }],
+          append: [{ domain_suffix: ['lan'], server: 'dns_direct' }],
+          suppress: [{ domain: ['gone.example'], server: 'dns_direct' }],
+        },
+      },
+    };
+    const onCommitOverlay = vi.fn((next) => {
+      overlay = next;
+    });
+
+    const { rerender } = render(DnsEditor, {
+      props: {
+        dns: {
+          ...baseContent.dns,
+          rules: [
+            ...overlay.dns.rules.prepend,
+            ...baseContent.dns.rules,
+            ...overlay.dns.rules.append,
+          ],
+        },
+        isDerived: true,
+        baseContent,
+        overlay,
+        outboundTags: ['直连'],
+        ruleTags: ['cn'],
+        templateContent: baseContent,
+        onCommitOverlay,
+      },
+    });
+
+    // Upstream servers & DNS globals remain read-only inherited
+    expect(screen.getByRole('button', { name: '添加 DNS 服务器' })).toBeDisabled();
+    expect(document.querySelector('select[name="dnsStrategy"]')).toBeDisabled();
+    expect(document.querySelector('select[name="dnsFinal"]')).toBeDisabled();
+
+    // Execution order: prepend -> base -> base -> append
+    const listItems = Array.from(document.querySelectorAll('[role="listitem"][data-rule-zone]'));
+    expect(listItems.map((el) => el.getAttribute('data-rule-zone'))).toEqual([
+      'prepend',
+      'base',
+      'base',
+      'append',
+    ]);
+
+    // Stale suppress cleanup
+    expect(screen.getByText(/失效屏蔽项：/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: '一键清理失效屏蔽项' }));
+    expect(onCommitOverlay).toHaveBeenCalledTimes(1);
+    expect(overlay.dns.rules.suppress).toBeUndefined();
+    await rerender({ overlay });
+
+    // Suppress base stun rule
+    const suppressBtns = screen.getAllByRole('button', { name: '屏蔽此基础规则' });
+    await fireEvent.click(suppressBtns[0]);
+    expect(onCommitOverlay).toHaveBeenCalledTimes(2);
+    expect(overlay.dns.rules.suppress).toEqual([
+      { domain_keyword: ['stun.'], server: 'dns_direct' },
+    ]);
+
+    // Standalone RouteRules smoke check
+    cleanup();
+    const onRouteOverlay = vi.fn();
+    render(RouteRules, {
+      props: {
+        route: { final: '直连', rules: [{ action: 'sniff' }] },
+        isDerived: true,
+        baseContent: { route: { final: '直连', rules: [{ action: 'sniff' }] } },
+        overlay: { modules: {} },
+        policyTags: ['直连'],
+        onCommitOverlay: onRouteOverlay,
+      },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: '屏蔽此基础规则' }));
+    expect(onRouteOverlay).toHaveBeenCalledWith({
+      modules: {},
+      route: { rules: { suppress: [{ action: 'sniff' }] } },
+    });
   });
 });

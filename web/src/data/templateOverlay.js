@@ -10,17 +10,66 @@ export const WHOLE_OVERRIDE_MODULES = [
   'services',
 ];
 
-export const READONLY_INHERITED_SUBTABS = [
-  'node_groups',
-  'policy_groups',
-  'rule_sets',
-  'dns',
-  'route',
-];
+export const ROUTE_OVERRIDE_SCALARS = ['final', 'default_domain_resolver', 'auto_detect_interface'];
+
+export const READONLY_INHERITED_SUBTABS = ['node_groups', 'policy_groups', 'rule_sets'];
 
 const WHOLE_OVERRIDE_SET = new Set(WHOLE_OVERRIDE_MODULES);
+const ROUTE_OVERRIDE_SET = new Set(ROUTE_OVERRIDE_SCALARS);
 const READONLY_INHERITED_SET = new Set(READONLY_INHERITED_SUBTABS);
 const ARRAY_MODULES = new Set(['inbounds', 'endpoints', 'services']);
+const RULE_SCOPES = new Set(['route', 'dns']);
+const RULE_POSITIONS = new Set(['prepend', 'append']);
+
+function isPlainObject(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+export function canonicalizeJson(value) {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeJson);
+  }
+  if (isPlainObject(value)) {
+    const out = {};
+    for (const key of Object.keys(value).sort()) {
+      const entry = value[key];
+      if (entry !== undefined) {
+        out[key] = canonicalizeJson(entry);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+export function canonicalJsonKey(value) {
+  return JSON.stringify(canonicalizeJson(value));
+}
+
+export function canonicalJsonEqual(left, right) {
+  if (left === undefined || right === undefined) {
+    return left === right;
+  }
+  return canonicalJsonKey(left) === canonicalJsonKey(right);
+}
+
+function normalizeRuleList(raw) {
+  const pickObjects = (list) =>
+    Array.isArray(list) ? list.filter(isPlainObject).map(cloneJson) : [];
+  return {
+    prepend: pickObjects(raw?.prepend),
+    append: pickObjects(raw?.append),
+    suppress: pickObjects(raw?.suppress),
+  };
+}
+
+function compactRuleList(rules) {
+  const out = {};
+  if (rules.prepend.length > 0) out.prepend = rules.prepend;
+  if (rules.append.length > 0) out.append = rules.append;
+  if (rules.suppress.length > 0) out.suppress = rules.suppress;
+  return out;
+}
 
 export function isDerivedTemplate(template) {
   return typeof template?.baseTemplateId === 'string' && template.baseTemplateId.trim().length > 0;
@@ -41,14 +90,347 @@ export function overriddenModuleMap(overlay) {
 export function normalizeOverlay(overlay) {
   const modules = {};
   const rawModules = overlay?.modules;
-  if (rawModules && typeof rawModules === 'object' && !Array.isArray(rawModules)) {
+  if (isPlainObject(rawModules)) {
     for (const [key, value] of Object.entries(rawModules)) {
       if (!WHOLE_OVERRIDE_SET.has(key)) continue;
       if (value === undefined) continue;
       modules[key] = value === null ? null : cloneJson(value);
     }
   }
-  return { modules };
+
+  const out = { modules };
+
+  const rawRoute = overlay?.route;
+  if (isPlainObject(rawRoute)) {
+    const routeOut = {};
+    if (isPlainObject(rawRoute.scalars)) {
+      const scalars = {};
+      for (const key of ROUTE_OVERRIDE_SCALARS) {
+        if (!Object.hasOwn(rawRoute.scalars, key)) continue;
+        const value = rawRoute.scalars[key];
+        if (value === undefined) continue;
+        scalars[key] = value === null ? null : cloneJson(value);
+      }
+      if (Object.keys(scalars).length > 0) {
+        routeOut.scalars = scalars;
+      }
+    }
+    const routeRules = compactRuleList(normalizeRuleList(rawRoute.rules));
+    if (Object.keys(routeRules).length > 0) {
+      routeOut.rules = routeRules;
+    }
+    if (Object.keys(routeOut).length > 0) {
+      out.route = routeOut;
+    }
+  }
+
+  const rawDns = overlay?.dns;
+  if (isPlainObject(rawDns)) {
+    const dnsRules = compactRuleList(normalizeRuleList(rawDns.rules));
+    if (Object.keys(dnsRules).length > 0) {
+      out.dns = { rules: dnsRules };
+    }
+  }
+
+  return out;
+}
+
+export function readRouteOverlay(overlay) {
+  const normalized = normalizeOverlay(overlay);
+  return {
+    scalars: normalized.route?.scalars ? cloneJson(normalized.route.scalars) : {},
+    rules: normalizeRuleList(normalized.route?.rules),
+  };
+}
+
+export function readDnsOverlay(overlay) {
+  const normalized = normalizeOverlay(overlay);
+  return {
+    rules: normalizeRuleList(normalized.dns?.rules),
+  };
+}
+
+function assertRuleScope(scope) {
+  if (!RULE_SCOPES.has(scope)) {
+    throw new Error(`不支持的规则 Overlay 作用域: ${scope}`);
+  }
+}
+
+function assertRulePosition(position) {
+  if (!RULE_POSITIONS.has(position)) {
+    throw new Error(`不支持的规则插入位置: ${position}`);
+  }
+}
+
+function assertRouteScalarKey(key) {
+  if (!ROUTE_OVERRIDE_SET.has(key)) {
+    throw new Error(`不支持的 route 标量覆写字段: ${key}`);
+  }
+}
+
+function withRouteOverlay(overlay, routeOverlay) {
+  const normalized = normalizeOverlay(overlay);
+  return normalizeOverlay({
+    ...normalized,
+    route: routeOverlay,
+  });
+}
+
+function withDnsOverlay(overlay, dnsOverlay) {
+  const normalized = normalizeOverlay(overlay);
+  return normalizeOverlay({
+    ...normalized,
+    dns: dnsOverlay,
+  });
+}
+
+function updateScopeRules(overlay, scope, updater) {
+  assertRuleScope(scope);
+  if (scope === 'route') {
+    const route = readRouteOverlay(overlay);
+    return withRouteOverlay(overlay, {
+      ...route,
+      rules: updater(route.rules),
+    });
+  }
+  const dns = readDnsOverlay(overlay);
+  return withDnsOverlay(overlay, {
+    ...dns,
+    rules: updater(dns.rules),
+  });
+}
+
+export function isRouteScalarOverridden(overlay, key) {
+  return Boolean(
+    ROUTE_OVERRIDE_SET.has(key) &&
+    overlay?.route?.scalars &&
+    Object.hasOwn(overlay.route.scalars, key),
+  );
+}
+
+export function setRouteScalarOverride(overlay, key, value) {
+  assertRouteScalarKey(key);
+  const route = readRouteOverlay(overlay);
+  return withRouteOverlay(overlay, {
+    ...route,
+    scalars: {
+      ...route.scalars,
+      [key]: value === null || value === undefined ? null : cloneJson(value),
+    },
+  });
+}
+
+export function beginRouteScalarOverride(overlay, baseContent, key) {
+  assertRouteScalarKey(key);
+  const baseRoute = baseContent?.route;
+  let initialValue = null;
+  if (key === 'final') {
+    initialValue = typeof baseRoute?.final === 'string' ? baseRoute.final : null;
+  } else if (key === 'default_domain_resolver') {
+    initialValue =
+      baseRoute?.default_domain_resolver != null
+        ? cloneJson(baseRoute.default_domain_resolver)
+        : null;
+  } else if (key === 'auto_detect_interface') {
+    initialValue =
+      typeof baseRoute?.auto_detect_interface === 'boolean'
+        ? baseRoute.auto_detect_interface
+        : false;
+  }
+  return setRouteScalarOverride(overlay, key, initialValue);
+}
+
+export function clearRouteScalarOverride(overlay, key) {
+  assertRouteScalarKey(key);
+  const route = readRouteOverlay(overlay);
+  if (!Object.hasOwn(route.scalars, key)) {
+    return normalizeOverlay(overlay);
+  }
+  const scalars = { ...route.scalars };
+  delete scalars[key];
+  return withRouteOverlay(overlay, { ...route, scalars });
+}
+
+export function getOverlayRuleList(overlay, scope) {
+  assertRuleScope(scope);
+  return scope === 'route' ? readRouteOverlay(overlay).rules : readDnsOverlay(overlay).rules;
+}
+
+export function getBaseRulesForScope(baseContent, scope) {
+  assertRuleScope(scope);
+  const rules = baseContent?.[scope]?.rules;
+  return Array.isArray(rules) ? rules.filter(isPlainObject).map(cloneJson) : [];
+}
+
+export function isBaseRuleSuppressed(overlay, scope, rule) {
+  const { suppress } = getOverlayRuleList(overlay, scope);
+  return suppress.some((sup) => canonicalJsonEqual(sup, rule));
+}
+
+export function suppressBaseRule(overlay, scope, rule) {
+  if (!isPlainObject(rule)) {
+    throw new Error('被屏蔽的基础规则必须为 JSON 对象');
+  }
+  if (isBaseRuleSuppressed(overlay, scope, rule)) {
+    return normalizeOverlay(overlay);
+  }
+  return updateScopeRules(overlay, scope, (rules) => ({
+    ...rules,
+    suppress: [...rules.suppress, canonicalizeJson(rule)],
+  }));
+}
+
+export function unsuppressBaseRule(overlay, scope, rule) {
+  return updateScopeRules(overlay, scope, (rules) => ({
+    ...rules,
+    suppress: rules.suppress.filter((sup) => !canonicalJsonEqual(sup, rule)),
+  }));
+}
+
+export function findStaleSuppressions(overlay, scope, baseContent) {
+  const { suppress } = getOverlayRuleList(overlay, scope);
+  const baseRules = getBaseRulesForScope(baseContent, scope);
+  return suppress.filter((sup) => !baseRules.some((baseRule) => canonicalJsonEqual(baseRule, sup)));
+}
+
+export function clearStaleSuppressions(overlay, scope, baseContent) {
+  const baseRules = getBaseRulesForScope(baseContent, scope);
+  return updateScopeRules(overlay, scope, (rules) => ({
+    ...rules,
+    suppress: rules.suppress.filter((sup) =>
+      baseRules.some((baseRule) => canonicalJsonEqual(baseRule, sup)),
+    ),
+  }));
+}
+
+export function addOverlayRule(overlay, scope, position, rule) {
+  assertRulePosition(position);
+  if (!isPlainObject(rule)) {
+    throw new Error('规则条目必须为 JSON 对象');
+  }
+  return updateScopeRules(overlay, scope, (rules) => ({
+    ...rules,
+    [position]: [...rules[position], cloneJson(rule)],
+  }));
+}
+
+export function replaceOverlayRule(overlay, scope, position, index, rule) {
+  assertRulePosition(position);
+  if (!isPlainObject(rule)) {
+    throw new Error('规则条目必须为 JSON 对象');
+  }
+  return updateScopeRules(overlay, scope, (rules) => {
+    const list = [...rules[position]];
+    if (index < 0 || index >= list.length) return rules;
+    list[index] = cloneJson(rule);
+    return { ...rules, [position]: list };
+  });
+}
+
+export function removeOverlayRule(overlay, scope, position, index) {
+  assertRulePosition(position);
+  return updateScopeRules(overlay, scope, (rules) => {
+    const list = [...rules[position]];
+    if (index < 0 || index >= list.length) return rules;
+    list.splice(index, 1);
+    return { ...rules, [position]: list };
+  });
+}
+
+export function moveOverlayRule(overlay, scope, position, index, direction) {
+  return reorderOverlayRule(overlay, scope, position, index, index + direction);
+}
+
+export function resolveEffectiveRoute(overlay, baseContent, fallbackRoute = null) {
+  const baseRouteObj = isPlainObject(baseContent?.route) ? cloneJson(baseContent.route) : {};
+  const { scalars } = readRouteOverlay(overlay);
+
+  for (const key of ROUTE_OVERRIDE_SCALARS) {
+    if (!Object.hasOwn(scalars, key)) continue;
+    const value = scalars[key];
+    if (value == null) {
+      delete baseRouteObj[key];
+    } else if (key === 'auto_detect_interface') {
+      baseRouteObj[key] = Boolean(value);
+    } else {
+      baseRouteObj[key] = cloneJson(value);
+    }
+  }
+
+  return Object.keys(baseRouteObj).length > 0 ? baseRouteObj : fallbackRoute;
+}
+
+export function buildDerivedRuleRows(overlay, baseContent, scope) {
+  assertRuleScope(scope);
+  const { prepend, append } = getOverlayRuleList(overlay, scope);
+  const baseRules = getBaseRulesForScope(baseContent, scope);
+  const rows = [];
+  const counts = new Map();
+  const nextRowKey = (prefix, rule) => {
+    const baseKey = `${prefix}:${canonicalJsonKey(rule)}`;
+    const occ = (counts.get(baseKey) || 0) + 1;
+    counts.set(baseKey, occ);
+    return `${baseKey}#${occ}`;
+  };
+
+  let execSeq = 0;
+  prepend.forEach((rule, index) => {
+    execSeq += 1;
+    rows.push({
+      zone: 'prepend',
+      zoneIndex: index,
+      execNumber: execSeq,
+      suppressed: false,
+      rule,
+      rowKey: nextRowKey('p', rule),
+    });
+  });
+
+  baseRules.forEach((rule, index) => {
+    const suppressed = isBaseRuleSuppressed(overlay, scope, rule);
+    if (!suppressed) execSeq += 1;
+    rows.push({
+      zone: 'base',
+      zoneIndex: index,
+      execNumber: suppressed ? null : execSeq,
+      suppressed,
+      rule,
+      rowKey: nextRowKey('b', rule),
+    });
+  });
+
+  append.forEach((rule, index) => {
+    execSeq += 1;
+    rows.push({
+      zone: 'append',
+      zoneIndex: index,
+      execNumber: execSeq,
+      suppressed: false,
+      rule,
+      rowKey: nextRowKey('a', rule),
+    });
+  });
+
+  return rows;
+}
+
+export function reorderOverlayRule(overlay, scope, position, fromIndex, toIndex) {
+  assertRulePosition(position);
+  return updateScopeRules(overlay, scope, (rules) => {
+    const list = [...rules[position]];
+    if (
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= list.length ||
+      toIndex >= list.length ||
+      fromIndex === toIndex
+    ) {
+      return rules;
+    }
+    const [item] = list.splice(fromIndex, 1);
+    list.splice(toIndex, 0, item);
+    return { ...rules, [position]: list };
+  });
 }
 
 export function isModuleOverridden(overlay, key) {
@@ -61,11 +443,29 @@ export function defaultModuleValue(key) {
   return ARRAY_MODULES.has(key) ? [] : {};
 }
 
+function synthesizeRuleList(baseRules, ruleOverlay) {
+  const unsuppressed = baseRules.filter(
+    (rule) => !ruleOverlay.suppress.some((sup) => canonicalJsonEqual(rule, sup)),
+  );
+  return [
+    ...ruleOverlay.prepend.map(cloneJson),
+    ...unsuppressed.map(cloneJson),
+    ...ruleOverlay.append.map(cloneJson),
+  ];
+}
+
+function synthesizeScopeRules(targetMap, scope, baseRulesOverlay, hasRuleOverlay) {
+  if (!hasRuleOverlay) return;
+  const hadRules = Object.hasOwn(targetMap, 'rules');
+  const baseRules = Array.isArray(targetMap.rules) ? targetMap.rules : [];
+  const nextRules = synthesizeRuleList(baseRules, baseRulesOverlay);
+  if (hadRules || nextRules.length > 0) {
+    targetMap.rules = nextRules;
+  }
+}
+
 export function synthesizeTemplateContent(baseContent, overlay) {
-  const next =
-    baseContent && typeof baseContent === 'object' && !Array.isArray(baseContent)
-      ? cloneJson(baseContent)
-      : {};
+  const next = isPlainObject(baseContent) ? cloneJson(baseContent) : {};
   const normalized = normalizeOverlay(overlay);
   for (const [key, value] of Object.entries(normalized.modules)) {
     if (value == null) {
@@ -74,6 +474,39 @@ export function synthesizeTemplateContent(baseContent, overlay) {
       next[key] = cloneJson(value);
     }
   }
+
+  if (normalized.route) {
+    const routeOverlay = readRouteOverlay(normalized);
+    const hadRoute = Object.hasOwn(next, 'route');
+    const routeObj = isPlainObject(next.route) ? cloneJson(next.route) : {};
+
+    for (const [key, value] of Object.entries(routeOverlay.scalars)) {
+      if (value == null) {
+        delete routeObj[key];
+      } else {
+        routeObj[key] = cloneJson(value);
+      }
+    }
+
+    synthesizeScopeRules(routeObj, 'route', routeOverlay.rules, Boolean(normalized.route.rules));
+
+    if (hadRoute || Object.keys(routeObj).length > 0) {
+      next.route = routeObj;
+    }
+  }
+
+  if (normalized.dns) {
+    const dnsOverlay = readDnsOverlay(normalized);
+    const hadDns = Object.hasOwn(next, 'dns');
+    const dnsObj = isPlainObject(next.dns) ? cloneJson(next.dns) : {};
+
+    synthesizeScopeRules(dnsObj, 'dns', dnsOverlay.rules, Boolean(normalized.dns.rules));
+
+    if (hadDns || Object.keys(dnsObj).length > 0) {
+      next.dns = dnsObj;
+    }
+  }
+
   return next;
 }
 
@@ -83,6 +516,7 @@ export function setModuleOverride(overlay, key, value) {
   }
   const normalized = normalizeOverlay(overlay);
   return {
+    ...normalized,
     modules: {
       ...normalized.modules,
       [key]:
@@ -107,7 +541,7 @@ export function clearModuleOverride(overlay, key) {
   }
   const modules = { ...normalized.modules };
   delete modules[key];
-  return { modules };
+  return { ...normalized, modules };
 }
 
 export function baseTemplateOf(template, templates) {

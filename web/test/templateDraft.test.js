@@ -483,3 +483,64 @@ test('detachTemplateRequest materializes template and handles conflict or not-fo
   assert.equal(ok.templates[0].content.log.level, 'error');
   assert.equal(isDirty(ok.session, ok.detached), false);
 });
+
+test('route and dns overlay edits participate in draft dirty detection, save payload, and discard', () => {
+  const base = template({
+    id: 'tpl_base',
+    content: {
+      dns: {
+        servers: [{ tag: 'dns_direct', type: 'local' }],
+        rules: [{ domain_keyword: ['stun.'], server: 'dns_direct' }],
+      },
+      route: {
+        final: '默认',
+        rules: [{ action: 'sniff' }, { protocol: 'dns', action: 'hijack-dns' }],
+      },
+    },
+  });
+  const savedChild = derivedTemplate({
+    overlay: {
+      modules: {},
+      route: {
+        scalars: { final: '直连' },
+        rules: { prepend: [{ wifi_ssid: ['Home'], outbound: '直连' }] },
+      },
+    },
+  });
+  let session = noteUserEdit(sessionFor(savedChild), savedChild);
+  assert.equal(isDirty(session, savedChild), false);
+
+  savedChild.overlay = {
+    modules: {},
+    route: {
+      scalars: { final: '直连' },
+      rules: {
+        prepend: [{ wifi_ssid: ['Home'], outbound: '直连' }],
+        suppress: [{ action: 'hijack-dns', protocol: 'dns' }],
+      },
+    },
+    dns: {
+      rules: {
+        append: [{ domain_suffix: ['lan'], server: 'dns_direct' }],
+      },
+    },
+  };
+  assert.equal(isDirty(session, savedChild), true);
+
+  const body = buildSaveBody(session, savedChild);
+  assert.equal(body.overlay.route.scalars.final, '直连');
+  assert.deepEqual(body.overlay.route.rules.suppress, [{ action: 'hijack-dns', protocol: 'dns' }]);
+  assert.deepEqual(body.overlay.dns.rules.append, [
+    { domain_suffix: ['lan'], server: 'dns_direct' },
+  ]);
+
+  const restored = discardLocal(session, [base, savedChild], savedChild.id);
+  const after = restored.templates.find((item) => item.id === savedChild.id);
+  assert.equal(isDirty(restored.session, after), false);
+  assert.equal(after.overlay.dns, undefined);
+  assert.deepEqual(after.content.route.rules, [
+    { wifi_ssid: ['Home'], outbound: '直连' },
+    { action: 'sniff' },
+    { protocol: 'dns', action: 'hijack-dns' },
+  ]);
+});

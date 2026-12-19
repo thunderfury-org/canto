@@ -696,6 +696,15 @@
     triggerUpdate();
   }
 
+  function commitOverlay(nextOverlay) {
+    const tpl = store.selectedTemplate;
+    if (!tpl || !isDerivedTemplate(tpl)) return;
+    const baseContent = baseTemplate?.content ?? tpl.content ?? {};
+    tpl.overlay = normalizeOverlay(nextOverlay);
+    tpl.content = synthesizeTemplateContent(baseContent, tpl.overlay);
+    triggerUpdate();
+  }
+
   function commitDns(nextDns, rename = null) {
     const tpl = store.selectedTemplate;
     if (!tpl || isDerivedTemplate(tpl)) return;
@@ -893,7 +902,7 @@
                 >
               </span>
               <span class="text-slate-500">
-                支持整块覆写「入站与端点」「运行与高级」；其余分区只读继承基础模板
+                支持整块覆写「入站与端点」「运行与高级」及「路由/DNS」规则增量叠加；其余分区只读继承基础模板
               </span>
             </div>
             <div class="flex flex-wrap items-center gap-2 shrink-0">
@@ -1155,8 +1164,8 @@
                 <Lock size={14} class="text-slate-500 shrink-0" aria-hidden="true" />
                 <span>
                   该分区当前只读并继承自基础模板「{baseTemplate?.name ||
-                    store.selectedTemplate
-                      .baseTemplateId}」；当前仅支持整块覆写「入站与端点」「运行与高级」，如需修改此分区请编辑基础模板或先脱离继承。
+                    store.selectedTemplate.baseTemplateId}」；可在「DNS
+                  服务器与分流」「路由分流规则」进行增量叠加，或在「入站与端点」「运行与高级」整块覆写，如需修改此分区请编辑基础模板或先脱离继承。
                 </span>
               </div>
               {#if baseTemplate}
@@ -1218,29 +1227,37 @@
                 }}
               />
             {/if}
-
-            {#if currentSubTab === 'route'}
-              <RouteRules
-                route={store.selectedTemplate.content?.route}
-                policyTags={availablePolicyGroupTags}
-                nodeGroupTags={availableNodeGroupTags}
-                {endpointTags}
-                ruleTags={allDefinedRuleTags}
-                {dnsServerTags}
-                onCommit={commitRoute}
-              />
-            {/if}
-
-            {#if currentSubTab === 'dns'}
-              <DnsEditor
-                dns={store.selectedTemplate.content?.dns}
-                outboundTags={availableRouteOutboundTags}
-                ruleTags={allDefinedRuleTags}
-                templateContent={store.selectedTemplate.content}
-                onCommit={commitDns}
-              />
-            {/if}
           </fieldset>
+
+          {#if currentSubTab === 'route'}
+            <RouteRules
+              route={store.selectedTemplate.content?.route}
+              {isDerived}
+              baseContent={baseTemplate?.content ?? store.selectedTemplate.content}
+              overlay={normalizedOverlay}
+              policyTags={availablePolicyGroupTags}
+              nodeGroupTags={availableNodeGroupTags}
+              {endpointTags}
+              ruleTags={allDefinedRuleTags}
+              {dnsServerTags}
+              onCommit={commitRoute}
+              onCommitOverlay={commitOverlay}
+            />
+          {/if}
+
+          {#if currentSubTab === 'dns'}
+            <DnsEditor
+              dns={store.selectedTemplate.content?.dns}
+              {isDerived}
+              baseContent={baseTemplate?.content ?? store.selectedTemplate.content}
+              overlay={normalizedOverlay}
+              outboundTags={availableRouteOutboundTags}
+              ruleTags={allDefinedRuleTags}
+              templateContent={store.selectedTemplate.content}
+              onCommit={commitDns}
+              onCommitOverlay={commitOverlay}
+            />
+          {/if}
 
           {#if currentSubTab === 'inbounds'}
             <InboundEditor

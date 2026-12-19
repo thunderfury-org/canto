@@ -10,8 +10,8 @@ use tracing::{info, warn};
 use crate::error::{CantoError, Result};
 use crate::web::studio::model::{
     NodeSource, Profile, SourceKind, Template, TemplateMeta, TemplateOverlay, is_safe_id,
-    synthesize_template_content, validate_single_layer_base, validate_template_content,
-    validate_template_overlay,
+    normalize_template_overlay, synthesize_template_content, validate_single_layer_base,
+    validate_template_content, validate_template_overlay,
 };
 use serde_json::Value;
 
@@ -439,7 +439,7 @@ impl TemplateStore {
                     &base_id,
                 )
                 .map_err(TemplateMutationError::InvalidInput)?;
-                let overlay = overlay.unwrap_or_default();
+                let overlay = normalize_template_overlay(overlay.unwrap_or_default());
                 validate_template_overlay(&overlay).map_err(TemplateMutationError::InvalidInput)?;
                 let synthesized = synthesize_template_content(&base.content, &overlay);
                 validate_template_content(&synthesized)
@@ -594,11 +594,11 @@ impl TemplateStore {
                     &base_id,
                 )
                 .map_err(TemplateMutationError::InvalidInput)?;
-                let next_overlay = match patch.overlay {
+                let next_overlay = normalize_template_overlay(match patch.overlay {
                     Some(Some(ov)) => ov,
                     Some(None) => TemplateOverlay::default(),
                     None => existing.overlay.clone().unwrap_or_default(),
-                };
+                });
                 validate_template_overlay(&next_overlay)
                     .map_err(TemplateMutationError::InvalidInput)?;
                 let synthesized = synthesize_template_content(&base.content, &next_overlay);
@@ -676,17 +676,24 @@ impl TemplateStore {
             ));
         }
 
-        let effective_overlay = patch
-            .overlay
-            .or_else(|| existing.overlay.clone())
-            .unwrap_or_default();
+        let had_patch_overlay = patch.overlay.is_some();
+        let effective_overlay = normalize_template_overlay(
+            patch
+                .overlay
+                .or_else(|| existing.overlay.clone())
+                .unwrap_or_default(),
+        );
         validate_template_overlay(&effective_overlay)
             .map_err(TemplateMutationError::InvalidInput)?;
 
         let content = if let Some(base) = guard.iter().find(|item| &item.id == base_id) {
             synthesize_template_content(&base.content, &effective_overlay)
+        } else if !had_patch_overlay {
+            existing.content.clone()
         } else {
-            synthesize_template_content(&existing.content, &effective_overlay)
+            return Err(TemplateMutationError::InvalidInput(format!(
+                "base template '{base_id}' not found"
+            )));
         };
         validate_template_content(&content).map_err(TemplateMutationError::InvalidInput)?;
 
@@ -952,14 +959,14 @@ fn load_template_dir(dir: &Path) -> Result<LoadedTemplateDir> {
                 meta.id
             )));
         }
-        let overlay: TemplateOverlay = if overlay_path.exists() {
+        let overlay: TemplateOverlay = normalize_template_overlay(if overlay_path.exists() {
             let text = fs::read_to_string(&overlay_path)?;
             serde_json::from_str(&text).map_err(|err| {
                 CantoError::Web(format!("failed to parse {}: {err}", overlay_path.display()))
             })?
         } else {
             TemplateOverlay::default()
-        };
+        });
         if let Err(err) = validate_template_overlay(&overlay) {
             return Err(CantoError::Web(err));
         }
@@ -1297,7 +1304,10 @@ mod tests {
                 "shellcrash".to_string(),
                 "2026-01-02T00:00:00Z".to_string(),
                 Some("tpl_base".to_string()),
-                Some(TemplateOverlay { modules }),
+                Some(TemplateOverlay {
+                    modules,
+                    ..Default::default()
+                }),
                 None,
             )
             .await
