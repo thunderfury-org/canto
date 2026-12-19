@@ -2,14 +2,15 @@ use crate::web::state::WebState;
 use crate::web::studio::compiler::CompileError;
 use crate::web::studio::manager::is_http_url;
 use crate::web::studio::model::{
-    NodeSource, Profile, RenameRule, SourceKind, Template, new_profile_id, new_source_id,
+    NodeSource, Profile, RenameRule, SourceKind, TemplateOverlay, new_profile_id, new_source_id,
     new_template_id, normalize_custom_tags, normalize_pattern, normalize_prefix,
-    normalize_protocols, normalize_rename_rules, now_rfc3339, validate_filter_regex,
-    validate_rename_regex, validate_template_content,
+    normalize_protocols, normalize_rename_rules, now_rfc3339, synthesize_template_content,
+    validate_filter_regex, validate_rename_regex, validate_single_layer_base,
+    validate_template_content, validate_template_overlay,
 };
-use crate::web::studio::store::TemplateWrite;
+use crate::web::studio::store::{TemplateDetachPatch, TemplateMutationError, TemplateUpdatePatch};
 use axum::Json;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -66,18 +67,19 @@ pub struct UpdateSourceRequest {
     #[serde(
         default,
         alias = "refresh_interval_secs",
-        deserialize_with = "deserialize_optional_nullable_u64"
+        deserialize_with = "deserialize_optional_nullable"
     )]
     pub refresh_interval_secs: Option<Option<u64>>,
 }
 
-fn deserialize_optional_nullable_u64<'de, D>(
+fn deserialize_optional_nullable<'de, T, D>(
     deserializer: D,
-) -> std::result::Result<Option<Option<u64>>, D::Error>
+) -> std::result::Result<Option<Option<T>>, D::Error>
 where
+    T: Deserialize<'de>,
     D: serde::Deserializer<'de>,
 {
-    Option::<u64>::deserialize(deserializer).map(Some)
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 pub async fn list_sources(State(state): State<WebState>) -> Response {
@@ -381,7 +383,11 @@ pub struct CreateTemplateRequest {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    pub content: Value,
+    #[serde(default)]
+    pub base_template_id: Option<String>,
+    #[serde(default)]
+    pub overlay: Option<TemplateOverlay>,
+    pub content: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -389,6 +395,10 @@ pub struct CreateTemplateRequest {
 pub struct UpdateTemplateRequest {
     pub name: Option<String>,
     pub description: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    pub base_template_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    pub overlay: Option<Option<TemplateOverlay>>,
     pub content: Option<Value>,
     /// Baseline `updatedAt` the editor loaded. When set and different from the
     /// stored template, the update is rejected unless `force` is true.
@@ -396,6 +406,28 @@ pub struct UpdateTemplateRequest {
     pub base_updated_at: Option<String>,
     #[serde(default)]
     pub force: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetachTemplateRequest {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub overlay: Option<TemplateOverlay>,
+    pub base_updated_at: Option<String>,
+    #[serde(default)]
+    pub force: bool,
+}
+
+fn template_mutation_error_response(err: TemplateMutationError) -> Response {
+    match err {
+        TemplateMutationError::InvalidInput(msg) => json_error(StatusCode::BAD_REQUEST, &msg),
+        TemplateMutationError::NotFound(msg) => json_error(StatusCode::NOT_FOUND, &msg),
+        TemplateMutationError::Conflict(msg) => json_error(StatusCode::CONFLICT, &msg),
+        TemplateMutationError::Internal(err) => {
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())
+        }
+    }
 }
 
 pub async fn list_templates(State(state): State<WebState>) -> Response {
@@ -417,21 +449,22 @@ pub async fn create_template(
     if name.is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "name is required");
     }
-    if let Err(err) = validate_template_content(&req.content) {
-        return json_error(StatusCode::BAD_REQUEST, &err);
-    }
 
-    let template = Template {
-        id: new_template_id(),
-        name: name.to_string(),
-        description: req.description.trim().to_string(),
-        updated_at: Some(now_rfc3339()),
-        content: req.content,
-    };
-
-    match state.templates.insert(template).await {
+    match state
+        .templates
+        .create_checked(
+            new_template_id(),
+            name.to_string(),
+            req.description.trim().to_string(),
+            now_rfc3339(),
+            req.base_template_id,
+            req.overlay,
+            req.content,
+        )
+        .await
+    {
         Ok(saved) => (StatusCode::CREATED, Json(saved)).into_response(),
-        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Err(err) => template_mutation_error_response(err),
     }
 }
 
@@ -440,8 +473,47 @@ pub async fn update_template(
     Path(id): Path<String>,
     Json(req): Json<UpdateTemplateRequest>,
 ) -> Response {
-    let Some(mut template) = state.templates.get(&id).await else {
-        return json_error(StatusCode::NOT_FOUND, "template not found");
+    if let Some(name) = req.name.as_deref()
+        && name.trim().is_empty()
+    {
+        return json_error(StatusCode::BAD_REQUEST, "name is required");
+    }
+
+    let patch = TemplateUpdatePatch {
+        name: req.name.map(|n| n.trim().to_string()),
+        description: req.description.map(|d| d.trim().to_string()),
+        base_template_id: req.base_template_id,
+        overlay: req.overlay,
+        content: req.content,
+    };
+
+    match state
+        .templates
+        .update_checked(&id, patch, req.base_updated_at.as_deref(), req.force)
+        .await
+    {
+        Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
+        Err(err) => template_mutation_error_response(err),
+    }
+}
+
+pub async fn detach_template(
+    State(state): State<WebState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let req: DetachTemplateRequest = if body.iter().all(|b| b.is_ascii_whitespace()) {
+        DetachTemplateRequest::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    &format!("invalid detach request: {err}"),
+                );
+            }
+        }
     };
 
     if let Some(name) = req.name.as_deref()
@@ -449,34 +521,20 @@ pub async fn update_template(
     {
         return json_error(StatusCode::BAD_REQUEST, "name is required");
     }
-    if let Some(content) = req.content.as_ref()
-        && let Err(err) = validate_template_content(content)
-    {
-        return json_error(StatusCode::BAD_REQUEST, &err);
-    }
-    if let Some(name) = req.name {
-        template.name = name.trim().to_string();
-    }
-    if let Some(description) = req.description {
-        template.description = description.trim().to_string();
-    }
-    if let Some(content) = req.content {
-        template.content = content;
-    }
-    template.updated_at = Some(now_rfc3339());
+
+    let patch = TemplateDetachPatch {
+        name: req.name.map(|n| n.trim().to_string()),
+        description: req.description.map(|d| d.trim().to_string()),
+        overlay: req.overlay,
+    };
 
     match state
         .templates
-        .replace_matching(template, req.base_updated_at.as_deref(), req.force)
+        .detach_checked(&id, patch, req.base_updated_at.as_deref(), req.force)
         .await
     {
-        Ok(TemplateWrite::Saved(saved)) => (StatusCode::OK, Json(saved)).into_response(),
-        Ok(TemplateWrite::Missing) => json_error(StatusCode::NOT_FOUND, "template not found"),
-        Ok(TemplateWrite::Conflict) => json_error(
-            StatusCode::CONFLICT,
-            "template was updated since it was loaded",
-        ),
-        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
+        Err(err) => template_mutation_error_response(err),
     }
 }
 
@@ -661,6 +719,8 @@ pub async fn get_profile(State(state): State<WebState>, Path(id): Path<String>) 
 #[serde(rename_all = "camelCase")]
 pub struct PreviewTemplateRequest {
     pub content: Option<Value>,
+    pub base_template_id: Option<String>,
+    pub overlay: Option<TemplateOverlay>,
     #[serde(default)]
     pub source_ids: Vec<String>,
     #[serde(default)]
@@ -672,14 +732,51 @@ pub async fn preview_template(
     Path(id): Path<String>,
     Json(req): Json<PreviewTemplateRequest>,
 ) -> Response {
-    let content = match req.content {
-        Some(content) => content,
-        None => {
-            let Some(template) = state.templates.get(&id).await else {
+    let content = if let Some(overlay) = req.overlay {
+        if let Err(err) = validate_template_overlay(&overlay) {
+            return json_error(StatusCode::BAD_REQUEST, &err);
+        }
+        let base_id = if let Some(raw_base) = req.base_template_id {
+            let trimmed = raw_base.trim().to_string();
+            if trimmed.is_empty() {
+                return json_error(StatusCode::BAD_REQUEST, "baseTemplateId cannot be empty");
+            }
+            trimmed
+        } else {
+            let Some(stored) = state.templates.get(&id).await else {
                 return json_error(StatusCode::NOT_FOUND, "template not found");
             };
-            template.content
+            let Some(stored_base) = stored.base_template_id else {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "overlay preview requires a derived template or baseTemplateId",
+                );
+            };
+            stored_base
+        };
+        let base = state.templates.get(&base_id).await;
+        let base = match validate_single_layer_base(base.as_ref(), &base_id) {
+            Ok(base) => base,
+            Err(err) => return json_error(StatusCode::BAD_REQUEST, &err),
+        };
+        synthesize_template_content(&base.content, &overlay)
+    } else if let Some(content) = req.content {
+        content
+    } else if let Some(raw_base) = req.base_template_id {
+        let base_id = raw_base.trim().to_string();
+        if base_id.is_empty() {
+            return json_error(StatusCode::BAD_REQUEST, "baseTemplateId cannot be empty");
         }
+        let base = state.templates.get(&base_id).await;
+        match validate_single_layer_base(base.as_ref(), &base_id) {
+            Ok(base) => base.content.clone(),
+            Err(err) => return json_error(StatusCode::BAD_REQUEST, &err),
+        }
+    } else {
+        let Some(template) = state.templates.get(&id).await else {
+            return json_error(StatusCode::NOT_FOUND, "template not found");
+        };
+        template.content
     };
     if let Err(err) = validate_template_content(&content) {
         return json_error(StatusCode::BAD_REQUEST, &err);

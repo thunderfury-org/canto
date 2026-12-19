@@ -11,9 +11,9 @@ use crate::web::state::WebState;
 use crate::web::static_files::static_handler;
 use crate::web::studio::api::{
     create_profile, create_source, create_template, delete_profile, delete_source, delete_template,
-    get_profile, get_profile_compiled, get_source, get_subscription, get_template, list_profiles,
-    list_sources, list_templates, preview_template, refresh_source, update_profile, update_source,
-    update_template,
+    detach_template, get_profile, get_profile_compiled, get_source, get_subscription, get_template,
+    list_profiles, list_sources, list_templates, preview_template, refresh_source, update_profile,
+    update_source, update_template,
 };
 use crate::web::studio::ruleset::{inspect_release, list_ruleset_presets};
 
@@ -43,6 +43,7 @@ pub fn create_app(state: WebState) -> Router {
                 .delete(delete_template),
         )
         .route("/templates/{id}/preview", post(preview_template))
+        .route("/templates/{id}/detach", post(detach_template))
         .route("/profiles", get(list_profiles).post(create_profile))
         .route(
             "/profiles/{id}",

@@ -1,14 +1,29 @@
 // In-memory draft state for an authenticated template editing session.
 // The saved template on the server stays untouched until an explicit save.
 
+import {
+  isDerivedTemplate,
+  normalizeOverlay,
+  synthesizeTemplateContent,
+} from './templateOverlay.js';
+
 export function createTemplateSession() {
   return { byId: {} };
 }
 
 export function viewOf(template) {
+  if (isDerivedTemplate(template)) {
+    return {
+      name: template?.name ?? '',
+      description: template?.description ?? '',
+      baseTemplateId: template.baseTemplateId.trim(),
+      overlay: normalizeOverlay(template?.overlay),
+    };
+  }
   return {
     name: template?.name ?? '',
     description: template?.description ?? '',
+    baseTemplateId: null,
     content: clone(template?.content ?? {}),
   };
 }
@@ -51,7 +66,9 @@ export function forgetTemplate(session, id) {
 // rewrites do not themselves keep an undone edit dirty.
 export function noteProgrammaticRewrite(session, template, rewrite) {
   if (!template?.id) return session;
+  if (isDerivedTemplate(template)) return session;
   const existing = session?.byId?.[template.id];
+  if (existing?.programmatic?.baseTemplateId) return session;
   if (!existing || !existing.userTouched) {
     const programmatic = viewOf(template);
     if (existing && sameView(existing.programmatic, programmatic)) return session;
@@ -63,6 +80,7 @@ export function noteProgrammaticRewrite(session, template, rewrite) {
   const programmatic = {
     name: existing.programmatic.name,
     description: existing.programmatic.description,
+    baseTemplateId: null,
     content: clone(rewritten ?? existing.programmatic.content),
   };
   if (sameView(existing.programmatic, programmatic)) return session;
@@ -78,12 +96,20 @@ export function noteUserEdit(session, template) {
 
 export function buildSaveBody(session, template, { force = false } = {}) {
   const entry = session?.byId?.[template.id];
-  const body = {
-    name: template?.name ?? '',
-    description: template?.description ?? '',
-    content: clone(template?.content ?? {}),
-    force: !!force,
-  };
+  const body = isDerivedTemplate(template)
+    ? {
+        name: template?.name ?? '',
+        description: template?.description ?? '',
+        baseTemplateId: template.baseTemplateId.trim(),
+        overlay: normalizeOverlay(template?.overlay),
+        force: !!force,
+      }
+    : {
+        name: template?.name ?? '',
+        description: template?.description ?? '',
+        content: clone(template?.content ?? {}),
+        force: !!force,
+      };
   const baseUpdatedAt = entry ? entry.baseUpdatedAt : (template?.updatedAt ?? null);
   if (baseUpdatedAt != null) {
     body.baseUpdatedAt = baseUpdatedAt;
@@ -92,11 +118,7 @@ export function buildSaveBody(session, template, { force = false } = {}) {
 }
 
 export function applySaveSuccess(session, template, sent, updatedAt) {
-  const sentView = {
-    name: sent?.name ?? '',
-    description: sent?.description ?? '',
-    content: clone(sent?.content ?? {}),
-  };
+  const sentView = viewOf(sent);
   const live = viewOf(template);
   return put(session, template.id, {
     baseUpdatedAt: updatedAt ?? null,
@@ -169,7 +191,19 @@ export function discardLocal(session, templates, id) {
   }
   current.name = entry.saved.name;
   current.description = entry.saved.description;
-  current.content = clone(entry.saved.content);
+  if (entry.saved.baseTemplateId) {
+    current.baseTemplateId = entry.saved.baseTemplateId;
+    current.overlay = normalizeOverlay(entry.saved.overlay);
+    const base = (templates || []).find((item) => item?.id === entry.saved.baseTemplateId);
+    current.content = synthesizeTemplateContent(
+      base?.content ?? current.content ?? {},
+      current.overlay,
+    );
+  } else {
+    delete current.baseTemplateId;
+    delete current.overlay;
+    current.content = clone(entry.saved.content);
+  }
   return {
     session: put(session, id, {
       ...entry,
@@ -343,6 +377,70 @@ export async function createTemplateRequest({ fetchImpl, session, templates, bod
   };
 }
 
+export async function detachTemplateRequest({
+  fetchImpl,
+  session,
+  templates,
+  template,
+  force = false,
+}) {
+  const entry = session?.byId?.[template?.id];
+  const payload = {
+    name: template?.name ?? '',
+    description: template?.description ?? '',
+    overlay: normalizeOverlay(template?.overlay),
+    force: !!force,
+  };
+  const baseUpdatedAt = entry ? entry.baseUpdatedAt : (template?.updatedAt ?? null);
+  if (baseUpdatedAt != null) {
+    payload.baseUpdatedAt = baseUpdatedAt;
+  }
+  let res;
+  try {
+    res = await fetchImpl(`/api/templates/${template.id}/detach`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  } catch (error) {
+    return { ok: false, status: 0, session, templates, error };
+  }
+  if (res.status === 409) {
+    return {
+      ok: false,
+      status: 409,
+      session: markConflict(session, template.id),
+      templates,
+      errorMessage: await readError(res),
+    };
+  }
+  if (res.status === 404) {
+    return {
+      ok: false,
+      status: 404,
+      session: markMissing(session, template.id),
+      templates,
+      errorMessage: await readError(res),
+    };
+  }
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: res.status,
+      session,
+      templates,
+      errorMessage: await readError(res),
+    };
+  }
+  const detached = await res.json();
+  return {
+    ok: true,
+    status: res.status,
+    detached,
+    session: adoptTemplate(session, detached),
+    templates: (templates || []).map((item) => (item.id === detached.id ? detached : item)),
+  };
+}
+
 function cleanEntry(template) {
   const saved = viewOf(template);
   return {
@@ -364,9 +462,18 @@ function clone(value) {
 }
 
 function cloneView(view) {
+  if (view.baseTemplateId) {
+    return {
+      name: view.name,
+      description: view.description,
+      baseTemplateId: view.baseTemplateId,
+      overlay: normalizeOverlay(view.overlay),
+    };
+  }
   return {
     name: view.name,
     description: view.description,
+    baseTemplateId: null,
     content: clone(view.content),
   };
 }

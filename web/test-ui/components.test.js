@@ -7,6 +7,10 @@ import RuleConditionsEditor from '../src/components/RuleConditionsEditor.svelte'
 import TagRenameInput from '../src/components/TagRenameInput.svelte';
 import DnsEditor from '../src/views/DnsEditor.svelte';
 import TemplateEditor from '../src/views/TemplateEditor.svelte';
+import TemplateCardGrid from '../src/components/TemplateCardGrid.svelte';
+import InboundEditor from '../src/views/InboundEditor.svelte';
+import ExperimentalEditor from '../src/views/ExperimentalEditor.svelte';
+import { adoptTemplate, createTemplateSession } from '../src/data/templateDraft.js';
 import { store } from '../src/data/store.svelte.js';
 
 afterEach(() => {
@@ -27,7 +31,11 @@ afterEach(() => {
   store.sources = [];
   store.profiles = [];
   store.selectedTemplateId = null;
+  store.templateSubTab = 'node_groups';
   store.templatesLoaded = false;
+  store.templateSession = createTemplateSession();
+  store.templateSaveError = '';
+  store.draftEpoch = 0;
 });
 
 describe('MultiSelect', () => {
@@ -374,5 +382,260 @@ describe('DnsEditor', () => {
       tag: 'dns_legacy_local',
       type: 'local',
     });
+  });
+});
+
+function makeBaseAndDerived() {
+  const base = {
+    id: 'tpl_base',
+    name: '家庭主路由',
+    description: '基础网关',
+    updatedAt: '2026-12-10T00:00:00Z',
+    content: {
+      log: { level: 'warn', timestamp: true },
+      experimental: { clash_api: { external_controller: '127.0.0.1:9090' } },
+      inbounds: [{ type: 'tproxy', tag: 'tproxy-in', listen_port: 7893 }],
+      endpoints: [],
+      node_groups: [{ tag: '香港节点', type: 'urltest', outbounds: ['{hk}'] }],
+      policy_groups: [
+        { tag: '直连', type: 'direct' },
+        { tag: '默认代理', type: 'selector', outbounds: ['香港节点', '直连'], default: '香港节点' },
+      ],
+      rule_sets: [],
+      route: { final: '默认代理', rules: [] },
+      dns: { final: 'local_dns', servers: [{ tag: 'local_dns', type: 'local' }], rules: [] },
+      services: [{ type: 'resolved', tag: 'resolved-svc' }],
+    },
+  };
+  const derived = {
+    id: 'tpl_child',
+    name: 'OpenWrt 派生',
+    description: 'ShellCrash 变体',
+    updatedAt: '2026-12-10T00:01:00Z',
+    baseTemplateId: 'tpl_base',
+    overlay: {
+      modules: {
+        inbounds: [],
+      },
+    },
+    content: {
+      ...JSON.parse(JSON.stringify(base.content)),
+      inbounds: [],
+    },
+  };
+  return { base, derived };
+}
+
+describe('Template Inheritance UI (#81)', () => {
+  it('renders inheritance badges on TemplateCardGrid and restricts derive action to non-derived templates', async () => {
+    const { base, derived } = makeBaseAndDerived();
+    const onDeriveTemplate = vi.fn();
+
+    render(TemplateCardGrid, {
+      props: {
+        templates: [base, derived],
+        profiles: [],
+        onDeriveTemplate,
+      },
+    });
+
+    expect(screen.getByText('被 1 个模板继承')).toBeInTheDocument();
+    expect(screen.getByText('派生自 家庭主路由')).toBeInTheDocument();
+
+    // Base template menu has "从此模板派生"
+    await fireEvent.click(screen.getByRole('button', { name: '更多操作：家庭主路由' }));
+    const deriveMenuItem = await screen.findByText('从此模板派生');
+    await fireEvent.click(deriveMenuItem);
+    expect(onDeriveTemplate).toHaveBeenCalledTimes(1);
+    expect(onDeriveTemplate.mock.calls[0][0].id).toBe('tpl_base');
+
+    // Derived template menu must NOT have "从此模板派生"
+    await fireEvent.click(screen.getByRole('button', { name: '更多操作：OpenWrt 派生' }));
+    expect(await screen.findByText('编辑模板')).toBeInTheDocument();
+    expect(screen.queryByText('从此模板派生')).toBeNull();
+  });
+
+  it('shows read-only lock banner on inherited sub-tabs, supports base navigation and detach with ConfirmModal', async () => {
+    const { base, derived } = makeBaseAndDerived();
+    store.isAuthenticated = true;
+    store.templatesLoaded = true;
+    store.templates = [base, derived];
+    store.templateSession = store.templateSession;
+    store.selectedTemplateId = 'tpl_child';
+    store.templateSubTab = 'node_groups';
+
+    let detachCalled = false;
+    const materialized = {
+      id: 'tpl_child',
+      name: 'OpenWrt 派生',
+      description: 'ShellCrash 变体',
+      updatedAt: '2026-12-10T01:00:00Z',
+      content: JSON.parse(JSON.stringify(derived.content)),
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init) => {
+        if (url === '/api/templates/tpl_child/detach' && init?.method === 'POST') {
+          detachCalled = true;
+          return new Response(JSON.stringify(materialized), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify([base, derived]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    render(ConfirmModal);
+    render(TemplateEditor);
+
+    expect(screen.getByText('派生模板 · 派生自 家庭主路由')).toBeInTheDocument();
+    expect(screen.getByText(/该分区当前只读并继承自基础模板「家庭主路由」/)).toBeInTheDocument();
+
+    // Controls inside inherited node_groups fieldset are disabled
+    const addNodeGroupBtn = screen.getByRole('button', { name: '添加节点分组' });
+    expect(addNodeGroupBtn).toBeDisabled();
+
+    // View base template navigates to base, then navigate back to derived
+    const viewBaseBtns = screen.getAllByRole('button', { name: '查看基础模板' });
+    await fireEvent.click(viewBaseBtns[0]);
+    expect(store.selectedTemplateId).toBe('tpl_base');
+    expect(screen.getByRole('button', { name: '从此模板派生' })).toBeInTheDocument();
+
+    // Select derived again and detach with confirmation modal
+    store.selectedTemplateId = 'tpl_child';
+    await fireEvent.click(await screen.findByRole('button', { name: '脱离继承' }));
+    expect(await screen.findByText('脱离继承并物化为独立模板')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: '确认脱离继承' }));
+
+    await waitFor(() => {
+      expect(detachCalled).toBe(true);
+      expect(store.selectedTemplate.baseTemplateId).toBeUndefined();
+    });
+    expect(screen.queryByText('派生模板 · 派生自 家庭主路由')).toBeNull();
+  });
+
+  it('toggles whole-module override and restore inherit in InboundEditor & TemplateEditor draft flow', async () => {
+    const { base, derived } = makeBaseAndDerived();
+    // Start child with no overrides at all
+    derived.overlay = { modules: {} };
+    derived.content = JSON.parse(JSON.stringify(base.content));
+
+    store.isAuthenticated = true;
+    store.templatesLoaded = true;
+    store.templates = [base, derived];
+    store.templateSession = adoptTemplate(adoptTemplate(createTemplateSession(), base), derived);
+    store.selectedTemplateId = 'tpl_child';
+    store.templateSubTab = 'inbounds';
+
+    let savedBody = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init) => {
+        if (url === '/api/templates/tpl_child' && init?.method === 'PUT') {
+          savedBody = JSON.parse(init.body);
+          return new Response(
+            JSON.stringify({
+              ...derived,
+              updatedAt: '2026-12-10T02:00:00Z',
+              overlay: savedBody.overlay,
+              content: { ...base.content, endpoints: savedBody.overlay.modules.endpoints ?? [] },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify([base, derived]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    render(TemplateEditor);
+
+    // Initially inherited -> add inbound & add endpoint are disabled
+    expect(screen.getByRole('button', { name: '添加入站' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '添加端点' })).toBeDisabled();
+    expect(screen.getAllByText('继承').length).toBeGreaterThanOrEqual(2);
+
+    // Click override on endpoints (second "覆写本模块" button)
+    const overrideButtons = screen.getAllByRole('button', { name: '覆写本模块' });
+    await fireEvent.click(overrideButtons[1]);
+
+    expect(screen.getByRole('button', { name: '添加端点' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: '添加入站' })).toBeDisabled();
+    expect(store.isTemplateDirty('tpl_child')).toBe(true);
+
+    // Save sends overlay without raw content
+    await fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(savedBody).not.toBeNull();
+    });
+    expect(savedBody.baseTemplateId).toBe('tpl_base');
+    expect(savedBody.overlay).toEqual({ modules: { endpoints: [] } });
+    expect(savedBody).not.toHaveProperty('content');
+
+    // Restore inherit removes endpoints key from overlay
+    await fireEvent.click(screen.getByRole('button', { name: '恢复继承' }));
+    expect(store.selectedTemplate.overlay).toEqual({ modules: {} });
+    expect(screen.getByRole('button', { name: '添加端点' })).toBeDisabled();
+  });
+
+  it('enforces read-only inherited state and per-module override toggles in ExperimentalEditor', async () => {
+    const onToggleOverride = vi.fn();
+    const onRestoreInherit = vi.fn();
+
+    render(ExperimentalEditor, {
+      props: {
+        log: { level: 'warn' },
+        experimental: { clash_api: { external_controller: '127.0.0.1:9090' } },
+        ntp: null,
+        certificate: null,
+        services: [{ type: 'resolved', tag: 'resolved-svc' }],
+        isDerived: true,
+        overriddenModules: {
+          log: true,
+          experimental: false,
+          ntp: false,
+          certificate: false,
+          services: false,
+        },
+        onToggleOverride,
+        onRestoreInherit,
+      },
+    });
+
+    // log is overridden -> editable & has "恢复继承"
+    expect(document.querySelector('select[name="logLevel"]')).not.toBeDisabled();
+    // experimental is inherited -> clash disable button is disabled
+    expect(screen.getByRole('button', { name: '停用' })).toBeDisabled();
+
+    await fireEvent.click(screen.getByRole('button', { name: '恢复继承' }));
+    expect(onRestoreInherit).toHaveBeenCalledWith('log');
+
+    const overrideBtns = screen.getAllByRole('button', { name: '覆写本模块' });
+    await fireEvent.click(overrideBtns[0]);
+    expect(onToggleOverride).toHaveBeenCalledWith('experimental');
+  });
+
+  it('renders InboundEditor read-only badges cleanly in standalone usage', () => {
+    render(InboundEditor, {
+      props: {
+        inbounds: [{ type: 'tproxy', tag: 'tproxy-in', listen_port: 7893 }],
+        endpoints: [],
+        isDerived: true,
+        inboundsOverridden: false,
+        endpointsOverridden: true,
+      },
+    });
+
+    expect(screen.getByText('继承')).toBeInTheDocument();
+    expect(screen.getByText('本端覆写')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '添加入站' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '添加端点' })).not.toBeDisabled();
   });
 });

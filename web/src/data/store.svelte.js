@@ -11,9 +11,17 @@ import {
 } from './studioAuth.js';
 import { normalizeTemplateContent } from './templateDocument.js';
 import {
+  baseTemplateOf,
+  defaultDerivedName,
+  isDerivedTemplate,
+  normalizeOverlay,
+  synthesizeTemplateContent,
+} from './templateOverlay.js';
+import {
   commitTemplateSave,
   createTemplateRequest,
   createTemplateSession,
+  detachTemplateRequest,
   discardLocal,
   discardTemplateRemote,
   dirtyIds,
@@ -489,6 +497,34 @@ class StudioStore {
     return '保存节点源失败: ' + (result?.errorMessage || `HTTP ${result?.status || ''}`);
   }
 
+  syncDerivedChildrenContent(baseTemplate) {
+    if (!baseTemplate?.id || isDerivedTemplate(baseTemplate)) return;
+    for (const child of this.templates) {
+      if (child.baseTemplateId === baseTemplate.id) {
+        child.content = synthesizeTemplateContent(baseTemplate.content, child.overlay);
+      }
+    }
+  }
+
+  syncSavedTemplate(template, updated) {
+    if (!template || !updated) return;
+    if (!isDirty(this.templateSession, template)) {
+      if (updated.baseTemplateId) {
+        template.baseTemplateId = updated.baseTemplateId;
+        template.overlay = updated.overlay;
+      } else {
+        delete template.baseTemplateId;
+        delete template.overlay;
+      }
+      if (updated.content) {
+        template.content = updated.content;
+      }
+    }
+    if (!isDerivedTemplate(template)) {
+      this.syncDerivedChildrenContent(template);
+    }
+  }
+
   async saveTemplate(id, { force = false } = {}) {
     if (!this.isAuthenticated || !id) return false;
     const template = this.templates.find((t) => t.id === id);
@@ -502,6 +538,8 @@ class StudioStore {
     this.templateSession = result.session;
     if (result.ok) {
       template.updatedAt = result.updated?.updatedAt ?? template.updatedAt;
+      this.syncSavedTemplate(template, result.updated);
+      this.templates = [...this.templates];
       this.templateSaveError = '';
       this.draftEpoch += 1;
       return true;
@@ -519,6 +557,12 @@ class StudioStore {
       templates: this.templates,
     });
     this.templateSession = result.session;
+    for (const item of result.results || []) {
+      const updated = 'updated' in item ? item.updated : null;
+      if (!item.ok || !updated) continue;
+      const tpl = this.templates.find((t) => t.id === updated.id);
+      this.syncSavedTemplate(tpl, updated);
+    }
     this.templates = [...this.templates];
     this.draftEpoch += 1;
     if (!result.ok) {
@@ -601,16 +645,31 @@ class StudioStore {
   }
 
   async createTemplate(payload = {}) {
-    const body = {
-      name: payload.name || `自定义模板 ${this.templates.length + 1}`,
-      description: payload.description || '新建的自定义配置模板',
-      content: JSON.parse(JSON.stringify(payload.content || defaultTemplateRaw)),
-    };
+    const hasBase =
+      typeof payload.baseTemplateId === 'string' && payload.baseTemplateId.trim().length > 0;
+    const base = hasBase ? this.templates.find((t) => t.id === payload.baseTemplateId) : null;
+    const body = hasBase
+      ? {
+          name: payload.name || defaultDerivedName(base),
+          description: payload.description ?? '基于基础模板派生的配置变体',
+          baseTemplateId: payload.baseTemplateId.trim(),
+          overlay: normalizeOverlay(payload.overlay),
+        }
+      : {
+          name: payload.name || `自定义模板 ${this.templates.length + 1}`,
+          description: payload.description || '新建的自定义配置模板',
+          content: JSON.parse(JSON.stringify(payload.content || defaultTemplateRaw)),
+        };
     if (!this.isAuthenticated) {
       const local = {
         id: 'tpl_' + Date.now(),
         updatedAt: new Date().toISOString(),
         ...body,
+        ...(hasBase
+          ? {
+              content: synthesizeTemplateContent(base?.content ?? defaultTemplateRaw, body.overlay),
+            }
+          : {}),
       };
       this.templates = [...this.templates, local];
       if (payload.select !== false) {
@@ -634,6 +693,66 @@ class StudioStore {
     }
     this.draftEpoch += 1;
     return result.created;
+  }
+
+  /**
+   * @param {any} baseTemplate
+   * @param {{ name?: string, description?: string, select?: boolean }} [options]
+   */
+  async deriveTemplate(baseTemplate, { name, description, select = true } = {}) {
+    if (!baseTemplate?.id) {
+      throw new Error('缺少基础模板');
+    }
+    return this.createTemplate({
+      name: name || defaultDerivedName(baseTemplate),
+      description:
+        description ??
+        (baseTemplate.description
+          ? `${baseTemplate.description}（派生）`
+          : `派生自 ${baseTemplate.name}`),
+      baseTemplateId: baseTemplate.id,
+      overlay: { modules: {} },
+      select,
+    });
+  }
+
+  async detachTemplate(id, { force = false } = {}) {
+    if (!id) return false;
+    const template = this.templates.find((t) => t.id === id);
+    if (!template) return false;
+    if (!this.isAuthenticated) {
+      const base = baseTemplateOf(template, this.templates);
+      const materialized = synthesizeTemplateContent(
+        base?.content ?? template.content ?? {},
+        template.overlay,
+      );
+      delete template.baseTemplateId;
+      delete template.overlay;
+      template.content = materialized;
+      template.updatedAt = new Date().toISOString();
+      this.templates = [...this.templates];
+      this.templateSaveError = '';
+      this.draftEpoch += 1;
+      return true;
+    }
+    const result = await detachTemplateRequest({
+      fetchImpl: (url, init) => this.templateFetch(url, init),
+      session: this.templateSession,
+      templates: this.templates,
+      template,
+      force,
+    });
+    this.templateSession = result.session;
+    if (result.ok) {
+      this.templates = result.templates;
+      this.templateSaveError = '';
+      this.draftEpoch += 1;
+      return true;
+    }
+    if (result.status === 401) this.noteUnauthorized();
+    this.templateSaveError = this.saveFailureMessage(result);
+    this.draftEpoch += 1;
+    return false;
   }
 
   async removeTemplate(id) {
@@ -1135,15 +1254,23 @@ class StudioStore {
       throw new Error('需要先登录 Web Studio');
     }
     const tpl = this.templates.find((t) => t.id === tplId);
+    const body = isDerivedTemplate(tpl)
+      ? {
+          baseTemplateId: tpl.baseTemplateId,
+          overlay: normalizeOverlay(tpl.overlay),
+          sourceIds,
+          check,
+        }
+      : {
+          content: tpl?.content,
+          sourceIds,
+          check,
+        };
     const res = await fetch(`/api/templates/${tplId}/preview`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: this.authHeaders(),
-      body: JSON.stringify({
-        content: tpl?.content,
-        sourceIds,
-        check,
-      }),
+      body: JSON.stringify(body),
     });
     if (!res.ok) {
       throw new Error(await this.apiError(res));

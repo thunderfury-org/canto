@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -8,7 +9,9 @@ use tracing::{info, warn};
 
 use crate::error::{CantoError, Result};
 use crate::web::studio::model::{
-    NodeSource, Profile, SourceKind, Template, TemplateMeta, is_safe_id, validate_template_content,
+    NodeSource, Profile, SourceKind, Template, TemplateMeta, TemplateOverlay, is_safe_id,
+    synthesize_template_content, validate_single_layer_base, validate_template_content,
+    validate_template_overlay,
 };
 use serde_json::Value;
 
@@ -309,10 +312,35 @@ fn persist_profiles(path: &Path, profiles: &[Profile]) -> Result<()> {
 }
 
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum TemplateWrite {
     Saved(Template),
     Missing,
     Conflict,
+}
+
+#[derive(Debug)]
+pub enum TemplateMutationError {
+    InvalidInput(String),
+    NotFound(String),
+    Conflict(String),
+    Internal(CantoError),
+}
+
+#[derive(Debug, Default)]
+pub struct TemplateUpdatePatch {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub base_template_id: Option<Option<String>>,
+    pub overlay: Option<Option<TemplateOverlay>>,
+    pub content: Option<Value>,
+}
+
+#[derive(Debug, Default)]
+pub struct TemplateDetachPatch {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub overlay: Option<TemplateOverlay>,
 }
 
 #[derive(Debug)]
@@ -370,6 +398,91 @@ impl TemplateStore {
         Ok(template)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_checked(
+        &self,
+        id: String,
+        name: String,
+        description: String,
+        updated_at: String,
+        base_template_id: Option<String>,
+        overlay: Option<TemplateOverlay>,
+        content: Option<Value>,
+    ) -> std::result::Result<Template, TemplateMutationError> {
+        if !is_safe_id(&id) {
+            return Err(TemplateMutationError::InvalidInput(format!(
+                "invalid template id '{id}'"
+            )));
+        }
+        let mut guard = self.inner.write().await;
+        if guard.iter().any(|item| item.id == id) {
+            return Err(TemplateMutationError::Conflict(format!(
+                "template '{id}' already exists"
+            )));
+        }
+
+        let template = match base_template_id {
+            Some(raw_base_id) => {
+                let base_id = raw_base_id.trim().to_string();
+                if base_id.is_empty() {
+                    return Err(TemplateMutationError::InvalidInput(
+                        "baseTemplateId cannot be empty".to_string(),
+                    ));
+                }
+                if base_id == id {
+                    return Err(TemplateMutationError::InvalidInput(
+                        "template cannot derive from itself".to_string(),
+                    ));
+                }
+                let base = validate_single_layer_base(
+                    guard.iter().find(|item| item.id == base_id),
+                    &base_id,
+                )
+                .map_err(TemplateMutationError::InvalidInput)?;
+                let overlay = overlay.unwrap_or_default();
+                validate_template_overlay(&overlay).map_err(TemplateMutationError::InvalidInput)?;
+                let synthesized = synthesize_template_content(&base.content, &overlay);
+                validate_template_content(&synthesized)
+                    .map_err(TemplateMutationError::InvalidInput)?;
+                Template {
+                    id,
+                    name,
+                    description,
+                    updated_at: Some(updated_at),
+                    base_template_id: Some(base_id),
+                    overlay: Some(overlay),
+                    content: synthesized,
+                }
+            }
+            None => {
+                if overlay.is_some() {
+                    return Err(TemplateMutationError::InvalidInput(
+                        "overlay requires baseTemplateId".to_string(),
+                    ));
+                }
+                let Some(content) = content else {
+                    return Err(TemplateMutationError::InvalidInput(
+                        "content is required".to_string(),
+                    ));
+                };
+                validate_template_content(&content).map_err(TemplateMutationError::InvalidInput)?;
+                Template {
+                    id,
+                    name,
+                    description,
+                    updated_at: Some(updated_at),
+                    base_template_id: None,
+                    overlay: None,
+                    content,
+                }
+            }
+        };
+
+        persist_template(&self.dir, &template).map_err(TemplateMutationError::Internal)?;
+        guard.push(template.clone());
+        Ok(template)
+    }
+
     pub async fn replace(&self, template: Template) -> Result<Option<Template>> {
         match self.replace_matching(template, None, false).await? {
             TemplateWrite::Saved(saved) => Ok(Some(saved)),
@@ -393,20 +506,205 @@ impl TemplateStore {
             )));
         }
         let mut guard = self.inner.write().await;
-        let Some(existing) = guard.iter_mut().find(|item| item.id == template.id) else {
+        let Some(existing_idx) = guard.iter().position(|item| item.id == template.id) else {
             return Ok(TemplateWrite::Missing);
+        };
+        if !force
+            && let Some(base) = base_updated_at
+            && guard[existing_idx].updated_at.as_deref() != Some(base)
+        {
+            return Ok(TemplateWrite::Conflict);
+        }
+        let mut template = template;
+        template.updated_at = Some(distinct_stamp(guard[existing_idx].updated_at.as_deref()));
+        persist_template(&self.dir, &template)?;
+        guard[existing_idx] = template.clone();
+        if template.base_template_id.is_none() {
+            resynthesize_dependents(&mut guard, &template.id, &template.content);
+        }
+        Ok(TemplateWrite::Saved(template))
+    }
+
+    pub async fn update_checked(
+        &self,
+        id: &str,
+        patch: TemplateUpdatePatch,
+        base_updated_at: Option<&str>,
+        force: bool,
+    ) -> std::result::Result<Template, TemplateMutationError> {
+        if !is_safe_id(id) {
+            return Err(TemplateMutationError::InvalidInput(format!(
+                "invalid template id '{id}'"
+            )));
+        }
+        let mut guard = self.inner.write().await;
+        let Some(existing_idx) = guard.iter().position(|item| item.id == id) else {
+            return Err(TemplateMutationError::NotFound(
+                "template not found".to_string(),
+            ));
+        };
+
+        if !force
+            && let Some(base) = base_updated_at
+            && guard[existing_idx].updated_at.as_deref() != Some(base)
+        {
+            return Err(TemplateMutationError::Conflict(
+                "template was updated since it was loaded".to_string(),
+            ));
+        }
+
+        let existing = guard[existing_idx].clone();
+        let next_name = patch.name.unwrap_or_else(|| existing.name.clone());
+        let next_description = patch
+            .description
+            .unwrap_or_else(|| existing.description.clone());
+
+        let next_base_id = match patch.base_template_id {
+            None => existing.base_template_id.clone(),
+            Some(None) => None,
+            Some(Some(raw_base)) => {
+                let trimmed = raw_base.trim().to_string();
+                if trimmed.is_empty() {
+                    return Err(TemplateMutationError::InvalidInput(
+                        "baseTemplateId cannot be empty".to_string(),
+                    ));
+                }
+                if trimmed == id {
+                    return Err(TemplateMutationError::InvalidInput(
+                        "template cannot derive from itself".to_string(),
+                    ));
+                }
+                Some(trimmed)
+            }
+        };
+
+        let next_template = match next_base_id {
+            Some(base_id) => {
+                if guard
+                    .iter()
+                    .any(|item| item.id != id && item.base_template_id.as_deref() == Some(id))
+                {
+                    return Err(TemplateMutationError::InvalidInput(
+                        "cannot convert a base template with derived templates into a derived template"
+                            .to_string(),
+                    ));
+                }
+                let base = validate_single_layer_base(
+                    guard.iter().find(|item| item.id == base_id),
+                    &base_id,
+                )
+                .map_err(TemplateMutationError::InvalidInput)?;
+                let next_overlay = match patch.overlay {
+                    Some(Some(ov)) => ov,
+                    Some(None) => TemplateOverlay::default(),
+                    None => existing.overlay.clone().unwrap_or_default(),
+                };
+                validate_template_overlay(&next_overlay)
+                    .map_err(TemplateMutationError::InvalidInput)?;
+                let synthesized = synthesize_template_content(&base.content, &next_overlay);
+                validate_template_content(&synthesized)
+                    .map_err(TemplateMutationError::InvalidInput)?;
+                Template {
+                    id: existing.id.clone(),
+                    name: next_name,
+                    description: next_description,
+                    updated_at: Some(distinct_stamp(existing.updated_at.as_deref())),
+                    base_template_id: Some(base_id),
+                    overlay: Some(next_overlay),
+                    content: synthesized,
+                }
+            }
+            None => {
+                if matches!(patch.overlay, Some(Some(_))) {
+                    return Err(TemplateMutationError::InvalidInput(
+                        "overlay requires baseTemplateId".to_string(),
+                    ));
+                }
+                let next_content = patch.content.unwrap_or_else(|| existing.content.clone());
+                validate_template_content(&next_content)
+                    .map_err(TemplateMutationError::InvalidInput)?;
+                Template {
+                    id: existing.id.clone(),
+                    name: next_name,
+                    description: next_description,
+                    updated_at: Some(distinct_stamp(existing.updated_at.as_deref())),
+                    base_template_id: None,
+                    overlay: None,
+                    content: next_content,
+                }
+            }
+        };
+
+        persist_template(&self.dir, &next_template).map_err(TemplateMutationError::Internal)?;
+        guard[existing_idx] = next_template.clone();
+        if next_template.base_template_id.is_none() {
+            resynthesize_dependents(&mut guard, id, &next_template.content);
+        }
+        Ok(next_template)
+    }
+
+    pub async fn detach_checked(
+        &self,
+        id: &str,
+        patch: TemplateDetachPatch,
+        base_updated_at: Option<&str>,
+        force: bool,
+    ) -> std::result::Result<Template, TemplateMutationError> {
+        if !is_safe_id(id) {
+            return Err(TemplateMutationError::InvalidInput(format!(
+                "invalid template id '{id}'"
+            )));
+        }
+        let mut guard = self.inner.write().await;
+        let Some(existing_idx) = guard.iter().position(|item| item.id == id) else {
+            return Err(TemplateMutationError::NotFound(
+                "template not found".to_string(),
+            ));
+        };
+        let existing = guard[existing_idx].clone();
+        let Some(ref base_id) = existing.base_template_id else {
+            return Err(TemplateMutationError::InvalidInput(
+                "template is not a derived template".to_string(),
+            ));
         };
         if !force
             && let Some(base) = base_updated_at
             && existing.updated_at.as_deref() != Some(base)
         {
-            return Ok(TemplateWrite::Conflict);
+            return Err(TemplateMutationError::Conflict(
+                "template was updated since it was loaded".to_string(),
+            ));
         }
-        let mut template = template;
-        template.updated_at = Some(distinct_stamp(existing.updated_at.as_deref()));
-        persist_template(&self.dir, &template)?;
-        *existing = template.clone();
-        Ok(TemplateWrite::Saved(template))
+
+        let effective_overlay = patch
+            .overlay
+            .or_else(|| existing.overlay.clone())
+            .unwrap_or_default();
+        validate_template_overlay(&effective_overlay)
+            .map_err(TemplateMutationError::InvalidInput)?;
+
+        let content = if let Some(base) = guard.iter().find(|item| &item.id == base_id) {
+            synthesize_template_content(&base.content, &effective_overlay)
+        } else {
+            synthesize_template_content(&existing.content, &effective_overlay)
+        };
+        validate_template_content(&content).map_err(TemplateMutationError::InvalidInput)?;
+
+        let next_template = Template {
+            id: existing.id.clone(),
+            name: patch.name.unwrap_or_else(|| existing.name.clone()),
+            description: patch
+                .description
+                .unwrap_or_else(|| existing.description.clone()),
+            updated_at: Some(distinct_stamp(existing.updated_at.as_deref())),
+            base_template_id: None,
+            overlay: None,
+            content,
+        };
+
+        persist_template(&self.dir, &next_template).map_err(TemplateMutationError::Internal)?;
+        guard[existing_idx] = next_template.clone();
+        Ok(next_template)
     }
 
     pub async fn delete(&self, id: &str) -> Result<bool> {
@@ -424,6 +722,15 @@ impl TemplateStore {
         }
         guard.retain(|template| template.id != id);
         Ok(true)
+    }
+}
+
+fn resynthesize_dependents(guard: &mut [Template], base_id: &str, base_content: &Value) {
+    for child in guard.iter_mut() {
+        if child.base_template_id.as_deref() == Some(base_id) {
+            let overlay = child.overlay.clone().unwrap_or_default();
+            child.content = synthesize_template_content(base_content, &overlay);
+        }
     }
 }
 
@@ -473,6 +780,7 @@ fn module_key_from_filename(filename: &str) -> Option<String> {
         || filename.starts_with('.')
         || filename == "meta.json"
         || filename == "outbounds.json"
+        || filename == "canto.overlay.json"
     {
         return None;
     }
@@ -491,12 +799,27 @@ fn module_key_from_filename(filename: &str) -> Option<String> {
     }
 }
 
+struct PendingDerivedTemplate {
+    meta: TemplateMeta,
+    base_template_id: String,
+    overlay: TemplateOverlay,
+    dir: PathBuf,
+}
+
+enum LoadedTemplateDir {
+    Standalone(Template),
+    Derived(PendingDerivedTemplate),
+}
+
 fn load_templates(dir: &Path) -> Result<Vec<Template>> {
     if !dir.exists() {
         return Ok(Vec::new());
     }
-    let mut templates = Vec::new();
-    let mut seen_ids = std::collections::HashSet::new();
+    let mut standalone_templates = Vec::new();
+    let mut base_map: HashMap<String, Template> = HashMap::new();
+    let mut pending_derived = Vec::new();
+    let mut seen_ids = HashSet::new();
+
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -508,7 +831,7 @@ fn load_templates(dir: &Path) -> Result<Vec<Template>> {
         }
         if path.is_dir() {
             match load_template_dir(&path) {
-                Ok(template) => {
+                Ok(LoadedTemplateDir::Standalone(template)) => {
                     if !seen_ids.insert(template.id.clone()) {
                         warn!(
                             "Skipping duplicate template id '{}' in {}",
@@ -517,7 +840,19 @@ fn load_templates(dir: &Path) -> Result<Vec<Template>> {
                         );
                         continue;
                     }
-                    templates.push(template);
+                    base_map.insert(template.id.clone(), template.clone());
+                    standalone_templates.push(template);
+                }
+                Ok(LoadedTemplateDir::Derived(pending)) => {
+                    if !seen_ids.insert(pending.meta.id.clone()) {
+                        warn!(
+                            "Skipping duplicate template id '{}' in {}",
+                            pending.meta.id,
+                            path.display()
+                        );
+                        continue;
+                    }
+                    pending_derived.push(pending);
                 }
                 Err(err) => {
                     warn!(
@@ -528,11 +863,57 @@ fn load_templates(dir: &Path) -> Result<Vec<Template>> {
             }
         }
     }
+
+    let pending_ids: HashSet<String> = pending_derived
+        .iter()
+        .map(|item| item.meta.id.clone())
+        .collect();
+    let mut templates = standalone_templates;
+
+    for pending in pending_derived {
+        let Some(base) = base_map.get(&pending.base_template_id) else {
+            if pending_ids.contains(&pending.base_template_id) {
+                warn!(
+                    "Skipping derived template '{}' in {}: single-layer inheritance violated (base '{}' is also derived)",
+                    pending.meta.id,
+                    pending.dir.display(),
+                    pending.base_template_id
+                );
+            } else {
+                warn!(
+                    "Skipping derived template '{}' in {}: missing base template '{}'",
+                    pending.meta.id,
+                    pending.dir.display(),
+                    pending.base_template_id
+                );
+            }
+            continue;
+        };
+        let synthesized = synthesize_template_content(&base.content, &pending.overlay);
+        if let Err(err) = validate_template_content(&synthesized) {
+            warn!(
+                "Skipping derived template '{}' in {}: synthesized content failed validation ({err})",
+                pending.meta.id,
+                pending.dir.display()
+            );
+            continue;
+        }
+        templates.push(Template {
+            id: pending.meta.id,
+            name: pending.meta.name,
+            description: pending.meta.description,
+            updated_at: pending.meta.updated_at,
+            base_template_id: Some(pending.base_template_id),
+            overlay: Some(pending.overlay),
+            content: synthesized,
+        });
+    }
+
     templates.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
     Ok(templates)
 }
 
-fn load_template_dir(dir: &Path) -> Result<Template> {
+fn load_template_dir(dir: &Path) -> Result<LoadedTemplateDir> {
     let stem = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let meta_path = dir.join("meta.json");
     let mut meta: TemplateMeta = if meta_path.exists() {
@@ -544,6 +925,7 @@ fn load_template_dir(dir: &Path) -> Result<Template> {
             name: stem.to_string(),
             description: String::new(),
             updated_at: None,
+            base_template_id: None,
         }
     };
     if meta.id.is_empty() {
@@ -553,6 +935,46 @@ fn load_template_dir(dir: &Path) -> Result<Template> {
         return Err(CantoError::Web(format!(
             "invalid template id '{}'",
             meta.id
+        )));
+    }
+
+    let overlay_path = dir.join("canto.overlay.json");
+    if let Some(raw_base_id) = meta.base_template_id.clone() {
+        let base_id = raw_base_id.trim().to_string();
+        if base_id.is_empty() {
+            return Err(CantoError::Web(
+                "baseTemplateId cannot be empty".to_string(),
+            ));
+        }
+        if base_id == meta.id {
+            return Err(CantoError::Web(format!(
+                "derived template '{}' cannot reference itself as base",
+                meta.id
+            )));
+        }
+        let overlay: TemplateOverlay = if overlay_path.exists() {
+            let text = fs::read_to_string(&overlay_path)?;
+            serde_json::from_str(&text).map_err(|err| {
+                CantoError::Web(format!("failed to parse {}: {err}", overlay_path.display()))
+            })?
+        } else {
+            TemplateOverlay::default()
+        };
+        if let Err(err) = validate_template_overlay(&overlay) {
+            return Err(CantoError::Web(err));
+        }
+        return Ok(LoadedTemplateDir::Derived(PendingDerivedTemplate {
+            meta,
+            base_template_id: base_id,
+            overlay,
+            dir: dir.to_path_buf(),
+        }));
+    }
+
+    if overlay_path.exists() {
+        return Err(CantoError::Web(format!(
+            "found {} without baseTemplateId in meta.json",
+            overlay_path.display()
         )));
     }
 
@@ -582,13 +1004,15 @@ fn load_template_dir(dir: &Path) -> Result<Template> {
         return Err(CantoError::Web(err));
     }
 
-    Ok(Template {
+    Ok(LoadedTemplateDir::Standalone(Template {
         id: meta.id,
         name: meta.name,
         description: meta.description,
         updated_at: meta.updated_at,
+        base_template_id: None,
+        overlay: None,
         content,
-    })
+    }))
 }
 
 fn persist_template(dir: &Path, template: &Template) -> Result<()> {
@@ -611,10 +1035,14 @@ fn persist_template(dir: &Path, template: &Template) -> Result<()> {
         name: template.name.clone(),
         description: template.description.clone(),
         updated_at: template.updated_at.clone(),
+        base_template_id: template.base_template_id.clone(),
     };
     write_pretty_json(&tmp_dir.join("meta.json"), &meta)?;
 
-    if let Some(obj) = template.content.as_object() {
+    if template.base_template_id.is_some() {
+        let overlay = template.overlay.clone().unwrap_or_default();
+        write_pretty_json(&tmp_dir.join("canto.overlay.json"), &overlay)?;
+    } else if let Some(obj) = template.content.as_object() {
         for (key, val) in obj {
             if val.is_null() {
                 continue;
@@ -797,6 +1225,8 @@ mod tests {
             name: "网关模板".to_string(),
             description: "tproxy".to_string(),
             updated_at: Some("2026-01-01T00:00:00Z".to_string()),
+            base_template_id: None,
+            overlay: None,
             content: json!({
                 "node_groups": [{
                     "type": "urltest",
@@ -845,6 +1275,115 @@ mod tests {
         assert!(reloaded.delete("tpl_a").await.unwrap());
         assert!(!target_dir.exists());
         assert!(reloaded.list().await.is_empty());
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn test_derived_template_persistence_reload_and_isolation() {
+        let dir = temp_dir("derived_templates");
+        let store = TemplateStore::load(&dir).unwrap();
+        let base = sample_template("tpl_base");
+        store.insert(base).await.unwrap();
+
+        let mut modules = std::collections::BTreeMap::new();
+        modules.insert("inbounds".to_string(), json!([]));
+        modules.insert("endpoints".to_string(), json!([]));
+        modules.insert("log".to_string(), json!({ "level": "debug" }));
+        let derived = store
+            .create_checked(
+                "tpl_derived".to_string(),
+                "OpenWrt 变体".to_string(),
+                "shellcrash".to_string(),
+                "2026-01-02T00:00:00Z".to_string(),
+                Some("tpl_base".to_string()),
+                Some(TemplateOverlay { modules }),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(derived.base_template_id.as_deref(), Some("tpl_base"));
+        assert_eq!(derived.content["inbounds"], json!([]));
+        assert_eq!(derived.content["log"]["level"], "debug");
+
+        let derived_dir = dir.join("studio").join("templates").join("tpl_derived");
+        assert!(derived_dir.join("meta.json").is_file());
+        assert!(derived_dir.join("canto.overlay.json").is_file());
+        assert!(!derived_dir.join("canto.node_groups.json").exists());
+        assert!(!derived_dir.join("canto.policy_groups.json").exists());
+
+        // Add corrupt/orphaned/depth>1 derived directories manually on disk:
+        let tpl_root = dir.join("studio").join("templates");
+        // 1. Missing base
+        let orphan_dir = tpl_root.join("tpl_orphan");
+        fs::create_dir_all(&orphan_dir).unwrap();
+        fs::write(
+            orphan_dir.join("meta.json"),
+            r#"{"id":"tpl_orphan","name":"Orphan","baseTemplateId":"tpl_nonexistent"}"#,
+        )
+        .unwrap();
+        fs::write(orphan_dir.join("canto.overlay.json"), r#"{"modules":{}}"#).unwrap();
+
+        // 2. Depth > 1 (deriving from tpl_derived)
+        let chain_dir = tpl_root.join("tpl_chain");
+        fs::create_dir_all(&chain_dir).unwrap();
+        fs::write(
+            chain_dir.join("meta.json"),
+            r#"{"id":"tpl_chain","name":"Chain","baseTemplateId":"tpl_derived"}"#,
+        )
+        .unwrap();
+        fs::write(chain_dir.join("canto.overlay.json"), r#"{"modules":{}}"#).unwrap();
+
+        // 3. Invalid overlay json
+        let bad_overlay_dir = tpl_root.join("tpl_bad_overlay");
+        fs::create_dir_all(&bad_overlay_dir).unwrap();
+        fs::write(
+            bad_overlay_dir.join("meta.json"),
+            r#"{"id":"tpl_bad_overlay","name":"BadOverlay","baseTemplateId":"tpl_base"}"#,
+        )
+        .unwrap();
+        fs::write(
+            bad_overlay_dir.join("canto.overlay.json"),
+            r#"{"unknown":1}"#,
+        )
+        .unwrap();
+
+        // 4. Self-referential derived template
+        let self_ref_dir = tpl_root.join("tpl_self_ref");
+        fs::create_dir_all(&self_ref_dir).unwrap();
+        fs::write(
+            self_ref_dir.join("meta.json"),
+            r#"{"id":"tpl_self_ref","name":"SelfRef","baseTemplateId":"tpl_self_ref"}"#,
+        )
+        .unwrap();
+        fs::write(self_ref_dir.join("canto.overlay.json"), r#"{"modules":{}}"#).unwrap();
+
+        // 5. Orphan canto.overlay.json without baseTemplateId
+        let orphan_dir = tpl_root.join("tpl_orphan");
+        fs::create_dir_all(&orphan_dir).unwrap();
+        fs::write(
+            orphan_dir.join("meta.json"),
+            r#"{"id":"tpl_orphan","name":"Orphan"}"#,
+        )
+        .unwrap();
+        fs::write(orphan_dir.join("canto.overlay.json"), r#"{"modules":{}}"#).unwrap();
+
+        // Reload must succeed, isolate all 5 broken derived dirs, and restore base + valid derived
+        let reloaded = TemplateStore::load(&dir).unwrap();
+        let listed = reloaded.list().await;
+        let ids: Vec<&str> = listed.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(listed.len(), 2, "got {ids:?}");
+        assert!(reloaded.get("tpl_self_ref").await.is_none());
+        assert!(reloaded.get("tpl_orphan").await.is_none());
+        assert!(ids.contains(&"tpl_base"));
+        assert!(ids.contains(&"tpl_derived"));
+        let reloaded_derived = reloaded.get("tpl_derived").await.unwrap();
+        assert_eq!(reloaded_derived.content["inbounds"], json!([]));
+        assert_eq!(reloaded_derived.content["log"]["level"], "debug");
+        assert_eq!(
+            reloaded_derived.content["node_groups"][0]["tag"],
+            "香港节点"
+        );
 
         fs::remove_dir_all(&dir).ok();
     }

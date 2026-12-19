@@ -3,9 +3,11 @@ import { test } from 'node:test';
 import {
   adoptTemplate,
   applyRemoteDiscard,
+  buildSaveBody,
   commitTemplateSave,
   createTemplateRequest,
   createTemplateSession,
+  detachTemplateRequest,
   discardLocal,
   discardTemplateRemote,
   isDirty,
@@ -330,4 +332,154 @@ test('creating from a draft posts that content and leaves the source draft', asy
   assert.equal(sent.content.log.level, 'debug');
   assert.equal(isDirty(result.session, source), true);
   assert.equal(isDirty(result.session, result.created), false);
+});
+
+function derivedTemplate(overrides = {}) {
+  return {
+    id: 'tpl_child',
+    name: '网关模板 (派生)',
+    description: '派生测试',
+    updatedAt: '2026-01-01T00:00:00Z',
+    baseTemplateId: 'tpl_base',
+    overlay: {
+      modules: {
+        log: { level: 'debug' },
+      },
+    },
+    content: {
+      log: { level: 'debug' },
+      inbounds: [{ type: 'tproxy', tag: 'tproxy-in', listen_port: 7893 }],
+      node_groups: [{ tag: '香港', outbounds: ['{(?i)hk}'] }],
+    },
+    ...overrides,
+  };
+}
+
+test('derived template tracks overlay and ignores content-only programmatic rewrites', async () => {
+  const tpl = derivedTemplate();
+  let session = sessionFor(tpl);
+
+  // Content synthesized changes do not mark derived draft dirty.
+  tpl.content = { ...tpl.content, log: { level: 'info' } };
+  session = noteProgrammaticRewrite(session, tpl, (c) => c);
+  assert.equal(isDirty(session, tpl), false);
+
+  // Editing overlay marks derived draft dirty and buildSaveBody sends overlay + baseTemplateId without content.
+  tpl.overlay = { modules: { log: { level: 'error' }, inbounds: [] } };
+  session = noteUserEdit(session, tpl);
+  assert.equal(isDirty(session, tpl), true);
+
+  const body = buildSaveBody(session, tpl);
+  assert.equal(body.baseTemplateId, 'tpl_base');
+  assert.deepEqual(body.overlay, { modules: { log: { level: 'error' }, inbounds: [] } });
+  assert.equal(Object.hasOwn(body, 'content'), false);
+
+  // Save commits overlay and keeps snapshot aligned.
+  let sentBody;
+  const saved = await commitTemplateSave({
+    fetchImpl: async (_url, init) => {
+      sentBody = JSON.parse(init.body);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ...tpl,
+          updatedAt: '2026-02-02T00:00:00Z',
+          content: { log: { level: 'error' }, inbounds: [] },
+        }),
+      };
+    },
+    session,
+    template: tpl,
+  });
+  assert.equal(saved.ok, true);
+  assert.equal(sentBody.baseTemplateId, 'tpl_base');
+  assert.equal(isDirty(saved.session, tpl), false);
+});
+
+test('local discard on derived template restores overlay and re-synthesizes from base', () => {
+  const base = template({
+    id: 'tpl_base',
+    content: {
+      log: { level: 'warn' },
+      inbounds: [{ type: 'tproxy', tag: 'tproxy-in', listen_port: 7893 }],
+      node_groups: [{ tag: '香港', outbounds: ['{(?i)hk}'] }],
+    },
+  });
+  const savedChild = derivedTemplate();
+  const editedChild = derivedTemplate({
+    name: '改过名',
+    overlay: { modules: { log: { level: 'error' }, inbounds: [] } },
+    content: { log: { level: 'error' }, inbounds: [] },
+  });
+  const session = noteUserEdit(sessionFor(savedChild), editedChild);
+
+  const restored = discardLocal(session, [base, editedChild], editedChild.id);
+  const after = restored.templates.find((item) => item.id === editedChild.id);
+  assert.equal(after.name, '网关模板 (派生)');
+  assert.equal(after.baseTemplateId, 'tpl_base');
+  assert.deepEqual(after.overlay, { modules: { log: { level: 'debug' } } });
+  assert.deepEqual(after.content.inbounds, [
+    { type: 'tproxy', tag: 'tproxy-in', listen_port: 7893 },
+  ]);
+  assert.deepEqual(after.content.log, { level: 'debug' });
+  assert.equal(isDirty(restored.session, after), false);
+});
+
+test('detachTemplateRequest materializes template and handles conflict or not-found', async () => {
+  const child = derivedTemplate();
+  const session = noteUserEdit(sessionFor(child), child);
+  child.overlay = { modules: { log: { level: 'error' } } };
+
+  const conflict = await detachTemplateRequest({
+    fetchImpl: async () => ({ ok: false, status: 409, json: async () => ({ error: 'stale' }) }),
+    session,
+    templates: [child],
+    template: child,
+  });
+  assert.equal(conflict.ok, false);
+  assert.equal(conflict.status, 409);
+  assert.equal(isStale(conflict.session, child.id), true);
+
+  const missing = await detachTemplateRequest({
+    fetchImpl: async () => ({ ok: false, status: 404, json: async () => ({ error: 'missing' }) }),
+    session,
+    templates: [child],
+    template: child,
+  });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.status, 404);
+  assert.equal(isMissing(missing.session, child.id), true);
+
+  let sent;
+  const ok = await detachTemplateRequest({
+    fetchImpl: async (url, init) => {
+      assert.equal(url, '/api/templates/tpl_child/detach');
+      assert.equal(init.method, 'POST');
+      sent = JSON.parse(init.body);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: 'tpl_child',
+          name: sent.name,
+          description: sent.description,
+          updatedAt: '2026-03-01T00:00:00Z',
+          content: {
+            log: { level: 'error' },
+            inbounds: [{ type: 'tproxy', tag: 'tproxy-in', listen_port: 7893 }],
+          },
+        }),
+      };
+    },
+    session,
+    templates: [child],
+    template: child,
+  });
+  assert.equal(ok.ok, true);
+  assert.deepEqual(sent.overlay, { modules: { log: { level: 'error' } } });
+  assert.equal(sent.baseUpdatedAt, '2026-01-01T00:00:00Z');
+  assert.equal(ok.detached.baseTemplateId, undefined);
+  assert.equal(ok.templates[0].content.log.level, 'error');
+  assert.equal(isDirty(ok.session, ok.detached), false);
 });

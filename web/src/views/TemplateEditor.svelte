@@ -28,6 +28,18 @@
     validateTemplateContentLocal,
     writeNodeGroupPattern,
   } from '../data/templateDocument.js';
+  import {
+    baseTemplateOf,
+    beginModuleOverride,
+    clearModuleOverride,
+    findDerivedTemplates,
+    isDerivedTemplate,
+    isReadOnlyInheritedSubTab,
+    normalizeOverlay,
+    overriddenModuleMap,
+    setModuleOverride,
+    synthesizeTemplateContent,
+  } from '../data/templateOverlay.js';
   import TemplateCardGrid from '../components/TemplateCardGrid.svelte';
   import NodeGroupsEditor from './NodeGroupsEditor.svelte';
   import PolicyGroupsEditor from './PolicyGroupsEditor.svelte';
@@ -48,8 +60,22 @@
   import Eye from 'lucide-svelte/icons/eye';
   import SlidersHorizontal from 'lucide-svelte/icons/sliders-horizontal';
   import X from 'lucide-svelte/icons/x';
+  import GitBranch from 'lucide-svelte/icons/git-branch';
+  import GitBranchPlus from 'lucide-svelte/icons/git-branch-plus';
+  import Unlink from 'lucide-svelte/icons/unlink';
+  import ExternalLink from 'lucide-svelte/icons/external-link';
+  import Lock from 'lucide-svelte/icons/lock';
 
   let currentSubTab = $derived(store.templateSubTab);
+  let selectedTpl = $derived(store.selectedTemplate);
+  let isDerived = $derived(isDerivedTemplate(selectedTpl));
+  let baseTemplate = $derived(isDerived ? baseTemplateOf(selectedTpl, store.templates) : null);
+  let derivedChildren = $derived(
+    selectedTpl && !isDerived ? findDerivedTemplates(selectedTpl.id, store.templates) : [],
+  );
+  let normalizedOverlay = $derived(normalizeOverlay(selectedTpl?.overlay));
+  let overriddenModuleFlags = $derived(overriddenModuleMap(normalizedOverlay));
+  let isInheritedReadOnlyTab = $derived(isReadOnlyInheritedSubTab(selectedTpl, currentSubTab));
   let saveError = $state('');
   let creating = $state(false);
   let saving = $state(false);
@@ -151,7 +177,7 @@
   $effect(() => {
     const tpl = store.selectedTemplate;
     const loaded = store.templatesLoaded;
-    if (!tpl || !tpl.content) return;
+    if (!tpl || !tpl.content || isDerivedTemplate(tpl)) return;
     const normalized = normalizeTemplateContent(tpl.content);
     const changed = JSON.stringify(normalized) !== JSON.stringify(tpl.content);
     if (changed) tpl.content = normalized;
@@ -586,9 +612,93 @@
     return rewritten.content;
   }
 
-  function commitDns(nextDns, rename = null) {
+  async function handleDeriveTemplate(tpl) {
+    if (!tpl || isDerivedTemplate(tpl)) return;
+    creating = true;
+    saveError = '';
+    try {
+      const created = await store.deriveTemplate(tpl, { select: true });
+      if (created?.id) {
+        selectTemplate(created.id);
+        store.notify(`已从「${tpl.name || '基础模板'}」派生配置模板`);
+      }
+    } catch (err) {
+      saveError = err.message || String(err);
+    } finally {
+      creating = false;
+    }
+  }
+
+  async function handleDetachTemplate() {
+    const tpl = store.selectedTemplate;
+    if (!tpl || !isDerivedTemplate(tpl)) return;
+    const baseName = baseTemplate?.name || tpl.baseTemplateId;
+    const boundProfiles = findProfilesUsingTemplate(tpl.id, store.profiles);
+    const ok = await store.confirm({
+      title: '脱离继承并物化为独立模板',
+      message: `确定将派生模板「${tpl.name || '此模板'}」从基础模板「${baseName}」脱离吗？`,
+      impacts: {
+        title: '脱离后的影响',
+        items: [
+          '当前所有继承字段与模块覆写将一次性展开写入独立模板文件',
+          '此后基础模板的变更将不再自动同步到此模板',
+          ...(boundProfiles.length > 0
+            ? [`已绑定的 ${boundProfiles.length} 个订阅将保留原访问 Token 与全部内容`]
+            : []),
+        ],
+      },
+      tone: 'warning',
+      confirmText: '确认脱离继承',
+    });
+    if (!ok) return;
+    saving = true;
+    saveError = '';
+    const detached = await store.detachTemplate(tpl.id);
+    saving = false;
+    if (detached) {
+      store.notify('已脱离继承并物化为独立配置模板');
+    }
+  }
+
+  function handleToggleModuleOverride(key) {
+    const tpl = store.selectedTemplate;
+    if (!tpl || !isDerivedTemplate(tpl)) return;
+    const baseContent = baseTemplate?.content ?? tpl.content ?? {};
+    tpl.overlay = beginModuleOverride(tpl.overlay, baseContent, key);
+    tpl.content = synthesizeTemplateContent(baseContent, tpl.overlay);
+    triggerUpdate();
+  }
+
+  function handleRestoreModuleInherit(key) {
+    const tpl = store.selectedTemplate;
+    if (!tpl || !isDerivedTemplate(tpl)) return;
+    const baseContent = baseTemplate?.content ?? tpl.content ?? {};
+    tpl.overlay = clearModuleOverride(tpl.overlay, key);
+    tpl.content = synthesizeTemplateContent(baseContent, tpl.overlay);
+    triggerUpdate();
+  }
+
+  function applyWholeModuleCommit(key, nextValue) {
     const tpl = store.selectedTemplate;
     if (!tpl) return;
+    if (isDerivedTemplate(tpl)) {
+      const baseContent = baseTemplate?.content ?? tpl.content ?? {};
+      tpl.overlay = setModuleOverride(tpl.overlay, key, nextValue);
+      tpl.content = synthesizeTemplateContent(baseContent, tpl.overlay);
+      triggerUpdate();
+      return;
+    }
+    if (!tpl.content) tpl.content = {};
+    const content = { ...tpl.content };
+    if (nextValue == null) delete content[key];
+    else content[key] = nextValue;
+    tpl.content = content;
+    triggerUpdate();
+  }
+
+  function commitDns(nextDns, rename = null) {
+    const tpl = store.selectedTemplate;
+    if (!tpl || isDerivedTemplate(tpl)) return;
     const prev = tpl.content || {};
     const draftContent = { ...prev, dns: nextDns };
     tpl.content = applyDrawerRename(prev, draftContent, TAG_NAMESPACES.DNS_SERVER, rename);
@@ -597,7 +707,7 @@
 
   function commitRoute(nextRoute) {
     const tpl = store.selectedTemplate;
-    if (!tpl) return;
+    if (!tpl || isDerivedTemplate(tpl)) return;
     if (!tpl.content) tpl.content = {};
     tpl.content.route = nextRoute;
     triggerUpdate();
@@ -606,6 +716,10 @@
   function commitInbounds(nextInbounds, rename = null) {
     const tpl = store.selectedTemplate;
     if (!tpl) return;
+    if (isDerivedTemplate(tpl)) {
+      applyWholeModuleCommit('inbounds', Array.isArray(nextInbounds) ? nextInbounds : []);
+      return;
+    }
     const prev = tpl.content || {};
     const draftContent = { ...prev, inbounds: nextInbounds };
     tpl.content = applyDrawerRename(prev, draftContent, TAG_NAMESPACES.INBOUND, rename);
@@ -615,42 +729,13 @@
   function commitEndpoints(nextEndpoints, rename = null) {
     const tpl = store.selectedTemplate;
     if (!tpl) return;
+    if (isDerivedTemplate(tpl)) {
+      applyWholeModuleCommit('endpoints', Array.isArray(nextEndpoints) ? nextEndpoints : []);
+      return;
+    }
     const prev = tpl.content || {};
     const draftContent = { ...prev, endpoints: nextEndpoints };
     tpl.content = applyDrawerRename(prev, draftContent, TAG_NAMESPACES.OUTBOUND, rename);
-    triggerUpdate();
-  }
-
-  function commitLog(nextLog) {
-    const tpl = store.selectedTemplate;
-    if (!tpl) return;
-    if (!tpl.content) tpl.content = {};
-    const content = { ...tpl.content };
-    if (nextLog == null) delete content.log;
-    else content.log = nextLog;
-    tpl.content = content;
-    triggerUpdate();
-  }
-
-  function commitExperimental(nextExperimental) {
-    const tpl = store.selectedTemplate;
-    if (!tpl) return;
-    if (!tpl.content) tpl.content = {};
-    const content = { ...tpl.content };
-    if (nextExperimental == null) delete content.experimental;
-    else content.experimental = nextExperimental;
-    tpl.content = content;
-    triggerUpdate();
-  }
-
-  function commitTopModule(key, nextValue) {
-    const tpl = store.selectedTemplate;
-    if (!tpl) return;
-    if (!tpl.content) tpl.content = {};
-    const content = { ...tpl.content };
-    if (nextValue == null) delete content[key];
-    else content[key] = nextValue;
-    tpl.content = content;
     triggerUpdate();
   }
 </script>
@@ -692,6 +777,7 @@
         isMissing={(id) => store.isTemplateMissing(id)}
         onCreateTemplate={handleCreateTemplate}
         onSelectTemplate={selectTemplate}
+        onDeriveTemplate={handleDeriveTemplate}
         onCloneTemplate={handleCloneTemplate}
         onDeleteTemplate={handleDeleteTemplate}
       />
@@ -790,6 +876,72 @@
               {/if}
             {/if}
           </div>
+        </div>
+
+        <div
+          class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 text-xs"
+        >
+          {#if isDerived}
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              <span
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 font-medium"
+              >
+                <GitBranch size={12} aria-hidden="true" />
+                <span
+                  >派生模板 · 派生自 {baseTemplate?.name ||
+                    store.selectedTemplate.baseTemplateId}</span
+                >
+              </span>
+              <span class="text-slate-500">
+                支持整块覆写「入站与端点」「运行与高级」；其余分区只读继承基础模板
+              </span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              {#if baseTemplate}
+                <button
+                  type="button"
+                  onclick={() => selectTemplate(baseTemplate.id)}
+                  class="btn btn-secondary"
+                >
+                  <ExternalLink size={13} aria-hidden="true" />
+                  <span>查看基础模板</span>
+                </button>
+              {/if}
+              <button
+                type="button"
+                onclick={handleDetachTemplate}
+                disabled={saving || discarding}
+                class="btn btn-secondary"
+              >
+                <Unlink size={13} aria-hidden="true" />
+                <span>脱离继承</span>
+              </button>
+            </div>
+          {:else}
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              {#if derivedChildren.length > 0}
+                <span
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-brand-50 border border-brand-200 text-brand-700 font-medium"
+                >
+                  <GitBranch size={12} aria-hidden="true" />
+                  <span>被 {derivedChildren.length} 个模板继承</span>
+                </span>
+              {:else}
+                <span class="text-slate-500">
+                  独立基础模板，可从此模板派生共享分流与节点的派生模板
+                </span>
+              {/if}
+            </div>
+            <button
+              type="button"
+              onclick={() => handleDeriveTemplate(store.selectedTemplate)}
+              disabled={creating || saving || discarding}
+              class="btn btn-secondary shrink-0"
+            >
+              <GitBranchPlus size={13} aria-hidden="true" />
+              <span>从此模板派生</span>
+            </button>
+          {/if}
         </div>
       </div>
 
@@ -989,74 +1141,106 @@
           </button>
         </div>
 
-        <div id="template-tabpanel" role="tabpanel" aria-labelledby="template-tab-{currentSubTab}">
-          {#if currentSubTab === 'node_groups'}
-            <NodeGroupsEditor
-              nodeGroups={store.selectedTemplate.content?.node_groups || []}
-              {allAvailableTags}
-              onAdd={handleAddNodeGroup}
-              onUpdate={triggerUpdate}
-              onUpdateField={handleUpdateNodeGroupField}
-              validateTag={validateNodeGroupTag}
-              onRenameTag={handleRenameNodeGroup}
-              onRemove={handleRemoveNodeGroup}
-              onMove={moveNodeGroupItem}
-              onUpdatePattern={updateNodeGroupPattern}
-            />
+        <div
+          id="template-tabpanel"
+          role="tabpanel"
+          aria-labelledby="template-tab-{currentSubTab}"
+          class="space-y-3"
+        >
+          {#if isInheritedReadOnlyTab}
+            <div
+              class="rounded-lg border border-slate-200 bg-slate-50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-700"
+            >
+              <div class="flex items-center gap-2 min-w-0">
+                <Lock size={14} class="text-slate-500 shrink-0" aria-hidden="true" />
+                <span>
+                  该分区当前只读并继承自基础模板「{baseTemplate?.name ||
+                    store.selectedTemplate
+                      .baseTemplateId}」；当前仅支持整块覆写「入站与端点」「运行与高级」，如需修改此分区请编辑基础模板或先脱离继承。
+                </span>
+              </div>
+              {#if baseTemplate}
+                <button
+                  type="button"
+                  onclick={() => selectTemplate(baseTemplate.id)}
+                  class="btn btn-secondary shrink-0"
+                >
+                  <ExternalLink size={13} aria-hidden="true" />
+                  <span>查看基础模板</span>
+                </button>
+              {/if}
+            </div>
           {/if}
 
-          {#if currentSubTab === 'policy_groups'}
-            <PolicyGroupsEditor
-              {directOutbounds}
-              {userPolicyGroups}
-              {policyCandidateOptions}
-              collidingTags={policyTagCollisions}
-              onAdd={handleAddPolicyGroup}
-              onMove={movePolicyGroupItem}
-              onRemove={handleRemovePolicyGroup}
-              onRemoveDirect={handleRemovePolicyGroup}
-              onOutboundsChange={handlePolicyGroupOutboundsChange}
-              onUpdateField={handleUpdatePolicyGroupField}
-              validateTag={validatePolicyGroupTag}
-              onRenameTag={handleRenamePolicyGroup}
-            />
-          {/if}
+          <fieldset disabled={isInheritedReadOnlyTab} class="min-w-0 border-0 p-0 m-0 space-y-3">
+            {#if currentSubTab === 'node_groups'}
+              <NodeGroupsEditor
+                nodeGroups={store.selectedTemplate.content?.node_groups || []}
+                {allAvailableTags}
+                onAdd={handleAddNodeGroup}
+                onUpdate={triggerUpdate}
+                onUpdateField={handleUpdateNodeGroupField}
+                validateTag={validateNodeGroupTag}
+                onRenameTag={handleRenameNodeGroup}
+                onRemove={handleRemoveNodeGroup}
+                onMove={moveNodeGroupItem}
+                onUpdatePattern={updateNodeGroupPattern}
+              />
+            {/if}
 
-          {#if currentSubTab === 'rule_sets'}
-            <RuleSetsEditor
-              bind:content={store.selectedTemplate.content}
-              outboundTags={allOutboundTags}
-              {referencedRuleTagSet}
-              {collidingRuleTagSet}
-              onChange={triggerUpdate}
-              onRenameNotice={showRenameNotice}
-              onInlineErrorsChange={(errs) => {
-                ruleSetInlineErrors = errs;
-              }}
-            />
-          {/if}
+            {#if currentSubTab === 'policy_groups'}
+              <PolicyGroupsEditor
+                {directOutbounds}
+                {userPolicyGroups}
+                {policyCandidateOptions}
+                collidingTags={policyTagCollisions}
+                onAdd={handleAddPolicyGroup}
+                onMove={movePolicyGroupItem}
+                onRemove={handleRemovePolicyGroup}
+                onRemoveDirect={handleRemovePolicyGroup}
+                onOutboundsChange={handlePolicyGroupOutboundsChange}
+                onUpdateField={handleUpdatePolicyGroupField}
+                validateTag={validatePolicyGroupTag}
+                onRenameTag={handleRenamePolicyGroup}
+              />
+            {/if}
 
-          {#if currentSubTab === 'route'}
-            <RouteRules
-              route={store.selectedTemplate.content?.route}
-              policyTags={availablePolicyGroupTags}
-              nodeGroupTags={availableNodeGroupTags}
-              {endpointTags}
-              ruleTags={allDefinedRuleTags}
-              {dnsServerTags}
-              onCommit={commitRoute}
-            />
-          {/if}
+            {#if currentSubTab === 'rule_sets'}
+              <RuleSetsEditor
+                bind:content={store.selectedTemplate.content}
+                outboundTags={allOutboundTags}
+                {referencedRuleTagSet}
+                {collidingRuleTagSet}
+                onChange={triggerUpdate}
+                onRenameNotice={showRenameNotice}
+                onInlineErrorsChange={(errs) => {
+                  ruleSetInlineErrors = errs;
+                }}
+              />
+            {/if}
 
-          {#if currentSubTab === 'dns'}
-            <DnsEditor
-              dns={store.selectedTemplate.content?.dns}
-              outboundTags={availableRouteOutboundTags}
-              ruleTags={allDefinedRuleTags}
-              templateContent={store.selectedTemplate.content}
-              onCommit={commitDns}
-            />
-          {/if}
+            {#if currentSubTab === 'route'}
+              <RouteRules
+                route={store.selectedTemplate.content?.route}
+                policyTags={availablePolicyGroupTags}
+                nodeGroupTags={availableNodeGroupTags}
+                {endpointTags}
+                ruleTags={allDefinedRuleTags}
+                {dnsServerTags}
+                onCommit={commitRoute}
+              />
+            {/if}
+
+            {#if currentSubTab === 'dns'}
+              <DnsEditor
+                dns={store.selectedTemplate.content?.dns}
+                outboundTags={availableRouteOutboundTags}
+                ruleTags={allDefinedRuleTags}
+                templateContent={store.selectedTemplate.content}
+                onCommit={commitDns}
+              />
+            {/if}
+          </fieldset>
 
           {#if currentSubTab === 'inbounds'}
             <InboundEditor
@@ -1064,6 +1248,11 @@
               endpoints={store.selectedTemplate.content?.endpoints}
               outboundTags={allOutboundTags}
               templateContent={store.selectedTemplate.content}
+              {isDerived}
+              inboundsOverridden={overriddenModuleFlags.inbounds}
+              endpointsOverridden={overriddenModuleFlags.endpoints}
+              onToggleOverride={handleToggleModuleOverride}
+              onRestoreInherit={handleRestoreModuleInherit}
               onCommitInbounds={commitInbounds}
               onCommitEndpoints={commitEndpoints}
             />
@@ -1076,9 +1265,13 @@
               ntp={store.selectedTemplate.content?.ntp}
               certificate={store.selectedTemplate.content?.certificate}
               services={store.selectedTemplate.content?.services}
-              onCommitLog={commitLog}
-              onCommitExperimental={commitExperimental}
-              onCommitTopModule={commitTopModule}
+              {isDerived}
+              overriddenModules={overriddenModuleFlags}
+              onToggleOverride={handleToggleModuleOverride}
+              onRestoreInherit={handleRestoreModuleInherit}
+              onCommitLog={(v) => applyWholeModuleCommit('log', v)}
+              onCommitExperimental={(v) => applyWholeModuleCommit('experimental', v)}
+              onCommitTopModule={applyWholeModuleCommit}
             />
           {/if}
         </div>
