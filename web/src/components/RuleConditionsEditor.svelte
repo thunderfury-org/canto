@@ -125,7 +125,10 @@
             {@const missing = (cond.tokens || []).filter((tag) => tag && !ruleTags.includes(tag))}
             <MultiSelect
               options={ruleTags}
-              bind:selected={cond.tokens}
+              selected={cond.tokens || []}
+              onChange={(next) => {
+                cond.tokens = next;
+              }}
               placeholder="选择规则集…"
               ariaLabel="rule_set 规则集"
             />

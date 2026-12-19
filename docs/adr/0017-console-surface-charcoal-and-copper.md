@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # 控制台表面用炭灰与铜
+
+> 已被 [#78](../../web/src/app.css) 的亮色控制台表面（`#f8fafc` 浅石板底 + `#2563eb` 品牌蓝主按钮，见 [consoleSurface.test.js](../../web/test/consoleSurface.test.js)）取代；本 ADR 保留作历史记录。
 
 Web Studio 的控制台表面是暗色工具面。海军蓝加青把页面、选中和主操作染成同一冷色。底用中性炭灰，铜只标记可提交的操作和键盘焦点。
 

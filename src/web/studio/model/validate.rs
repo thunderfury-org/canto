@@ -1,555 +1,4 @@
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use crate::error::{CantoError, Result};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SourceKind {
-    Subscription,
-    Manual,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum SourceStatus {
-    #[default]
-    Idle,
-    Active,
-    Error,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NodeSource {
-    pub id: String,
-    pub name: String,
-    #[serde(rename = "type")]
-    pub kind: SourceKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content: Option<String>,
-    #[serde(default)]
-    pub status: SourceStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_updated: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<String>,
-    #[serde(default)]
-    pub node_count: usize,
-    #[serde(default)]
-    pub nodes: Vec<Value>,
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        alias = "exclude_protocols"
-    )]
-    pub exclude_protocols: Vec<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        alias = "include_pattern"
-    )]
-    pub include_pattern: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        alias = "exclude_pattern"
-    )]
-    pub exclude_pattern: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty", alias = "rename_rules")]
-    pub rename_rules: Vec<RenameRule>,
-    #[serde(default, skip_serializing_if = "Option::is_none", alias = "prefix")]
-    pub prefix: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "BTreeMap::is_empty",
-        alias = "custom_tags"
-    )]
-    pub custom_tags: BTreeMap<String, String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        alias = "refresh_interval_secs"
-    )]
-    pub refresh_interval_secs: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RenameRule {
-    pub pattern: String,
-    pub replacement: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FilterReason {
-    #[serde(rename = "协议黑名单")]
-    ProtocolBlacklisted,
-    #[serde(rename = "未命中包含")]
-    UnmatchedInclude,
-    #[serde(rename = "命中排除")]
-    MatchedExclude,
-}
-
-impl FilterReason {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::ProtocolBlacklisted => "协议黑名单",
-            Self::UnmatchedInclude => "未命中包含",
-            Self::MatchedExclude => "命中排除",
-        }
-    }
-}
-
-pub fn strip_leading_case_flag(mut s: &str) -> &str {
-    s = s.trim();
-    while s.starts_with("(?i)") {
-        s = s[4..].trim();
-    }
-    s
-}
-
-pub fn validate_filter_regex(pattern: &str) -> std::result::Result<(), String> {
-    let p = strip_leading_case_flag(pattern);
-    if p.is_empty() {
-        return Ok(());
-    }
-    regex::RegexBuilder::new(p)
-        .case_insensitive(true)
-        .build()
-        .map(|_| ())
-        .map_err(|err| err.to_string())
-}
-
-pub fn normalize_pattern(val: Option<String>) -> Option<String> {
-    val.and_then(|raw| {
-        let stripped = strip_leading_case_flag(&raw);
-        if stripped.is_empty() {
-            None
-        } else {
-            Some(stripped.to_string())
-        }
-    })
-}
-
-pub fn normalize_protocols(protocols: Vec<String>) -> Vec<String> {
-    let mut out = Vec::new();
-    for p in protocols {
-        let trimmed = p.trim().to_ascii_lowercase();
-        if !trimmed.is_empty() && !out.contains(&trimmed) {
-            out.push(trimmed);
-        }
-    }
-    out
-}
-
-pub fn validate_rename_regex(pattern: &str) -> std::result::Result<(), String> {
-    let p = strip_leading_case_flag(pattern);
-    if p.is_empty() {
-        return Err("pattern cannot be empty".to_string());
-    }
-    regex::RegexBuilder::new(p)
-        .case_insensitive(true)
-        .build()
-        .map(|_| ())
-        .map_err(|err| err.to_string())
-}
-
-pub fn normalize_prefix(val: Option<String>) -> Option<String> {
-    match val {
-        Some(s) if !s.is_empty() => Some(s),
-        _ => None,
-    }
-}
-
-pub fn normalize_rename_rules(rules: Vec<RenameRule>) -> Vec<RenameRule> {
-    rules
-        .into_iter()
-        .map(|rule| RenameRule {
-            pattern: strip_leading_case_flag(&rule.pattern).to_string(),
-            replacement: rule.replacement,
-        })
-        .collect()
-}
-
-pub fn normalize_custom_tags(map: BTreeMap<String, String>) -> BTreeMap<String, String> {
-    map.into_iter()
-        .filter_map(|(k, v)| {
-            let trimmed_val = v.trim();
-            if k.is_empty() || trimmed_val.is_empty() {
-                None
-            } else {
-                Some((k, trimmed_val.to_string()))
-            }
-        })
-        .collect()
-}
-
-impl NodeSource {
-    pub fn sync_counts(&mut self) {
-        self.node_count = self.nodes.len();
-    }
-
-    pub fn mark_active(&mut self, nodes: Vec<Value>) {
-        self.nodes = nodes;
-        self.status = SourceStatus::Active;
-        self.last_error = None;
-        self.last_updated = Some(now_rfc3339());
-        self.sync_counts();
-    }
-
-    pub fn mark_error(&mut self, error: String) {
-        self.status = SourceStatus::Error;
-        self.last_error = Some(error);
-        self.sync_counts();
-    }
-
-    pub fn classify_node(&self, node: &Value) -> Option<FilterReason> {
-        let exclude_protocols: std::collections::HashSet<String> = self
-            .exclude_protocols
-            .iter()
-            .map(|p| p.trim().to_ascii_lowercase())
-            .filter(|p| !p.is_empty())
-            .collect();
-
-        let typ = node
-            .get("type")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if exclude_protocols.contains(&typ) {
-            return Some(FilterReason::ProtocolBlacklisted);
-        }
-
-        let tag = node.get("tag").and_then(Value::as_str).unwrap_or("");
-
-        if let Some(p) = self.include_pattern.as_deref() {
-            let stripped = strip_leading_case_flag(p);
-            if !stripped.is_empty()
-                && let Ok(re) = regex::RegexBuilder::new(stripped)
-                    .case_insensitive(true)
-                    .build()
-                && !re.is_match(tag)
-            {
-                return Some(FilterReason::UnmatchedInclude);
-            }
-        }
-
-        if let Some(p) = self.exclude_pattern.as_deref() {
-            let stripped = strip_leading_case_flag(p);
-            if !stripped.is_empty()
-                && let Ok(re) = regex::RegexBuilder::new(stripped)
-                    .case_insensitive(true)
-                    .build()
-                && re.is_match(tag)
-            {
-                return Some(FilterReason::MatchedExclude);
-            }
-        }
-
-        None
-    }
-
-    pub fn effective_nodes(&self) -> Vec<Value> {
-        // Step 0: Filter determination on raw nodes
-        let filtered_nodes: Vec<&Value> = self
-            .nodes
-            .iter()
-            .filter(|node| self.classify_node(node).is_none())
-            .collect();
-
-        // Precompile valid rename rules
-        let compiled_rules: Vec<(regex::Regex, &str)> = self
-            .rename_rules
-            .iter()
-            .filter_map(|rule| {
-                let p = strip_leading_case_flag(&rule.pattern);
-                if p.is_empty() {
-                    return None;
-                }
-                regex::RegexBuilder::new(p)
-                    .case_insensitive(true)
-                    .build()
-                    .ok()
-                    .map(|re| (re, rule.replacement.as_str()))
-            })
-            .collect();
-
-        // Step 1: Sequential batch regex replacement
-        // Step 1.5: Single-node custom rename override
-        // Step 2: Prefix prepending (preserving trailing spaces)
-        let mut staged_tags: Vec<String> = Vec::with_capacity(filtered_nodes.len());
-        for node in &filtered_nodes {
-            let original_tag = node.get("tag").and_then(Value::as_str).unwrap_or("");
-            let mut tag = original_tag.to_string();
-            for (re, replacement) in &compiled_rules {
-                let replaced = re.replace_all(&tag, *replacement);
-                if !replaced.trim().is_empty() {
-                    tag = replaced.into_owned();
-                }
-            }
-            if let Some(custom) = self.custom_tags.get(original_tag) {
-                let trimmed = custom.trim();
-                if !trimmed.is_empty() {
-                    tag = trimmed.to_string();
-                }
-            }
-            if let Some(prefix) = self.prefix.as_deref()
-                && !prefix.is_empty()
-            {
-                tag = format!("{prefix}{tag}");
-            }
-            staged_tags.push(tag);
-        }
-
-        // Step 3: Intra-source duplicate disambiguation in original node order
-        let mut seen_counts: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
-        let mut used_tags: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut out = Vec::with_capacity(filtered_nodes.len());
-
-        for (node, base_tag) in filtered_nodes.into_iter().zip(staged_tags) {
-            let count = seen_counts.entry(base_tag.clone()).or_insert(0);
-            *count += 1;
-
-            let final_tag = if *count == 1 && !used_tags.contains(&base_tag) {
-                used_tags.insert(base_tag.clone());
-                base_tag
-            } else {
-                let mut suffix_idx = if *count == 1 { 2 } else { *count };
-                loop {
-                    let candidate = format!("{base_tag}-{suffix_idx}");
-                    if !used_tags.contains(&candidate) {
-                        used_tags.insert(candidate.clone());
-                        break candidate;
-                    }
-                    suffix_idx += 1;
-                }
-            };
-
-            let mut node_clone = node.clone();
-            if let Some(obj) = node_clone.as_object_mut() {
-                obj.insert("tag".to_string(), Value::String(final_tag));
-            }
-            out.push(node_clone);
-        }
-
-        out
-    }
-
-    pub fn effective_node_count(&self) -> usize {
-        self.effective_nodes().len()
-    }
-
-    /// Resolves the effective auto-refresh TTL (in seconds) for this source.
-    /// Returns `None` for manual sources or when auto-refresh is disabled (`0`).
-    pub fn effective_refresh_ttl_secs(&self, default_ttl_secs: u64) -> Option<u64> {
-        if self.kind != SourceKind::Subscription {
-            return None;
-        }
-        let ttl = self.refresh_interval_secs.unwrap_or(default_ttl_secs);
-        if ttl == 0 { None } else { Some(ttl) }
-    }
-
-    /// Returns `true` if this subscription source is due for a lazy refresh at `now_unix_secs`.
-    pub fn is_refresh_due(&self, default_ttl_secs: u64, now_unix_secs: u64) -> bool {
-        let Some(ttl_secs) = self.effective_refresh_ttl_secs(default_ttl_secs) else {
-            return false;
-        };
-        let Some(updated_secs) = self
-            .last_updated
-            .as_deref()
-            .and_then(parse_rfc3339_unix_secs)
-        else {
-            return true;
-        };
-        now_unix_secs.saturating_sub(updated_secs) >= ttl_secs
-    }
-}
-
-pub const WHOLE_OVERRIDE_MODULES: &[&str] = &[
-    "inbounds",
-    "endpoints",
-    "log",
-    "experimental",
-    "ntp",
-    "certificate",
-    "services",
-];
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TemplateOverlay {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub modules: BTreeMap<String, Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Template {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub updated_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_template_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub overlay: Option<TemplateOverlay>,
-    pub content: Value,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TemplateMeta {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub updated_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_template_id: Option<String>,
-}
-
-pub fn validate_template_overlay(overlay: &TemplateOverlay) -> std::result::Result<(), String> {
-    for (key, val) in &overlay.modules {
-        if !WHOLE_OVERRIDE_MODULES.contains(&key.as_str()) {
-            return Err(format!("unsupported overlay module '{key}'"));
-        }
-        match key.as_str() {
-            "inbounds" | "endpoints" => {
-                let Some(arr) = val.as_array() else {
-                    return Err(format!("overlay.modules.{key} must be an array"));
-                };
-                if arr.iter().any(|item| !item.is_object()) {
-                    return Err(format!("overlay.modules.{key} entries must be objects"));
-                }
-            }
-            "services" => match val {
-                Value::Null => {}
-                Value::Array(arr) => {
-                    if arr.iter().any(|item| !item.is_object()) {
-                        return Err("overlay.modules.services entries must be objects".to_string());
-                    }
-                }
-                _ => return Err("overlay.modules.services must be an array or null".to_string()),
-            },
-            "log" | "experimental" | "ntp" | "certificate" => match val {
-                Value::Null | Value::Object(_) => {}
-                _ => return Err(format!("overlay.modules.{key} must be an object or null")),
-            },
-            _ => unreachable!(),
-        }
-    }
-    Ok(())
-}
-
-pub fn validate_single_layer_base<'a>(
-    base: Option<&'a Template>,
-    base_id: &str,
-) -> std::result::Result<&'a Template, String> {
-    let Some(base) = base else {
-        return Err(format!("base template '{base_id}' not found"));
-    };
-    if base.base_template_id.is_some() {
-        return Err(format!(
-            "cannot derive from derived template '{base_id}' (single-layer inheritance only)"
-        ));
-    }
-    Ok(base)
-}
-
-pub fn synthesize_template_content(base_content: &Value, overlay: &TemplateOverlay) -> Value {
-    let mut map = base_content.as_object().cloned().unwrap_or_default();
-    for (key, val) in &overlay.modules {
-        if !WHOLE_OVERRIDE_MODULES.contains(&key.as_str()) {
-            continue;
-        }
-        if val.is_null() {
-            map.remove(key);
-        } else {
-            map.insert(key.clone(), val.clone());
-        }
-    }
-    Value::Object(map)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Profile {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    pub template_id: String,
-    #[serde(default)]
-    pub source_ids: Vec<String>,
-    pub token: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub updated_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub public_url: Option<String>,
-}
-
-impl Profile {
-    pub fn with_public_url(mut self, base: &str) -> Self {
-        let base = base.trim_end_matches('/');
-        self.public_url = Some(format!("{base}/sub/{}", self.token));
-        self
-    }
-
-    pub fn strip_public_url(&mut self) {
-        self.public_url = None;
-    }
-}
-
-pub fn new_template_id() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("tpl_{nanos:x}")
-}
-
-pub fn new_profile_id() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("prof_{nanos:x}")
-}
-
-pub fn new_profile_token() -> Result<String> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes)
-        .map_err(|err| CantoError::Web(format!("failed to generate profile token: {err}")))?;
-    Ok(format!("tok_{}", hex_encode(&bytes)))
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0xf) as usize] as char);
-    }
-    out
-}
-
-pub fn is_safe_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-}
 
 pub fn validate_template_content(content: &Value) -> std::result::Result<(), String> {
     let Some(obj) = content.as_object() else {
@@ -1463,187 +912,16 @@ fn validate_optional_array_of_objects(
     }
 }
 
-pub fn new_source_id() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("src_{nanos:x}")
-}
-
-pub fn now_rfc3339() -> String {
-    let secs = now_unix_secs();
-    format_unix_utc(secs)
-}
-
-pub fn now_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-/// Parses an RFC 3339 UTC/offset timestamp (`YYYY-MM-DDTHH:MM:SS[...](Z|+HH:MM|-HH:MM)`) into Unix seconds.
-pub fn parse_rfc3339_unix_secs(raw: &str) -> Option<u64> {
-    let s = raw.trim();
-    let t_pos = s.find(['T', 't'])?;
-    let date_part = &s[..t_pos];
-    let time_and_tz = &s[t_pos + 1..];
-
-    let mut date_parts = date_part.split('-');
-    let year: i64 = date_parts.next()?.parse().ok()?;
-    let month: u32 = date_parts.next()?.parse().ok()?;
-    let day: u32 = date_parts.next()?.parse().ok()?;
-    if date_parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-
-    let (time_part, tz_offset_secs): (&str, i64) =
-        if let Some(stripped) = time_and_tz.strip_suffix(['Z', 'z']) {
-            (stripped, 0)
-        } else {
-            let pos = time_and_tz.rfind(['+', '-'])?;
-            let tz = &time_and_tz[pos..];
-            let sign: i64 = if tz.starts_with('+') { 1 } else { -1 };
-            let tz_digits = &tz[1..];
-            let (hh_str, mm_str) = tz_digits.split_once(':')?;
-            let hh: i64 = hh_str.parse().ok()?;
-            let mm: i64 = mm_str.parse().ok()?;
-            if !(0..=23).contains(&hh) || !(0..=59).contains(&mm) {
-                return None;
-            }
-            (&time_and_tz[..pos], sign * (hh * 3600 + mm * 60))
-        };
-
-    let base_time = time_part.split('.').next()?;
-    let mut time_parts = base_time.split(':');
-    let hour: u64 = time_parts.next()?.parse().ok()?;
-    let min: u64 = time_parts.next()?.parse().ok()?;
-    let sec: u64 = time_parts.next()?.parse().ok()?;
-    if time_parts.next().is_some() || hour > 23 || min > 59 || sec > 59 {
-        return None;
-    }
-
-    let days = days_from_civil(year, month, day);
-    let unix =
-        days * 86400 + (hour as i64) * 3600 + (min as i64) * 60 + (sec as i64) - tz_offset_secs;
-    u64::try_from(unix).ok()
-}
-
-/// Inverse of `civil_from_days`. Howard Hinnant's algorithm.
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = (y - era * 400) as u64;
-    let m = month as u64;
-    let d = day as u64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + (doe as i64) - 719468
-}
-
-fn format_unix_utc(secs: u64) -> String {
-    let days = (secs / 86400) as i64;
-    let rem = secs % 86400;
-    let hour = rem / 3600;
-    let min = (rem % 3600) / 60;
-    let sec = rem % 60;
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}Z")
-}
-
-/// Unix epoch day 0 = 1970-01-01. Algorithm by Howard Hinnant.
-fn civil_from_days(z: i64) -> (i32, u32, u32) {
-    let z = z + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = (z - era * 146097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    (y as i32, m as u32, d as u32)
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::time::is_safe_id;
     use super::*;
-
-    #[test]
-    fn test_formats_unix_epoch() {
-        assert_eq!(format_unix_utc(0), "1970-01-01T00:00:00Z");
-        assert_eq!(format_unix_utc(1_704_067_200), "2024-01-01T00:00:00Z");
-        assert_eq!(format_unix_utc(1_704_067_261), "2024-01-01T00:01:01Z");
-        assert_eq!(
-            parse_rfc3339_unix_secs("2024-01-01T00:01:01Z"),
-            Some(1_704_067_261)
-        );
-        assert_eq!(
-            parse_rfc3339_unix_secs("2024-01-01T08:01:01+08:00"),
-            Some(1_704_067_261)
-        );
-        assert_eq!(
-            parse_rfc3339_unix_secs("2024-01-01T00:01:01.123Z"),
-            Some(1_704_067_261)
-        );
-    }
-
-    #[test]
-    fn test_source_refresh_due_and_ttl_inheritance() {
-        let mut src = NodeSource {
-            id: "src_ttl".to_string(),
-            name: "TTL".to_string(),
-            kind: SourceKind::Subscription,
-            url: Some("https://example.com/sub".to_string()),
-            content: None,
-            status: Default::default(),
-            last_updated: None,
-            last_error: None,
-            node_count: 0,
-            nodes: Vec::new(),
-            exclude_protocols: Vec::new(),
-            include_pattern: None,
-            exclude_pattern: None,
-            rename_rules: Vec::new(),
-            prefix: None,
-            custom_tags: Default::default(),
-            refresh_interval_secs: None,
-        };
-        assert_eq!(src.effective_refresh_ttl_secs(3600), Some(3600));
-        assert!(src.is_refresh_due(3600, 1_704_067_200));
-
-        // Inherits global disabled (0)
-        assert_eq!(src.effective_refresh_ttl_secs(0), None);
-        assert!(!src.is_refresh_due(0, 1_704_067_200));
-
-        // Per-source override beats global 0
-        src.refresh_interval_secs = Some(600);
-        assert_eq!(src.effective_refresh_ttl_secs(0), Some(600));
-
-        src.last_updated = Some(format_unix_utc(1_704_067_200));
-        assert!(!src.is_refresh_due(0, 1_704_067_200 + 599));
-        assert!(src.is_refresh_due(0, 1_704_067_200 + 600));
-
-        // Per-source disabled (0) beats global 3600
-        src.refresh_interval_secs = Some(0);
-        assert_eq!(src.effective_refresh_ttl_secs(3600), None);
-        assert!(!src.is_refresh_due(3600, 1_704_067_200 + 99999));
-
-        // Manual sources never auto-refresh
-        src.kind = SourceKind::Manual;
-        src.refresh_interval_secs = Some(60);
-        assert_eq!(src.effective_refresh_ttl_secs(3600), None);
-        assert!(!src.is_refresh_due(3600, 1_704_067_200 + 99999));
-    }
 
     #[test]
     fn test_validates_template_content_shape() {
         use serde_json::json;
 
         assert!(validate_template_content(&json!([])).is_err());
-        // Missing policy_groups direct entry must be rejected
         assert!(validate_template_content(&json!({})).is_err());
         assert!(
             validate_template_content(&json!({
@@ -1666,7 +944,6 @@ mod tests {
             }))
             .is_ok()
         );
-        // content.outbounds is removed (ADR 0015 / 0021)
         assert!(
             validate_template_content(&json!({
                 "policy_groups": [{ "type": "direct", "tag": "直连" }],
@@ -1674,7 +951,6 @@ mod tests {
             }))
             .is_err()
         );
-        // content.http_clients & route.default_http_client are compiler-owned
         assert!(
             validate_template_content(&json!({
                 "policy_groups": [{ "type": "direct", "tag": "直连" }],
@@ -1689,7 +965,6 @@ mod tests {
             }))
             .is_err()
         );
-        // route.rule_set is removed (ADR 0014 / 0021)
         assert!(
             validate_template_content(&json!({
                 "policy_groups": [{ "type": "direct", "tag": "直连" }],
@@ -1697,7 +972,6 @@ mod tests {
             }))
             .is_err()
         );
-        // block in policy_groups is removed (ADR 0018)
         assert!(
             validate_template_content(&json!({
                 "policy_groups": [
@@ -1716,7 +990,6 @@ mod tests {
             }))
             .is_err()
         );
-        // magic "直连" without actual direct entry must be rejected
         assert!(
             validate_template_content(&json!({
                 "policy_groups": [
@@ -1726,7 +999,6 @@ mod tests {
             }))
             .is_err()
         );
-        // selector default must exist in outbounds
         assert!(
             validate_template_content(&json!({
                 "policy_groups": [
@@ -1736,7 +1008,6 @@ mod tests {
             }))
             .is_err()
         );
-        // rule_sets http_client validation (empty detour & dangling detour)
         assert!(
             validate_template_content(&json!({
                 "policy_groups": [{ "type": "direct", "tag": "直连" }],
@@ -1774,7 +1045,6 @@ mod tests {
             }))
             .is_ok()
         );
-        // policy group with non-string target must be rejected
         assert!(
             validate_template_content(&json!({
                 "policy_groups": [
@@ -1784,7 +1054,6 @@ mod tests {
             }))
             .is_err()
         );
-        // policy group with regex pattern must be rejected
         assert!(
             validate_template_content(&json!({
                 "policy_groups": [
@@ -1794,7 +1063,6 @@ mod tests {
             }))
             .is_err()
         );
-        // policy group referencing unknown node group must be rejected
         assert!(
             validate_template_content(&json!({
                 "policy_groups": [
@@ -1804,7 +1072,6 @@ mod tests {
             }))
             .is_err()
         );
-        // tag collision between policy group and node group must be rejected
         assert!(
             validate_template_content(&json!({
                 "node_groups": [{ "type": "urltest", "tag": "hk", "outbounds": ["{(?i)hk}"] }],
@@ -1815,7 +1082,6 @@ mod tests {
             }))
             .is_err()
         );
-        // tag collision with endpoints must be rejected
         assert!(
             validate_template_content(&json!({
                 "endpoints": [{ "type": "tailscale", "tag": "ts-ep" }],
@@ -1824,7 +1090,6 @@ mod tests {
             }))
             .is_err()
         );
-        // node group type must be selector or urltest, outbounds non-empty
         assert!(
             validate_template_content(&json!({
                 "node_groups": [{ "type": "direct", "tag": "hk", "outbounds": ["{(?i)hk}"] }],
@@ -1839,7 +1104,6 @@ mod tests {
             }))
             .is_err()
         );
-        // node group with non-braced target must be rejected
         assert!(
             validate_template_content(&json!({
                 "node_groups": [{ "type": "urltest", "tag": "hk", "outbounds": ["hk-01"] }],
@@ -1847,7 +1111,6 @@ mod tests {
             }))
             .is_err()
         );
-        // node group with invalid regex pattern must be rejected
         assert!(
             validate_template_content(&json!({
                 "node_groups": [{ "type": "urltest", "tag": "hk", "outbounds": ["{[}"] }],
@@ -1855,7 +1118,6 @@ mod tests {
             }))
             .is_err()
         );
-        // node group with empty pattern must be rejected
         assert!(
             validate_template_content(&json!({
                 "node_groups": [{ "type": "urltest", "tag": "hk", "outbounds": ["{}"] }],
@@ -1863,7 +1125,6 @@ mod tests {
             }))
             .is_err()
         );
-        // valid rule_sets with multi-tag, dns, and logical route/dns references
         assert!(
             validate_template_content(&json!({
                 "policy_groups": [{ "type": "direct", "tag": "direct" }],
@@ -1910,8 +1171,6 @@ mod tests {
             }))
             .is_ok()
         );
-
-        // duplicate rule_set tag rejected
         assert!(
             validate_template_content(&json!({
                 "policy_groups": [{ "type": "direct", "tag": "direct" }],
@@ -1922,8 +1181,6 @@ mod tests {
             }))
             .is_err()
         );
-
-        // route rule (including nested logical rule) referencing undefined rule_set or outbound rejected
         assert!(
             validate_template_content(&json!({
                 "policy_groups": [{ "type": "direct", "tag": "direct" }],
@@ -1952,8 +1209,6 @@ mod tests {
             }))
             .is_err()
         );
-
-        // dns 1.14 removed fields and dangling refs rejected
         assert!(
             validate_template_content(&json!({
                 "policy_groups": [{ "type": "direct", "tag": "direct" }],
@@ -1994,8 +1249,6 @@ mod tests {
             }))
             .is_err()
         );
-
-        // inbound & experimental 1.14 removed fields rejected
         assert!(
             validate_template_content(&json!({
                 "policy_groups": [{ "type": "direct", "tag": "direct" }],
@@ -2020,308 +1273,6 @@ mod tests {
 
         assert!(!is_safe_id("../etc/passwd"));
         assert!(is_safe_id("tpl_abc-1"));
-    }
-
-    #[test]
-    fn test_node_source_backward_compatibility() {
-        let raw_json = r#"{
-            "id": "src_legacy",
-            "name": "Legacy Source",
-            "type": "subscription",
-            "url": "https://example.com/sub",
-            "status": "active",
-            "nodeCount": 2,
-            "nodes": [
-                { "tag": "HK-01", "type": "vless" },
-                { "tag": "JP-01", "type": "vmess" }
-            ]
-        }"#;
-        let source: NodeSource = serde_json::from_str(raw_json).unwrap();
-        assert!(source.exclude_protocols.is_empty());
-        assert!(source.include_pattern.is_none());
-        assert!(source.exclude_pattern.is_none());
-        assert!(source.rename_rules.is_empty());
-        assert!(source.prefix.is_none());
-        assert!(source.custom_tags.is_empty());
-        assert_eq!(source.effective_nodes().len(), 2);
-    }
-
-    #[test]
-    fn test_validate_filter_regex() {
-        assert!(validate_filter_regex("").is_ok());
-        assert!(validate_filter_regex("(?i)(港|hk)").is_ok());
-        assert!(validate_filter_regex("(hk").is_err());
-        // Lookaround rejected
-        assert!(validate_filter_regex("^(?!.*(官网)).*").is_err());
-        assert!(validate_filter_regex("(?=.*hk)").is_err());
-        // Backreference rejected
-        assert!(validate_filter_regex(r"(a)\1").is_err());
-    }
-
-    #[test]
-    fn test_node_filtering_priority() {
-        let source = NodeSource {
-            id: "src_test".to_string(),
-            name: "Test".to_string(),
-            kind: SourceKind::Manual,
-            url: None,
-            content: None,
-            status: Default::default(),
-            last_updated: None,
-            last_error: None,
-            node_count: 4,
-            nodes: vec![
-                serde_json::json!({ "tag": "HK-01 [官网]", "type": "vmess" }),
-                serde_json::json!({ "tag": "JP-01", "type": "trojan" }),
-                serde_json::json!({ "tag": "HK-02 [官网]", "type": "vless" }),
-                serde_json::json!({ "tag": "HK-03 专线", "type": "vless" }),
-            ],
-            exclude_protocols: vec!["vmess".to_string()],
-            include_pattern: Some("(?i)hk".to_string()),
-            exclude_pattern: Some("(?i)官网".to_string()),
-            rename_rules: Vec::new(),
-            prefix: None,
-            custom_tags: Default::default(),
-            refresh_interval_secs: None,
-        };
-        // 1. HK-01 [官网] (vmess): matches exclude_pattern AND matches include, but vmess is blacklisted!
-        assert_eq!(
-            source.classify_node(&source.nodes[0]),
-            Some(FilterReason::ProtocolBlacklisted)
-        );
-        // 2. JP-01 (trojan): not in blacklist, but tag doesn't match "hk"
-        assert_eq!(
-            source.classify_node(&source.nodes[1]),
-            Some(FilterReason::UnmatchedInclude)
-        );
-        // 3. HK-02 [官网] (vless): matches "hk", but contains "官网"
-        assert_eq!(
-            source.classify_node(&source.nodes[2]),
-            Some(FilterReason::MatchedExclude)
-        );
-        // 4. HK-03 专线 (vless): passes all
-        assert_eq!(source.classify_node(&source.nodes[3]), None);
-
-        let effective = source.effective_nodes();
-        assert_eq!(effective.len(), 1);
-        assert_eq!(effective[0]["tag"], "HK-03 专线");
-        assert_eq!(source.effective_node_count(), 1);
-    }
-
-    #[test]
-    fn test_validate_rename_regex() {
-        assert!(validate_rename_regex("(?i)hk").is_ok());
-        assert!(validate_rename_regex("(hk").is_err());
-        assert!(validate_rename_regex("").is_err());
-        assert!(validate_rename_regex("   ").is_err());
-        assert!(validate_rename_regex("(?i)").is_err());
-        // Lookaround rejected by regex crate
-        assert!(validate_rename_regex("^(?!.*(官网)).*").is_err());
-        // Backreference rejected
-        assert!(validate_rename_regex(r"(a)\1").is_err());
-    }
-
-    #[test]
-    fn test_pipeline_order_filter_rename_prefix_disambiguate() {
-        let source = NodeSource {
-            id: "src_pipeline".to_string(),
-            name: "Pipeline Test".to_string(),
-            kind: SourceKind::Manual,
-            url: None,
-            content: None,
-            status: Default::default(),
-            last_updated: None,
-            last_error: None,
-            node_count: 5,
-            nodes: vec![
-                serde_json::json!({ "tag": "HK-01 [官网]", "type": "vmess", "server": "1.1.1.1" }), // filtered by protocol
-                serde_json::json!({ "tag": "JP-01", "type": "vless", "server": "2.2.2.2" }), // filtered by include pattern
-                serde_json::json!({ "tag": "HK-01", "type": "vless", "server": "3.3.3.3" }), // passes filter
-                serde_json::json!({ "tag": "HK-02", "type": "vless", "server": "4.4.4.4" }), // passes filter
-                serde_json::json!({ "tag": "HK-03", "type": "vless", "server": "5.5.5.5" }), // passes filter
-            ],
-            exclude_protocols: vec!["vmess".to_string()],
-            include_pattern: Some("(?i)hk".to_string()),
-            exclude_pattern: None,
-            rename_rules: vec![
-                // 1. Rename all HK-\d+ to "香港"
-                RenameRule {
-                    pattern: r"(?i)hk-\d+".to_string(),
-                    replacement: "香港".to_string(),
-                },
-                // 2. Empty replacement check: this rule tries to blank out the string, must fall back!
-                RenameRule {
-                    pattern: ".*".to_string(),
-                    replacement: "   ".to_string(),
-                },
-            ],
-            // Prefix with trailing space
-            prefix: Some("[主力] ".to_string()),
-            custom_tags: Default::default(),
-            refresh_interval_secs: None,
-        };
-
-        let effective = source.effective_nodes();
-        assert_eq!(effective.len(), 3);
-
-        // Verification of Step 1 (rename to "香港"), Step 2 (prefix "[主力] "), and Step 3 (disambiguate -2, -3)
-        assert_eq!(effective[0]["tag"], "[主力] 香港");
-        assert_eq!(effective[1]["tag"], "[主力] 香港-2");
-        assert_eq!(effective[2]["tag"], "[主力] 香港-3");
-
-        // Raw nodes must remain untouched
-        assert_eq!(source.nodes[2]["tag"], "HK-01");
-        assert_eq!(source.nodes[3]["tag"], "HK-02");
-        assert_eq!(source.nodes[4]["tag"], "HK-03");
-    }
-
-    #[test]
-    fn test_pipeline_disambiguation_with_existing_suffix() {
-        let source = NodeSource {
-            id: "src_collision".to_string(),
-            name: "Collision Test".to_string(),
-            kind: SourceKind::Manual,
-            url: None,
-            content: None,
-            status: Default::default(),
-            last_updated: None,
-            last_error: None,
-            node_count: 3,
-            nodes: vec![
-                serde_json::json!({ "tag": "HK", "type": "vless" }),
-                serde_json::json!({ "tag": "HK-2", "type": "vless" }),
-                serde_json::json!({ "tag": "HK", "type": "vless" }),
-            ],
-            exclude_protocols: Vec::new(),
-            include_pattern: None,
-            exclude_pattern: None,
-            rename_rules: Vec::new(),
-            prefix: None,
-            custom_tags: Default::default(),
-            refresh_interval_secs: None,
-        };
-
-        let effective = source.effective_nodes();
-        assert_eq!(effective.len(), 3);
-        // Node 0 -> "HK"
-        // Node 1 -> "HK-2"
-        // Node 2 -> "HK" duplicate, attempts "HK-2" (already used), advances to "HK-3"
-        assert_eq!(effective[0]["tag"], "HK");
-        assert_eq!(effective[1]["tag"], "HK-2");
-        assert_eq!(effective[2]["tag"], "HK-3");
-    }
-
-    #[test]
-    fn test_capture_group_replacement() {
-        let source = NodeSource {
-            id: "src_cg".to_string(),
-            name: "Capture Group".to_string(),
-            kind: SourceKind::Manual,
-            url: None,
-            content: None,
-            status: Default::default(),
-            last_updated: None,
-            last_error: None,
-            node_count: 2,
-            nodes: vec![
-                serde_json::json!({ "tag": "HK 01", "type": "vless" }),
-                serde_json::json!({ "tag": "US - 05", "type": "vless" }),
-            ],
-            exclude_protocols: Vec::new(),
-            include_pattern: None,
-            exclude_pattern: None,
-            rename_rules: vec![RenameRule {
-                pattern: r"(?i)([a-z]+)\s*[-]?\s*(\d+)".to_string(),
-                replacement: "[$1] #$2".to_string(),
-            }],
-            prefix: Some("Node: ".to_string()),
-            custom_tags: Default::default(),
-            refresh_interval_secs: None,
-        };
-
-        let effective = source.effective_nodes();
-        assert_eq!(effective.len(), 2);
-        assert_eq!(effective[0]["tag"], "Node: [HK] #01");
-        assert_eq!(effective[1]["tag"], "Node: [US] #05");
-    }
-
-    #[test]
-    fn test_single_node_custom_rename_overrides_batch_regex() {
-        let mut custom_tags = std::collections::BTreeMap::new();
-        custom_tags.insert("HK-01".to_string(), "香港专线 A".to_string());
-        custom_tags.insert("HK-03".to_string(), "   ".to_string()); // blank, should fall back
-        custom_tags.insert("Unmatched-Tag".to_string(), "无效节点名".to_string()); // unmatched, retained without error
-
-        let source = NodeSource {
-            id: "src_custom_rename".to_string(),
-            name: "Custom Rename Test".to_string(),
-            kind: SourceKind::Manual,
-            url: None,
-            content: None,
-            status: Default::default(),
-            last_updated: None,
-            last_error: None,
-            node_count: 3,
-            nodes: vec![
-                serde_json::json!({ "tag": "HK-01", "type": "vless" }),
-                serde_json::json!({ "tag": "HK-02", "type": "vless" }),
-                serde_json::json!({ "tag": "HK-03", "type": "vless" }),
-            ],
-            exclude_protocols: Vec::new(),
-            include_pattern: None,
-            exclude_pattern: None,
-            rename_rules: vec![RenameRule {
-                pattern: r"(?i)hk-(\d+)".to_string(),
-                replacement: "香港 $1".to_string(),
-            }],
-            prefix: Some("[主力] ".to_string()),
-            custom_tags,
-            refresh_interval_secs: None,
-        };
-
-        let effective = source.effective_nodes();
-        assert_eq!(effective.len(), 3);
-        // Node 1: custom override "香港专线 A" beats batch replace "香港 01", then prefix added
-        assert_eq!(effective[0]["tag"], "[主力] 香港专线 A");
-        // Node 2: no custom override, uses batch replace "香港 02", then prefix added
-        assert_eq!(effective[1]["tag"], "[主力] 香港 02");
-        // Node 3: blank custom override falls back to batch replace "香港 03", then prefix added
-        assert_eq!(effective[2]["tag"], "[主力] 香港 03");
-    }
-
-    #[test]
-    fn test_single_node_custom_rename_disambiguation() {
-        let mut custom_tags = std::collections::BTreeMap::new();
-        custom_tags.insert("HK-01".to_string(), "香港".to_string());
-        custom_tags.insert("HK-02".to_string(), "香港".to_string());
-
-        let source = NodeSource {
-            id: "src_custom_collision".to_string(),
-            name: "Custom Collision".to_string(),
-            kind: SourceKind::Manual,
-            url: None,
-            content: None,
-            status: Default::default(),
-            last_updated: None,
-            last_error: None,
-            node_count: 2,
-            nodes: vec![
-                serde_json::json!({ "tag": "HK-01", "type": "vless" }),
-                serde_json::json!({ "tag": "HK-02", "type": "vless" }),
-            ],
-            exclude_protocols: Vec::new(),
-            include_pattern: None,
-            exclude_pattern: None,
-            rename_rules: Vec::new(),
-            prefix: Some("Node: ".to_string()),
-            custom_tags,
-            refresh_interval_secs: None,
-        };
-
-        let effective = source.effective_nodes();
-        assert_eq!(effective.len(), 2);
-        assert_eq!(effective[0]["tag"], "Node: 香港");
-        assert_eq!(effective[1]["tag"], "Node: 香港-2");
     }
 
     #[test]
@@ -2496,49 +1447,5 @@ mod tests {
             }
         });
         assert!(validate_template_content(&valid).is_ok());
-    }
-
-    #[test]
-    fn test_overlay_validation_and_synthesis_whole_modules() {
-        let base = serde_json::json!({
-            "log": { "level": "warn", "timestamp": true },
-            "inbounds": [{ "type": "tun", "tag": "tun-in" }],
-            "endpoints": [{ "type": "tailscale", "tag": "ts-ep" }],
-            "ntp": { "enabled": true, "server": "time.apple.com" },
-            "policy_groups": [
-                { "type": "direct", "tag": "直连" },
-                { "type": "selector", "tag": "默认", "outbounds": ["直连"] }
-            ],
-            "route": { "final": "默认" }
-        });
-
-        let mut modules = BTreeMap::new();
-        modules.insert("inbounds".to_string(), serde_json::json!([]));
-        modules.insert("endpoints".to_string(), serde_json::json!([]));
-        modules.insert("log".to_string(), serde_json::json!({ "level": "info" }));
-        modules.insert("ntp".to_string(), Value::Null);
-        let overlay = TemplateOverlay { modules };
-        assert!(validate_template_overlay(&overlay).is_ok());
-
-        let synthesized = synthesize_template_content(&base, &overlay);
-        assert_eq!(synthesized["inbounds"], serde_json::json!([]));
-        assert_eq!(synthesized["endpoints"], serde_json::json!([]));
-        assert_eq!(synthesized["log"], serde_json::json!({ "level": "info" }));
-        assert!(synthesized.get("ntp").is_none());
-        assert_eq!(synthesized["route"]["final"], "默认");
-        assert!(validate_template_content(&synthesized).is_ok());
-
-        let mut bad_module = BTreeMap::new();
-        bad_module.insert("route".to_string(), serde_json::json!({}));
-        assert!(
-            validate_template_overlay(&TemplateOverlay {
-                modules: bad_module
-            })
-            .is_err()
-        );
-
-        let mut bad_type = BTreeMap::new();
-        bad_type.insert("inbounds".to_string(), serde_json::json!({}));
-        assert!(validate_template_overlay(&TemplateOverlay { modules: bad_type }).is_err());
     }
 }

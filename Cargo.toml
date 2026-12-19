@@ -39,3 +39,7 @@ getrandom = "0.4.3"
 
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

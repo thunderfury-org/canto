@@ -10,8 +10,9 @@ import TemplateEditor from '../src/views/TemplateEditor.svelte';
 import TemplateCardGrid from '../src/components/TemplateCardGrid.svelte';
 import InboundEditor from '../src/views/InboundEditor.svelte';
 import ExperimentalEditor from '../src/views/ExperimentalEditor.svelte';
-import { adoptTemplate, createTemplateSession } from '../src/data/templateDraft.js';
+import { createTemplateSession } from '../src/data/templateDraft.js';
 import { store } from '../src/data/store.svelte.js';
+import { seedStoreTemplates } from './helpers.js';
 
 afterEach(() => {
   cleanup();
@@ -236,37 +237,43 @@ describe('TagRenameInput and TemplateEditor cascade rename', () => {
   });
 
   it('cascades policy group rename across route/dns references and shows sync notice', async () => {
-    store.isAuthenticated = true;
-    store.templatesLoaded = true;
-    store.templateSubTab = 'policy_groups';
-    store.templates = [
-      {
-        id: 'tpl_cascade_1',
-        name: '联动测试模板',
-        description: '',
-        updatedAt: '2026-12-09T00:00:00Z',
-        content: {
-          node_groups: [{ tag: '香港节点', type: 'urltest', outbounds: ['{hk}'] }],
-          policy_groups: [
-            { tag: '直连', type: 'direct' },
-            { tag: 'AI', type: 'selector', outbounds: ['香港节点', '直连'], default: '香港节点' },
-          ],
-          rule_sets: [{ type: 'remote', tag: ['ai'], url: 'https://example.com/{tag}.srs' }],
-          route: {
-            final: 'AI',
-            rules: [{ rule_set: ['ai'], outbound: 'AI' }],
+    seedStoreTemplates(
+      store,
+      [
+        {
+          id: 'tpl_cascade_1',
+          name: '联动测试模板',
+          description: '',
+          updatedAt: '2026-12-09T00:00:00Z',
+          content: {
+            node_groups: [{ tag: '香港节点', type: 'urltest', outbounds: ['{hk}'] }],
+            policy_groups: [
+              { tag: '直连', type: 'direct' },
+              {
+                tag: 'AI',
+                type: 'selector',
+                outbounds: ['香港节点', '直连'],
+                default: '香港节点',
+              },
+            ],
+            rule_sets: [{ type: 'remote', tag: ['ai'], url: 'https://example.com/{tag}.srs' }],
+            route: {
+              final: 'AI',
+              rules: [{ rule_set: ['ai'], outbound: 'AI' }],
+            },
+            dns: {
+              final: 'dns_ai',
+              servers: [{ tag: 'dns_ai', type: 'https', server: '1.1.1.1', detour: 'AI' }],
+              rules: [],
+            },
+            inbounds: [],
+            endpoints: [],
           },
-          dns: {
-            final: 'dns_ai',
-            servers: [{ tag: 'dns_ai', type: 'https', server: '1.1.1.1', detour: 'AI' }],
-            rules: [],
-          },
-          inbounds: [],
-          endpoints: [],
         },
-      },
-    ];
-    store.selectedTemplateId = 'tpl_cascade_1';
+      ],
+      'tpl_cascade_1',
+      'policy_groups',
+    );
 
     vi.stubGlobal(
       'fetch',
@@ -457,12 +464,7 @@ describe('Template Inheritance UI (#81)', () => {
 
   it('shows read-only lock banner on inherited sub-tabs, supports base navigation and detach with ConfirmModal', async () => {
     const { base, derived } = makeBaseAndDerived();
-    store.isAuthenticated = true;
-    store.templatesLoaded = true;
-    store.templates = [base, derived];
-    store.templateSession = store.templateSession;
-    store.selectedTemplateId = 'tpl_child';
-    store.templateSubTab = 'node_groups';
+    seedStoreTemplates(store, [base, derived], 'tpl_child', 'node_groups');
 
     let detachCalled = false;
     const materialized = {
@@ -525,12 +527,7 @@ describe('Template Inheritance UI (#81)', () => {
     derived.overlay = { modules: {} };
     derived.content = JSON.parse(JSON.stringify(base.content));
 
-    store.isAuthenticated = true;
-    store.templatesLoaded = true;
-    store.templates = [base, derived];
-    store.templateSession = adoptTemplate(adoptTemplate(createTemplateSession(), base), derived);
-    store.selectedTemplateId = 'tpl_child';
-    store.templateSubTab = 'inbounds';
+    seedStoreTemplates(store, [base, derived], 'tpl_child', 'inbounds');
 
     let savedBody = null;
     vi.stubGlobal(
