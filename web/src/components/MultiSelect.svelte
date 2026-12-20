@@ -9,6 +9,7 @@
     selected = $bindable([]),
     placeholder = '选择节点分组…',
     ariaLabel = '',
+    disabled = false,
     onChange = () => {},
   } = $props();
 
@@ -56,6 +57,7 @@
   }
 
   function toggleOpen(e) {
+    if (disabled) return;
     e.stopPropagation();
     if (!isOpen) {
       window.dispatchEvent(new CustomEvent('close-multiselect', { detail: { id: instanceId } }));
@@ -101,6 +103,7 @@
   });
 
   function toggleOption(val, e) {
+    if (disabled) return;
     if (e) e.stopPropagation();
     let next;
     if (selected.includes(val)) {
@@ -132,6 +135,7 @@
   }
 
   function removeSingleTag(val, e) {
+    if (disabled) return;
     e.stopPropagation();
     selected = selected.filter((item) => item !== val);
     onChange(selected);
@@ -147,12 +151,15 @@
       {#if !selected || selected.length === 0}
         <button
           type="button"
+          {disabled}
           onclick={toggleOpen}
           aria-expanded={isOpen}
           aria-haspopup="listbox"
           aria-controls="multiselect-list-{instanceId}"
           aria-label={ariaLabel || undefined}
-          class="w-full text-left text-xs text-slate-500 select-none py-0.5 bg-transparent border-0 cursor-pointer"
+          class="w-full text-left text-xs text-slate-500 select-none py-0.5 bg-transparent border-0 {disabled
+            ? 'cursor-not-allowed opacity-60'
+            : 'cursor-pointer'}"
         >
           {placeholder}
         </button>
@@ -166,15 +173,17 @@
                 ? 'text-emerald-700 font-semibold'
                 : 'text-slate-800'}">{item}</span
             >
-            <button
-              type="button"
-              onclick={(e) => removeSingleTag(item, e)}
-              class="text-slate-500 hover:text-rose-700 font-bold leading-none cursor-pointer bg-transparent border-0 p-0 ml-0.5"
-              title="移除此分组"
-              aria-label="移除 {item}"
-            >
-              <span aria-hidden="true">&times;</span>
-            </button>
+            {#if !disabled}
+              <button
+                type="button"
+                onclick={(e) => removeSingleTag(item, e)}
+                class="text-slate-500 hover:text-rose-700 font-bold leading-none cursor-pointer bg-transparent border-0 p-0 ml-0.5"
+                title="移除此分组"
+                aria-label="移除 {item}"
+              >
+                <span aria-hidden="true">&times;</span>
+              </button>
+            {/if}
           </span>
         {/each}
       {/if}
@@ -182,6 +191,7 @@
 
     <button
       type="button"
+      {disabled}
       onclick={toggleOpen}
       aria-expanded={isOpen}
       aria-haspopup="listbox"
@@ -191,7 +201,7 @@
         : isOpen
           ? '收起选项列表'
           : '展开选项列表'}
-      class="flex items-center gap-1.5 shrink-0 ml-1 mt-0.5 text-slate-500 hover:text-slate-700 bg-transparent border-0 p-0.5 rounded cursor-pointer"
+      class="flex items-center gap-1.5 shrink-0 ml-1 mt-0.5 text-slate-500 hover:text-slate-700 bg-transparent border-0 p-0.5 rounded disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
     >
       {#if selected && selected.length > 0}
         <span

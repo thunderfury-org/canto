@@ -1,7 +1,7 @@
 pub use super::api_templates::{
-    CreateTemplateRequest, DerivedTemplateUpdateRequest, DetachTemplateRequest,
-    PreviewTemplateRequest, UpdateTemplateRequest, create_template, delete_template,
-    detach_template, get_template, list_templates, preview_template, update_template,
+    CreateTemplateRequest, DetachTemplateRequest, PreviewTemplateRequest, UpdateTemplateRequest,
+    create_template, delete_template, detach_template, get_template, list_templates,
+    preview_template, update_template,
 };
 use crate::web::state::WebState;
 use crate::web::studio::compiler::CompileError;

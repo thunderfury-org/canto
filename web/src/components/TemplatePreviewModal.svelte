@@ -1,8 +1,16 @@
 <script>
+  import { untrack } from 'svelte';
   import { store } from '../data/store.svelte.js';
+  import { baseTemplateOf, isDerivedTemplate } from '../data/templateOverlay.js';
   import X from 'lucide-svelte/icons/x';
 
   let { open = $bindable(false), templateId = null, isDirty = false } = $props();
+
+  let currentTpl = $derived(store.templates.find((t) => t.id === templateId) || null);
+  let baseTpl = $derived(
+    isDerivedTemplate(currentTpl) ? baseTemplateOf(currentTpl, store.templates) : null,
+  );
+  let isBaseDirty = $derived(Boolean(baseTpl && store.isTemplateDirty(baseTpl.id)));
 
   let dialogEl = $state(null);
   let prevFocus = null;
@@ -12,26 +20,37 @@
   let error = $state('');
   let result = $state(null);
 
+  let wasOpen = false;
+
   $effect(() => {
     if (open) {
-      prevFocus = document.activeElement;
-      sourceIds = store.sources.map((s) => s.id);
-      error = '';
-      result = null;
       if (dialogEl && typeof dialogEl.showModal === 'function' && !dialogEl.open) {
         dialogEl.showModal();
       }
-      void runPreview();
+      if (!wasOpen) {
+        wasOpen = true;
+        untrack(() => {
+          prevFocus = document.activeElement;
+          const initialSourceIds = store.sources.map((s) => s.id);
+          sourceIds = initialSourceIds;
+          error = '';
+          result = null;
+          void runPreview(initialSourceIds);
+        });
+      }
     } else {
+      wasOpen = false;
       if (dialogEl && typeof dialogEl.close === 'function' && dialogEl.open) {
         dialogEl.close();
       }
-      if (prevFocus && 'focus' in prevFocus && typeof prevFocus.focus === 'function') {
-        try {
-          prevFocus.focus();
-        } catch {}
-        prevFocus = null;
-      }
+      untrack(() => {
+        if (prevFocus && 'focus' in prevFocus && typeof prevFocus.focus === 'function') {
+          try {
+            prevFocus.focus();
+          } catch {}
+          prevFocus = null;
+        }
+      });
     }
   });
 
@@ -43,12 +62,12 @@
     }
   }
 
-  async function runPreview() {
+  async function runPreview(selectedIds = sourceIds) {
     if (!templateId) return;
     loading = true;
     error = '';
     try {
-      result = await store.previewTemplate(templateId, sourceIds, { check });
+      result = await store.previewTemplate(templateId, selectedIds, { check });
     } catch (err) {
       error = err.message || String(err);
     } finally {
@@ -92,9 +111,17 @@
       </div>
 
       <div class="p-4 space-y-3 overflow-y-auto flex-1 text-xs">
-        {#if isDirty}
+        {#if isDirty || isBaseDirty}
           <div class="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-amber-700">
-            当前正在预览未保存草稿内容；如存在本地校验错误请先修复，持久化请点击页头「保存」。
+            {#if isBaseDirty && isDirty}
+              当前正在预览未保存草稿（含基础模板「{baseTpl?.name ||
+                baseTpl?.id}」与本派生模板的未保存修改）；持久化请点击页头「保存」。
+            {:else if isBaseDirty}
+              当前正在基于基础模板「{baseTpl?.name ||
+                baseTpl?.id}」未保存草稿实时预览合成效果；持久化请先保存基础模板。
+            {:else}
+              当前正在预览未保存草稿内容；如存在本地校验错误请先修复，持久化请点击页头「保存」。
+            {/if}
           </div>
         {/if}
 
@@ -129,7 +156,12 @@
             {/if}
           </div>
           <div class="flex justify-end">
-            <button type="button" onclick={runPreview} disabled={loading} class="btn btn-secondary">
+            <button
+              type="button"
+              onclick={() => runPreview()}
+              disabled={loading}
+              class="btn btn-secondary"
+            >
               {loading ? '编译中…' : '重新编译预览'}
             </button>
           </div>

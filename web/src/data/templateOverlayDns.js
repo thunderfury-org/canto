@@ -1,4 +1,4 @@
-import { cloneJson } from './jsonUtils.js';
+import { cloneJson, isPlainObject } from './jsonUtils.js';
 
 export const DNS_OVERRIDE_SCALARS = [
   'strategy',
@@ -11,10 +11,6 @@ export const DNS_OVERRIDE_SCALARS = [
 ];
 
 const DNS_OVERRIDE_SET = new Set(DNS_OVERRIDE_SCALARS);
-
-function isPlainObject(value) {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
-}
 
 export function canonicalizeJson(value) {
   if (Array.isArray(value)) {

@@ -30,6 +30,7 @@
   let {
     nodeGroups = [],
     allAvailableTags = [],
+    readonly = false,
     onAdd = () => {},
     onUpdate = () => {},
     onUpdateField = null,
@@ -51,7 +52,7 @@
   let showAllNodes = $state(false);
   let isPresetOpen = $state(false);
 
-  let dragDisabled = $derived(Boolean(nodeGroupSearch.trim()));
+  let dragDisabled = $derived(readonly || Boolean(nodeGroupSearch.trim()));
 
   let editingEntry = $derived.by(() => {
     if (!editingKey) return null;
@@ -83,6 +84,7 @@
   }
 
   function patchGroup(idx, patch) {
+    if (readonly) return;
     if (onUpdateField) {
       onUpdateField(idx, patch);
     } else if (nodeGroups[idx]) {
@@ -130,6 +132,7 @@
   }
 
   function handleAdd() {
+    if (readonly) return;
     const added = onAdd();
     if (added && typeof added === 'object') {
       const key = nodeGroupKeyTracker.keyForNewItem(added);
@@ -138,11 +141,13 @@
   }
 
   function handleMove(fromIdx, toIdx) {
+    if (readonly) return;
     nodeGroupKeyTracker.noteMove(fromIdx, toIdx);
     onMove(fromIdx, toIdx);
   }
 
   function handleRemove(idx) {
+    if (readonly) return;
     const removedKey = nodeGroupKeys[idx];
     nodeGroupKeyTracker.noteRemove(idx);
     if (editingKey === removedKey) {
@@ -208,12 +213,21 @@
       <h3 class="text-sm font-semibold text-slate-800 flex items-center gap-1.5">
         <Layers size={15} class="text-slate-500" aria-hidden="true" />
         <span>节点分组 (Node Groups)</span>
+        {#if readonly}
+          <span
+            class="text-[10px] font-medium px-1.5 py-0.5 rounded border bg-slate-100 border-slate-200 text-slate-600"
+          >
+            继承
+          </span>
+        {/if}
       </h3>
       <span class="text-xs text-slate-500"
-        >通过正则表达式从节点源筛选并聚合代理节点，点击任意行在右侧抽屉中编辑规则与预览命中</span
+        >{readonly
+          ? '只读继承自基础模板，可搜索或点击任意行在右侧抽屉中查看配置与命中节点预览'
+          : '通过正则表达式从节点源筛选并聚合代理节点，点击任意行在右侧抽屉中编辑规则与预览命中'}</span
       >
     </div>
-    <button type="button" onclick={handleAdd} class="btn btn-primary shrink-0">
+    <button type="button" disabled={readonly} onclick={handleAdd} class="btn btn-primary shrink-0">
       <Plus size={13} aria-hidden="true" />
       <span>添加节点分组</span>
     </button>
@@ -299,7 +313,7 @@
         icon={Layers}
         title="还没有节点分组"
         description="通过正则表达式从节点源筛选并聚合节点，支持自动测速优选与手动选择。"
-        actionLabel="添加节点分组"
+        actionLabel={readonly ? '' : '添加节点分组'}
         onAction={handleAdd}
       />
     {/if}
@@ -446,32 +460,40 @@
             <div class="w-10 flex items-center justify-end shrink-0">
               <ActionMenu
                 ariaLabel="操作节点分组 {group.tag || originalIndex + 1}"
-                items={[
-                  {
-                    label: '编辑分组',
-                    icon: Pencil,
-                    onclick: () => openEdit(key),
-                  },
-                  {
-                    label: '上移',
-                    icon: ArrowUp,
-                    disabled: originalIndex === 0,
-                    onclick: () => handleMove(originalIndex, originalIndex - 1),
-                  },
-                  {
-                    label: '下移',
-                    icon: ArrowDown,
-                    disabled: originalIndex === nodeGroups.length - 1,
-                    onclick: () => handleMove(originalIndex, originalIndex + 1),
-                  },
-                  {
-                    label: '删除分组',
-                    icon: Trash2,
-                    danger: true,
-                    dividerBefore: true,
-                    onclick: () => handleRemove(originalIndex),
-                  },
-                ]}
+                items={readonly
+                  ? [
+                      {
+                        label: '查看详情',
+                        icon: Pencil,
+                        onclick: () => openEdit(key),
+                      },
+                    ]
+                  : [
+                      {
+                        label: '编辑分组',
+                        icon: Pencil,
+                        onclick: () => openEdit(key),
+                      },
+                      {
+                        label: '上移',
+                        icon: ArrowUp,
+                        disabled: originalIndex === 0,
+                        onclick: () => handleMove(originalIndex, originalIndex - 1),
+                      },
+                      {
+                        label: '下移',
+                        icon: ArrowDown,
+                        disabled: originalIndex === nodeGroups.length - 1,
+                        onclick: () => handleMove(originalIndex, originalIndex + 1),
+                      },
+                      {
+                        label: '删除分组',
+                        icon: Trash2,
+                        danger: true,
+                        dividerBefore: true,
+                        onclick: () => handleRemove(originalIndex),
+                      },
+                    ]}
               />
             </div>
           </div>
@@ -490,7 +512,8 @@
   {@const matchedNodes = editingEntry.matchedNodes}
   {@const isValidRegex = editingEntry.isValidRegex}
   <Drawer
-    title="编辑节点分组 {String(index + 1).padStart(2, '0')} · {group.tag || '未命名'}"
+    title="{readonly ? '查看' : '编辑'}节点分组 {String(index + 1).padStart(2, '0')} · {group.tag ||
+      '未命名'}"
     widthClass="w-full sm:w-[32rem] sm:max-w-[calc(100vw-1rem)]"
     onclose={closeEdit}
   >
@@ -509,6 +532,7 @@
             ariaLabel="分组名称"
             placeholder="分组名称，如：香港节点…"
             inputClass="field w-full px-2.5 py-1.5 text-xs font-mono font-semibold"
+            disabled={readonly}
             validate={validateTag ? (nextTag) => validateTag(index, nextTag) : null}
             onCommit={(nextTag) =>
               onRenameTag
@@ -524,9 +548,10 @@
           <select
             id="drawer-ng-type"
             name="nodeGroupType-{index}"
+            disabled={readonly}
             value={group.type ?? 'urltest'}
             onchange={(e) => patchGroup(index, { type: e.currentTarget.value })}
-            class="field w-full px-2.5 py-1.5 text-xs font-mono font-semibold cursor-pointer"
+            class="field w-full px-2.5 py-1.5 text-xs font-mono font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
           >
             <option value="urltest">urltest（自动测速）</option>
             <option value="selector">selector（手动选择）</option>
@@ -548,6 +573,7 @@
               name="nodeGroupTolerance-{index}"
               inputmode="numeric"
               autocomplete="off"
+              disabled={readonly}
               value={group.tolerance ?? ''}
               oninput={(e) => patchGroup(index, { tolerance: e.currentTarget.value })}
               placeholder="50…"
@@ -561,6 +587,7 @@
               name="nodeGroupInterval-{index}"
               autocomplete="off"
               spellcheck="false"
+              disabled={readonly}
               value={group.interval ?? ''}
               oninput={(e) => patchGroup(index, { interval: e.currentTarget.value })}
               placeholder="3m…"
@@ -574,6 +601,7 @@
               name="nodeGroupIdleTimeout-{index}"
               autocomplete="off"
               spellcheck="false"
+              disabled={readonly}
               value={group.idle_timeout ?? ''}
               oninput={(e) => patchGroup(index, { idle_timeout: e.currentTarget.value })}
               placeholder="30m（可选）…"
@@ -588,6 +616,7 @@
             name="nodeGroupUrl-{index}"
             autocomplete="off"
             spellcheck="false"
+            disabled={readonly}
             value={group.url ?? ''}
             oninput={(e) => patchGroup(index, { url: e.currentTarget.value })}
             placeholder="https://www.gstatic.com/generate_204（可选）…"
@@ -602,6 +631,7 @@
             name="nodeGroupDefault-{index}"
             autocomplete="off"
             spellcheck="false"
+            disabled={readonly}
             value={group.default ?? ''}
             oninput={(e) => patchGroup(index, { default: e.currentTarget.value })}
             placeholder="留空则取首个命中节点…"
@@ -614,6 +644,7 @@
         <input
           type="checkbox"
           name="nodeGroupInterrupt-{index}"
+          disabled={readonly}
           checked={Boolean(group.interrupt_exist_connections)}
           onchange={(e) =>
             patchGroup(index, { interrupt_exist_connections: e.currentTarget.checked })}
@@ -633,10 +664,11 @@
         <div class="relative">
           <button
             type="button"
+            disabled={readonly}
             onclick={() => (isPresetOpen = !isPresetOpen)}
             aria-expanded={isPresetOpen}
             aria-haspopup="menu"
-            class="flex items-center gap-1 text-[11px] text-slate-700 hover:text-slate-900 font-medium px-2 py-0.5 rounded hover:bg-slate-100 transition-colors cursor-pointer"
+            class="flex items-center gap-1 text-[11px] text-slate-700 hover:text-slate-900 font-medium px-2 py-0.5 rounded hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Sparkles size={11} aria-hidden="true" />
             <span>常用预设</span>
@@ -699,8 +731,11 @@
         type="text"
         autocomplete="off"
         spellcheck="false"
+        disabled={readonly}
         value={currentPattern}
-        oninput={(e) => onUpdatePattern(index, e.currentTarget.value)}
+        oninput={(e) => {
+          if (!readonly) onUpdatePattern(index, e.currentTarget.value);
+        }}
         placeholder="例如：港|hk 或 .*…"
         class="field w-full px-3 py-1.5 text-xs font-mono {isValidRegex
           ? 'border-slate-200 text-slate-800'
@@ -754,10 +789,14 @@
       <div
         class="px-6 py-4 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3 shrink-0"
       >
-        <span class="text-[11px] text-amber-700">
-          修改已实时写入当前模板草稿，请点击页头「保存」持久化
+        <span class="text-[11px] {readonly ? 'text-slate-500' : 'text-amber-700'}">
+          {readonly
+            ? '只读继承自基础模板；如需修改请点击「查看基础模板」或先脱离继承'
+            : '修改已实时写入当前模板草稿，请点击页头「保存」持久化'}
         </span>
-        <button type="button" onclick={closeEdit} class="btn btn-primary shrink-0"> 完成 </button>
+        <button type="button" onclick={closeEdit} class="btn btn-primary shrink-0">
+          {readonly ? '关闭' : '完成'}
+        </button>
       </div>
     {/snippet}
   </Drawer>

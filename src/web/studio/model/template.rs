@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
 
 pub const WHOLE_OVERRIDE_MODULES: &[&str] = &[
@@ -445,6 +445,23 @@ fn apply_dns_servers_overlay(
     }
 }
 
+fn apply_scalar_overlay(
+    target: &mut Map<String, Value>,
+    scalars: &BTreeMap<String, Value>,
+    allowed_keys: &[&str],
+) {
+    for (key, val) in scalars {
+        if !allowed_keys.contains(&key.as_str()) {
+            continue;
+        }
+        if val.is_null() {
+            target.remove(key);
+        } else {
+            target.insert(key.clone(), val.clone());
+        }
+    }
+}
+
 pub fn synthesize_template_content(base_content: &Value, overlay: &TemplateOverlay) -> Value {
     let mut map = base_content.as_object().cloned().unwrap_or_default();
     for (key, val) in &overlay.modules {
@@ -468,17 +485,11 @@ pub fn synthesize_template_content(base_content: &Value, overlay: &TemplateOverl
             .cloned()
             .unwrap_or_default();
 
-        for (key, val) in &route_overlay.scalars {
-            if !ROUTE_OVERRIDE_SCALARS.contains(&key.as_str()) {
-                continue;
-            }
-            if val.is_null() {
-                route_obj.remove(key);
-            } else {
-                route_obj.insert(key.clone(), val.clone());
-            }
-        }
-
+        apply_scalar_overlay(
+            &mut route_obj,
+            &route_overlay.scalars,
+            ROUTE_OVERRIDE_SCALARS,
+        );
         apply_scope_rule_overlay(&mut route_obj, &route_overlay.rules);
 
         if had_route || !route_obj.is_empty() {
@@ -496,17 +507,7 @@ pub fn synthesize_template_content(base_content: &Value, overlay: &TemplateOverl
             .cloned()
             .unwrap_or_default();
 
-        for (key, val) in &dns_overlay.scalars {
-            if !DNS_OVERRIDE_SCALARS.contains(&key.as_str()) {
-                continue;
-            }
-            if val.is_null() {
-                dns_obj.remove(key);
-            } else {
-                dns_obj.insert(key.clone(), val.clone());
-            }
-        }
-
+        apply_scalar_overlay(&mut dns_obj, &dns_overlay.scalars, DNS_OVERRIDE_SCALARS);
         apply_dns_servers_overlay(&mut dns_obj, &dns_overlay.servers);
         apply_scope_rule_overlay(&mut dns_obj, &dns_overlay.rules);
 

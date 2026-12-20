@@ -1,4 +1,4 @@
-import { cloneJson } from './jsonUtils.js';
+import { asObject, cloneJson } from './jsonUtils.js';
 
 export const TAG_NAMESPACES = {
   OUTBOUND: 'outbound',
@@ -7,11 +7,7 @@ export const TAG_NAMESPACES = {
   RULE_SET: 'rule_set',
 };
 
-function asObject(value) {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
-}
-
-function trimTag(value) {
+export function trimTag(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
@@ -25,7 +21,7 @@ function readTagTokens(raw) {
   return tags;
 }
 
-function walkRules(rules, visitor) {
+export function walkRules(rules, visitor) {
   if (!Array.isArray(rules)) return;
   rules.forEach((rule, idx) => {
     const ruleObj = asObject(rule);
@@ -49,14 +45,14 @@ function walkSubRules(rules, topIdx, visitor) {
   }
 }
 
-function readDomainResolverTag(val) {
+export function readDomainResolverTag(val) {
   if (typeof val === 'string') return val.trim();
   const obj = asObject(val);
   if (obj && typeof obj.server === 'string') return obj.server.trim();
   return '';
 }
 
-function replaceDomainResolverTag(container, key, oldTag, nextTag) {
+export function replaceDomainResolverTag(container, key, oldTag, nextTag) {
   if (!container || !Object.hasOwn(container, key)) return false;
   const val = container[key];
   if (typeof val === 'string') {
@@ -74,7 +70,7 @@ function replaceDomainResolverTag(container, key, oldTag, nextTag) {
   return false;
 }
 
-function hasStringOrArrayTag(raw, targetTag) {
+export function hasStringOrArrayTag(raw, targetTag) {
   if (typeof raw === 'string') return raw.trim() === targetTag;
   if (Array.isArray(raw)) {
     return raw.some((item) => typeof item === 'string' && item.trim() === targetTag);
@@ -82,7 +78,7 @@ function hasStringOrArrayTag(raw, targetTag) {
   return false;
 }
 
-function replaceStringOrArrayTag(container, key, oldTag, nextTag) {
+export function replaceStringOrArrayTag(container, key, oldTag, nextTag) {
   if (!container || !Object.hasOwn(container, key)) return false;
   const raw = container[key];
   if (typeof raw === 'string') {

@@ -312,22 +312,6 @@ fn persist_profiles(path: &Path, profiles: &[Profile]) -> Result<()> {
     persist_json_pretty(path, &file, "profiles")
 }
 
-#[derive(Debug)]
-#[allow(clippy::large_enum_variant)]
-pub enum TemplateWrite {
-    Saved(Template),
-    Missing,
-    Conflict,
-}
-
-#[derive(Debug)]
-pub enum TemplateMutationError {
-    InvalidInput(String),
-    NotFound(String),
-    Conflict(String),
-    Internal(CantoError),
-}
-
 #[derive(Debug, Default)]
 pub struct TemplateUpdatePatch {
     pub name: Option<String>,
@@ -420,15 +404,15 @@ impl TemplateStore {
         base_template_id: Option<String>,
         overlay: Option<TemplateOverlay>,
         content: Option<Value>,
-    ) -> std::result::Result<Template, TemplateMutationError> {
+    ) -> Result<Template> {
         if !is_safe_id(&id) {
-            return Err(TemplateMutationError::InvalidInput(format!(
+            return Err(CantoError::InvalidInput(format!(
                 "invalid template id '{id}'"
             )));
         }
         let mut guard = self.inner.write().await;
         if guard.iter().any(|item| item.id == id) {
-            return Err(TemplateMutationError::Conflict(format!(
+            return Err(CantoError::Conflict(format!(
                 "template '{id}' already exists"
             )));
         }
@@ -437,12 +421,12 @@ impl TemplateStore {
             Some(raw_base_id) => {
                 let base_id = raw_base_id.trim().to_string();
                 if base_id.is_empty() {
-                    return Err(TemplateMutationError::InvalidInput(
+                    return Err(CantoError::InvalidInput(
                         "baseTemplateId cannot be empty".to_string(),
                     ));
                 }
                 if base_id == id {
-                    return Err(TemplateMutationError::InvalidInput(
+                    return Err(CantoError::InvalidInput(
                         "template cannot derive from itself".to_string(),
                     ));
                 }
@@ -450,12 +434,11 @@ impl TemplateStore {
                     guard.iter().find(|item| item.id == base_id),
                     &base_id,
                 )
-                .map_err(TemplateMutationError::InvalidInput)?;
+                .map_err(CantoError::InvalidInput)?;
                 let overlay = normalize_template_overlay(overlay.unwrap_or_default());
-                validate_template_overlay(&overlay).map_err(TemplateMutationError::InvalidInput)?;
+                validate_template_overlay(&overlay).map_err(CantoError::InvalidInput)?;
                 let synthesized = synthesize_template_content(&base.content, &overlay);
-                validate_template_content(&synthesized)
-                    .map_err(TemplateMutationError::InvalidInput)?;
+                validate_template_content(&synthesized).map_err(CantoError::InvalidInput)?;
                 Template {
                     id,
                     name,
@@ -468,16 +451,14 @@ impl TemplateStore {
             }
             None => {
                 if overlay.is_some() {
-                    return Err(TemplateMutationError::InvalidInput(
+                    return Err(CantoError::InvalidInput(
                         "overlay requires baseTemplateId".to_string(),
                     ));
                 }
                 let Some(content) = content else {
-                    return Err(TemplateMutationError::InvalidInput(
-                        "content is required".to_string(),
-                    ));
+                    return Err(CantoError::InvalidInput("content is required".to_string()));
                 };
-                validate_template_content(&content).map_err(TemplateMutationError::InvalidInput)?;
+                validate_template_content(&content).map_err(CantoError::InvalidInput)?;
                 Template {
                     id,
                     name,
@@ -490,51 +471,9 @@ impl TemplateStore {
             }
         };
 
-        persist_template(&self.dir, &template).map_err(TemplateMutationError::Internal)?;
+        persist_template(&self.dir, &template)?;
         guard.push(template.clone());
         Ok(template)
-    }
-
-    pub async fn replace(&self, template: Template) -> Result<Option<Template>> {
-        match self.replace_matching(template, None, false).await? {
-            TemplateWrite::Saved(saved) => Ok(Some(saved)),
-            TemplateWrite::Missing => Ok(None),
-            TemplateWrite::Conflict => Ok(None),
-        }
-    }
-
-    /// Compare `base_updated_at` and write while holding the same lock.
-    /// `force` skips the baseline check. An omitted baseline still replaces.
-    pub async fn replace_matching(
-        &self,
-        template: Template,
-        base_updated_at: Option<&str>,
-        force: bool,
-    ) -> Result<TemplateWrite> {
-        if !is_safe_id(&template.id) {
-            return Err(CantoError::Web(format!(
-                "invalid template id '{}'",
-                template.id
-            )));
-        }
-        let mut guard = self.inner.write().await;
-        let Some(existing_idx) = guard.iter().position(|item| item.id == template.id) else {
-            return Ok(TemplateWrite::Missing);
-        };
-        if !force
-            && let Some(base) = base_updated_at
-            && guard[existing_idx].updated_at.as_deref() != Some(base)
-        {
-            return Ok(TemplateWrite::Conflict);
-        }
-        let mut template = template;
-        template.updated_at = Some(distinct_stamp(guard[existing_idx].updated_at.as_deref()));
-        persist_template(&self.dir, &template)?;
-        guard[existing_idx] = template.clone();
-        if template.base_template_id.is_none() {
-            resynthesize_dependents(&mut guard, &template.id, &template.content);
-        }
-        Ok(TemplateWrite::Saved(template))
     }
 
     pub async fn update_checked(
@@ -543,24 +482,22 @@ impl TemplateStore {
         patch: TemplateUpdatePatch,
         base_updated_at: Option<&str>,
         force: bool,
-    ) -> std::result::Result<Template, TemplateMutationError> {
+    ) -> Result<(Template, Vec<Template>)> {
         if !is_safe_id(id) {
-            return Err(TemplateMutationError::InvalidInput(format!(
+            return Err(CantoError::InvalidInput(format!(
                 "invalid template id '{id}'"
             )));
         }
         let mut guard = self.inner.write().await;
         let Some(existing_idx) = guard.iter().position(|item| item.id == id) else {
-            return Err(TemplateMutationError::NotFound(
-                "template not found".to_string(),
-            ));
+            return Err(CantoError::NotFound("template not found".to_string()));
         };
 
         if !force
             && let Some(base) = base_updated_at
             && guard[existing_idx].updated_at.as_deref() != Some(base)
         {
-            return Err(TemplateMutationError::Conflict(
+            return Err(CantoError::Conflict(
                 "template was updated since it was loaded".to_string(),
             ));
         }
@@ -577,12 +514,12 @@ impl TemplateStore {
             Some(Some(raw_base)) => {
                 let trimmed = raw_base.trim().to_string();
                 if trimmed.is_empty() {
-                    return Err(TemplateMutationError::InvalidInput(
+                    return Err(CantoError::InvalidInput(
                         "baseTemplateId cannot be empty".to_string(),
                     ));
                 }
                 if trimmed == id {
-                    return Err(TemplateMutationError::InvalidInput(
+                    return Err(CantoError::InvalidInput(
                         "template cannot derive from itself".to_string(),
                     ));
                 }
@@ -596,7 +533,7 @@ impl TemplateStore {
                     .iter()
                     .any(|item| item.id != id && item.base_template_id.as_deref() == Some(id))
                 {
-                    return Err(TemplateMutationError::InvalidInput(
+                    return Err(CantoError::InvalidInput(
                         "cannot convert a base template with derived templates into a derived template"
                             .to_string(),
                     ));
@@ -605,17 +542,15 @@ impl TemplateStore {
                     guard.iter().find(|item| item.id == base_id),
                     &base_id,
                 )
-                .map_err(TemplateMutationError::InvalidInput)?;
+                .map_err(CantoError::InvalidInput)?;
                 let next_overlay = normalize_template_overlay(match patch.overlay {
                     Some(Some(ov)) => ov,
                     Some(None) => TemplateOverlay::default(),
                     None => existing.overlay.clone().unwrap_or_default(),
                 });
-                validate_template_overlay(&next_overlay)
-                    .map_err(TemplateMutationError::InvalidInput)?;
+                validate_template_overlay(&next_overlay).map_err(CantoError::InvalidInput)?;
                 let synthesized = synthesize_template_content(&base.content, &next_overlay);
-                validate_template_content(&synthesized)
-                    .map_err(TemplateMutationError::InvalidInput)?;
+                validate_template_content(&synthesized).map_err(CantoError::InvalidInput)?;
                 Template {
                     id: existing.id.clone(),
                     name: next_name,
@@ -628,13 +563,12 @@ impl TemplateStore {
             }
             None => {
                 if matches!(patch.overlay, Some(Some(_))) {
-                    return Err(TemplateMutationError::InvalidInput(
+                    return Err(CantoError::InvalidInput(
                         "overlay requires baseTemplateId".to_string(),
                     ));
                 }
                 let next_content = patch.content.unwrap_or_else(|| existing.content.clone());
-                validate_template_content(&next_content)
-                    .map_err(TemplateMutationError::InvalidInput)?;
+                validate_template_content(&next_content).map_err(CantoError::InvalidInput)?;
                 Template {
                     id: existing.id.clone(),
                     name: next_name,
@@ -654,7 +588,7 @@ impl TemplateStore {
                     .as_ref()
                     .is_some_and(|list| !list.is_empty())
                 {
-                    return Err(TemplateMutationError::InvalidInput(
+                    return Err(CantoError::InvalidInput(
                         "derivedUpdates can only be specified when updating a base template"
                             .to_string(),
                     ));
@@ -666,22 +600,35 @@ impl TemplateStore {
                 id,
                 &next_template.content,
                 patch.derived_updates.as_deref(),
+                force,
                 distinct_stamp,
             )?,
         };
 
-        persist_template(&self.dir, &next_template).map_err(TemplateMutationError::Internal)?;
-        for (_, child) in &updated_children {
-            persist_template(&self.dir, child).map_err(TemplateMutationError::Internal)?;
+        let mut backups: Vec<Template> = Vec::with_capacity(1 + updated_children.len());
+        persist_template(&self.dir, &next_template)?;
+        backups.push(existing);
+        for (idx, child) in &updated_children {
+            if let Err(err) = persist_template(&self.dir, child) {
+                for prev in backups.into_iter().rev() {
+                    let _ = persist_template(&self.dir, &prev);
+                }
+                return Err(err);
+            }
+            backups.push(guard[*idx].clone());
         }
         guard[existing_idx] = next_template.clone();
+        let saved_children: Vec<Template> = updated_children
+            .iter()
+            .map(|(_, child)| child.clone())
+            .collect();
         for (idx, child) in updated_children {
             guard[idx] = child;
         }
         if next_template.base_template_id.is_none() {
             resynthesize_dependents(&mut guard, id, &next_template.content);
         }
-        Ok(next_template)
+        Ok((next_template, saved_children))
     }
 
     pub async fn detach_checked(
@@ -690,21 +637,19 @@ impl TemplateStore {
         patch: TemplateDetachPatch,
         base_updated_at: Option<&str>,
         force: bool,
-    ) -> std::result::Result<Template, TemplateMutationError> {
+    ) -> Result<Template> {
         if !is_safe_id(id) {
-            return Err(TemplateMutationError::InvalidInput(format!(
+            return Err(CantoError::InvalidInput(format!(
                 "invalid template id '{id}'"
             )));
         }
         let mut guard = self.inner.write().await;
         let Some(existing_idx) = guard.iter().position(|item| item.id == id) else {
-            return Err(TemplateMutationError::NotFound(
-                "template not found".to_string(),
-            ));
+            return Err(CantoError::NotFound("template not found".to_string()));
         };
         let existing = guard[existing_idx].clone();
         let Some(ref base_id) = existing.base_template_id else {
-            return Err(TemplateMutationError::InvalidInput(
+            return Err(CantoError::InvalidInput(
                 "template is not a derived template".to_string(),
             ));
         };
@@ -712,7 +657,7 @@ impl TemplateStore {
             && let Some(base) = base_updated_at
             && existing.updated_at.as_deref() != Some(base)
         {
-            return Err(TemplateMutationError::Conflict(
+            return Err(CantoError::Conflict(
                 "template was updated since it was loaded".to_string(),
             ));
         }
@@ -724,19 +669,18 @@ impl TemplateStore {
                 .or_else(|| existing.overlay.clone())
                 .unwrap_or_default(),
         );
-        validate_template_overlay(&effective_overlay)
-            .map_err(TemplateMutationError::InvalidInput)?;
+        validate_template_overlay(&effective_overlay).map_err(CantoError::InvalidInput)?;
 
         let content = if let Some(base) = guard.iter().find(|item| &item.id == base_id) {
             synthesize_template_content(&base.content, &effective_overlay)
         } else if !had_patch_overlay {
             existing.content.clone()
         } else {
-            return Err(TemplateMutationError::InvalidInput(format!(
+            return Err(CantoError::InvalidInput(format!(
                 "base template '{base_id}' not found"
             )));
         };
-        validate_template_content(&content).map_err(TemplateMutationError::InvalidInput)?;
+        validate_template_content(&content).map_err(CantoError::InvalidInput)?;
 
         let next_template = Template {
             id: existing.id.clone(),
@@ -750,7 +694,7 @@ impl TemplateStore {
             content,
         };
 
-        persist_template(&self.dir, &next_template).map_err(TemplateMutationError::Internal)?;
+        persist_template(&self.dir, &next_template)?;
         guard[existing_idx] = next_template.clone();
         Ok(next_template)
     }

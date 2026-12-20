@@ -27,7 +27,6 @@ import {
   findProfilesUsingTemplate,
   findPolicyGroupsUsingNodeGroup,
   findReferencesToOutbound,
-  findRulesUsingPolicyGroup,
   findRulesUsingInbound,
   findRulesUsingDnsServer,
   validateNodeGroupRegex,
@@ -331,7 +330,7 @@ test('findPolicyGroupsUsingNodeGroup and findReferencesToOutbound locate all ref
   ]);
 });
 
-test('findRulesUsingPolicyGroup delegates to findReferencesToOutbound including policy_groups', () => {
+test('findReferencesToOutbound scans policy_groups, rules, final, dns servers and rule_sets', () => {
   const content = {
     policy_groups: [
       { tag: '直连', type: 'direct' },
@@ -350,18 +349,18 @@ test('findRulesUsingPolicyGroup delegates to findReferencesToOutbound including 
     },
     rule_sets: [{ name: 'Geo', tag: ['cn'], http_client: { detour: '节点选择' } }],
   };
-  const refs = findRulesUsingPolicyGroup('节点选择', content);
+  const refs = findReferencesToOutbound('节点选择', content);
   assert.deepEqual(refs, [
     '第 2 条分流规则',
     '路由兜底默认出站 (route.final)',
     'DNS 服务器「remote」的出站链路',
     '规则源「Geo」下载出站',
   ]);
-  assert.deepEqual(findRulesUsingPolicyGroup('直连', content), [
+  assert.deepEqual(findReferencesToOutbound('直连', content), [
     '出站策略组「备用出站」',
     '第 1 条分流规则',
   ]);
-  assert.deepEqual(findRulesUsingPolicyGroup('未知策略', content), []);
+  assert.deepEqual(findReferencesToOutbound('未知策略', content), []);
 });
 
 test('findRulesUsingInbound finds matching route rules', () => {

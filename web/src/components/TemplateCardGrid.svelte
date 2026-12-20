@@ -1,7 +1,6 @@
 <script>
   import ActionMenu from './ActionMenu.svelte';
   import EmptyState from './EmptyState.svelte';
-  import TruncatedText from './TruncatedText.svelte';
   import {
     baseTemplateOf,
     countDerivedTemplates,

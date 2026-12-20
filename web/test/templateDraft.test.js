@@ -3,19 +3,23 @@ import { test } from 'node:test';
 import {
   adoptTemplate,
   applyRemoteDiscard,
+  buildPreviewBody,
   buildSaveBody,
   commitTemplateSave,
   createTemplateRequest,
   createTemplateSession,
   detachTemplateRequest,
+  discardAllTemplatesLocal,
   discardLocal,
   discardTemplateRemote,
   isDirty,
   isMissing,
   isStale,
   mergeTemplateList,
+  normalizeTemplateDraftContent,
   noteProgrammaticRewrite,
   noteUserEdit,
+  resynthesizeDerivedChildren,
   saveAllDrafts,
 } from '../src/data/templateDraft.js';
 
@@ -717,4 +721,131 @@ test('saveAllDrafts bundles dirty derived child with dirty base into one atomic 
   assert.deepEqual(putUrls, ['/api/templates/tpl_base']);
   assert.equal(isDirty(res.session, base), false);
   assert.equal(isDirty(res.session, child), false);
+});
+
+test('buildPreviewBody includes dirty baseContent for derived preview and omits when base is clean', () => {
+  const base = template({ id: 'tpl_base', content: { log: { level: 'debug' } } });
+  const child = derivedTemplate({
+    id: 'tpl_child',
+    baseTemplateId: 'tpl_base',
+    overlay: { modules: {} },
+  });
+
+  const withDirtyBase = buildPreviewBody(
+    child,
+    [base, child],
+    (id) => id === 'tpl_base',
+    ['src_1'],
+    false,
+  );
+  assert.deepEqual(withDirtyBase.baseContent, { log: { level: 'debug' } });
+  assert.equal(withDirtyBase.baseTemplateId, 'tpl_base');
+  assert.equal(withDirtyBase.check, false);
+
+  const withCleanBase = buildPreviewBody(child, [base, child], () => false, [], true);
+  assert.equal(Object.hasOwn(withCleanBase, 'baseContent'), false);
+});
+
+test('resynthesizeDerivedChildren, discardLocal on base, and discardAllTemplatesLocal keep derived content consistent', () => {
+  const savedBase = template({ id: 'tpl_base', content: { log: { level: 'warn' } } });
+  const editedBase = template({ id: 'tpl_base', content: { log: { level: 'error' } } });
+  const savedChild = derivedTemplate({
+    id: 'tpl_child',
+    baseTemplateId: 'tpl_base',
+    overlay: { modules: {}, route: { scalars: { final: '直连' } } },
+    content: { log: { level: 'warn' }, route: { final: '直连' } },
+  });
+  const child = derivedTemplate({
+    ...savedChild,
+    overlay: { modules: {}, route: { scalars: { final: '香港' } } },
+  });
+
+  let session = adoptTemplate(createTemplateSession(), savedBase);
+  session = adoptTemplate(session, savedChild);
+  session = noteUserEdit(session, editedBase);
+  session = noteUserEdit(session, child);
+
+  assert.equal(resynthesizeDerivedChildren([editedBase, child], 'tpl_base'), true);
+  assert.equal(child.content.log.level, 'error');
+  assert.equal(child.content.route.final, '香港');
+
+  // Discarding base re-synthesizes derived child content from restored base
+  const afterBaseDiscard = discardLocal(session, [editedBase, child], 'tpl_base');
+  const childAfterBaseDiscard = afterBaseDiscard.templates.find((t) => t.id === 'tpl_child');
+  assert.equal(childAfterBaseDiscard.content.log.level, 'warn');
+  assert.equal(childAfterBaseDiscard.content.route.final, '香港');
+
+  // Re-dirty both and discard all: base is discarded before child so restored child uses restored base
+  editedBase.content.log.level = 'debug';
+  resynthesizeDerivedChildren([editedBase, child], 'tpl_base');
+  const allRestored = discardAllTemplatesLocal(session, [editedBase, child]);
+  assert.equal(allRestored.templates.find((t) => t.id === 'tpl_base').content.log.level, 'warn');
+  assert.equal(allRestored.templates.find((t) => t.id === 'tpl_child').content.log.level, 'warn');
+  assert.equal(allRestored.templates.find((t) => t.id === 'tpl_child').content.route.final, '直连');
+  assert.equal(normalizeTemplateDraftContent(editedBase, [editedBase, child]), true);
+  assert.equal(normalizeTemplateDraftContent(editedBase, [editedBase, child]), false);
+});
+
+test('commitTemplateSave reads x-derived-updated-at header without list refetch and marks stale if missing', async () => {
+  const base = template({ id: 'tpl_base', name: '新名', updatedAt: '2026-01-01T00:00:00Z' });
+  const child = derivedTemplate({
+    id: 'tpl_child',
+    baseTemplateId: 'tpl_base',
+    updatedAt: '2026-01-02T00:00:00Z',
+    overlay: { modules: {}, route: { scalars: { final: '直连' } } },
+  });
+  let session = adoptTemplate(createTemplateSession(), template({ id: 'tpl_base' }));
+  session = adoptTemplate(
+    session,
+    derivedTemplate({
+      id: 'tpl_child',
+      baseTemplateId: 'tpl_base',
+      updatedAt: '2026-01-02T00:00:00Z',
+      overlay: { modules: {} },
+    }),
+  );
+  session = noteUserEdit(session, base);
+  session = noteUserEdit(session, child);
+
+  let getCount = 0;
+  const headerHit = await commitTemplateSave({
+    fetchImpl: async (_url, init) => {
+      if (!init) getCount += 1;
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          'x-derived-updated-at': JSON.stringify([
+            { id: 'tpl_child', updatedAt: '2026-02-01T00:00:05Z' },
+          ]),
+        }),
+        json: async () => ({ ...base, updatedAt: '2026-02-01T00:00:00Z' }),
+      };
+    },
+    session,
+    template: base,
+    derivedTemplates: [child],
+  });
+  assert.equal(headerHit.ok, true);
+  assert.equal(getCount, 0);
+  assert.equal(headerHit.session.byId.tpl_child.baseUpdatedAt, '2026-02-01T00:00:05Z');
+  assert.equal(isStale(headerHit.session, 'tpl_child'), false);
+
+  const fallbackFailed = await commitTemplateSave({
+    fetchImpl: async (_url, init) => {
+      if (!init) return { ok: false, status: 500 };
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({ ...base, updatedAt: '2026-02-01T00:00:00Z' }),
+      };
+    },
+    session,
+    template: base,
+    derivedTemplates: [child],
+  });
+  assert.equal(fallbackFailed.ok, true);
+  assert.equal(fallbackFailed.session.byId.tpl_child.baseUpdatedAt, '2026-01-02T00:00:00Z');
+  assert.equal(isStale(fallbackFailed.session, 'tpl_child'), true);
 });

@@ -25,6 +25,7 @@
     userPolicyGroups = [],
     policyCandidateOptions = [],
     collidingTags = [],
+    readonly = false,
     onAdd = () => {},
     onMove = () => {},
     onRemove = () => {},
@@ -56,6 +57,7 @@
   });
 
   function patchGroup(pg, patch) {
+    if (readonly) return;
     onUpdateField(pg, patch);
   }
 
@@ -68,6 +70,7 @@
   }
 
   async function handleAdd() {
+    if (readonly) return;
     const prevLen = userPolicyGroups.length;
     onAdd();
     await tick();
@@ -77,6 +80,7 @@
   }
 
   function onDragStart(event, index) {
+    if (readonly) return;
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData('text/plain', String(index));
 
@@ -91,7 +95,7 @@
   }
 
   function onDragOver(event, index) {
-    if (dragFrom === -1) return;
+    if (readonly || dragFrom === -1) return;
     event.preventDefault();
     if (event.dataTransfer) {
       event.dataTransfer.dropEffect = 'move';
@@ -104,7 +108,7 @@
     const from = dragFrom;
     dragFrom = -1;
     dragOver = -1;
-    if (from < 0 || from === index) return;
+    if (readonly || from < 0 || from === index) return;
     handleMove(from, index);
   }
 
@@ -114,11 +118,13 @@
   }
 
   function handleMove(fromIndex, toIndex) {
+    if (readonly) return;
     policyGroupKeyTracker.noteMove(fromIndex, toIndex);
     onMove(fromIndex, toIndex);
   }
 
   function handleRemove(pg, idx) {
+    if (readonly) return;
     const removedKey = userPolicyKeys[idx];
     policyGroupKeyTracker.noteRemove(idx);
     if (editingKey === removedKey) {
@@ -128,7 +134,7 @@
   }
 
   function handleRemoveDirect(dItem, dIdx) {
-    if (!onRemoveDirect) return;
+    if (readonly || !onRemoveDirect) return;
     directKeyTracker.noteRemove(dIdx);
     onRemoveDirect(dItem);
   }
@@ -141,6 +147,13 @@
       <div class="flex items-center gap-1.5 text-sm text-slate-800 font-semibold">
         <Shield size={15} class="text-slate-500" aria-hidden="true" />
         <span>系统内置基础出站 (Base Outbounds)</span>
+        {#if readonly}
+          <span
+            class="text-[10px] font-medium px-1.5 py-0.5 rounded border bg-slate-100 border-slate-200 text-slate-600"
+          >
+            继承
+          </span>
+        {/if}
       </div>
       <span class="text-xs text-slate-500"
         >至少保留 1 条 direct 基础出站；支持修改标签以对接路由规则</span
@@ -174,6 +187,7 @@
                 placeholder="直连…"
                 title="编辑直连出站标签"
                 inputClass="field w-full px-2.5 py-1 text-xs font-mono font-medium"
+                disabled={readonly}
                 hasExternalCollision={collidingTags.includes(dItem.tag)}
                 validate={validateTag ? (nextTag) => validateTag(dItem, nextTag) : null}
                 onCommit={(nextTag) =>
@@ -182,7 +196,7 @@
                     : (patchGroup(dItem, { tag: nextTag }), { ok: true })}
               />
             </div>
-            {#if directList.length > 1 && onRemoveDirect}
+            {#if !readonly && directList.length > 1 && onRemoveDirect}
               <button
                 type="button"
                 onclick={() => handleRemoveDirect(dItem, dIdx)}
@@ -215,13 +229,26 @@
         <h3 class="text-sm font-semibold text-slate-800 flex items-center gap-1.5">
           <SlidersHorizontal size={15} class="text-slate-500" aria-hidden="true" />
           <span>出站策略组 (Policy Groups)</span>
+          {#if readonly}
+            <span
+              class="text-[10px] font-medium px-1.5 py-0.5 rounded border bg-slate-100 border-slate-200 text-slate-600"
+            >
+              继承
+            </span>
+          {/if}
         </h3>
         <span class="text-xs text-slate-500"
-          >支持 <strong class="text-slate-700 font-mono">selector</strong> 与
-          <strong class="text-slate-700 font-mono">urltest</strong> 类型，点击任意行在右侧抽屉中编辑候选出站与参数</span
+          >{readonly
+            ? '只读继承自基础模板，可点击任意行在右侧抽屉中查看候选出站与参数'
+            : '支持 selector 与 urltest 类型，点击任意行在右侧抽屉中编辑候选出站与参数'}</span
         >
       </div>
-      <button type="button" onclick={handleAdd} class="btn btn-primary shrink-0">
+      <button
+        type="button"
+        disabled={readonly}
+        onclick={handleAdd}
+        class="btn btn-primary shrink-0"
+      >
         <Plus size={13} aria-hidden="true" />
         <span>添加出站策略组</span>
       </button>
@@ -233,7 +260,7 @@
         icon={SlidersHorizontal}
         title="还没有出站策略组"
         description="创建 selector（手动选择）或 urltest（自动测速）策略组，将多个节点分组聚合供路由规则使用。"
-        actionLabel="添加出站策略组"
+        actionLabel={readonly ? '' : '添加出站策略组'}
         onAction={handleAdd}
       />
     {:else}
@@ -283,10 +310,13 @@
               >
                 <button
                   type="button"
-                  draggable="true"
-                  title="拖动排序"
+                  draggable={!readonly}
+                  disabled={readonly}
+                  title={readonly ? '只读继承分区暂不支持调整顺序' : '拖动排序'}
                   aria-label="拖动排序"
-                  class="text-slate-400 group-hover:text-slate-700 hover:!text-slate-900 cursor-grab active:cursor-grabbing p-0.5 rounded transition-colors bg-transparent border-0"
+                  class="p-0.5 rounded transition-colors bg-transparent border-0 {readonly
+                    ? 'text-slate-300 cursor-not-allowed'
+                    : 'text-slate-400 group-hover:text-slate-700 hover:!text-slate-900 cursor-grab active:cursor-grabbing'}"
                   ondragstart={(event) => onDragStart(event, pgIdx)}
                   ondragend={onDragEnd}
                 >
@@ -394,32 +424,40 @@
               <div class="w-10 flex items-center justify-end shrink-0">
                 <ActionMenu
                   ariaLabel="操作策略组 {pg.tag || pgIdx + 1}"
-                  items={[
-                    {
-                      label: '编辑策略组',
-                      icon: Pencil,
-                      onclick: () => openEdit(key),
-                    },
-                    {
-                      label: '上移',
-                      icon: ArrowUp,
-                      disabled: pgIdx === 0,
-                      onclick: () => handleMove(pgIdx, pgIdx - 1),
-                    },
-                    {
-                      label: '下移',
-                      icon: ArrowDown,
-                      disabled: pgIdx === userPolicyGroups.length - 1,
-                      onclick: () => handleMove(pgIdx, pgIdx + 1),
-                    },
-                    {
-                      label: '删除策略组',
-                      icon: Trash2,
-                      danger: true,
-                      dividerBefore: true,
-                      onclick: () => handleRemove(pg, pgIdx),
-                    },
-                  ]}
+                  items={readonly
+                    ? [
+                        {
+                          label: '查看详情',
+                          icon: Pencil,
+                          onclick: () => openEdit(key),
+                        },
+                      ]
+                    : [
+                        {
+                          label: '编辑策略组',
+                          icon: Pencil,
+                          onclick: () => openEdit(key),
+                        },
+                        {
+                          label: '上移',
+                          icon: ArrowUp,
+                          disabled: pgIdx === 0,
+                          onclick: () => handleMove(pgIdx, pgIdx - 1),
+                        },
+                        {
+                          label: '下移',
+                          icon: ArrowDown,
+                          disabled: pgIdx === userPolicyGroups.length - 1,
+                          onclick: () => handleMove(pgIdx, pgIdx + 1),
+                        },
+                        {
+                          label: '删除策略组',
+                          icon: Trash2,
+                          danger: true,
+                          dividerBefore: true,
+                          onclick: () => handleRemove(pg, pgIdx),
+                        },
+                      ]}
                 />
               </div>
             </div>
@@ -437,7 +475,8 @@
   {@const hasCollision = collidingTags.includes(pg.tag)}
   {@const hasNoCandidates = !(pg.outbounds && pg.outbounds.length > 0)}
   <Drawer
-    title="编辑策略组 {String(pgIdx + 1).padStart(2, '0')} · {pg.tag || '未命名'}"
+    title="{readonly ? '查看' : '编辑'}策略组 {String(pgIdx + 1).padStart(2, '0')} · {pg.tag ||
+      '未命名'}"
     widthClass="w-full sm:w-[32rem] sm:max-w-[calc(100vw-1rem)]"
     onclose={closeEdit}
   >
@@ -456,6 +495,7 @@
             ariaLabel="策略组标签"
             placeholder="策略组标签…"
             inputClass="field w-full px-2.5 py-1.5 text-xs font-semibold font-mono"
+            disabled={readonly}
             hasExternalCollision={hasCollision}
             validate={validateTag ? (nextTag) => validateTag(pg, nextTag) : null}
             onCommit={(nextTag) =>
@@ -475,10 +515,11 @@
           <select
             id="drawer-pg-type"
             name="policyGroupType-{pgIdx}"
+            disabled={readonly}
             value={pg.type || 'selector'}
             onchange={(e) => patchGroup(pg, { type: e.currentTarget.value })}
             aria-label="策略组类型"
-            class="field w-full px-2.5 py-1.5 text-xs font-mono"
+            class="field w-full px-2.5 py-1.5 text-xs font-mono disabled:opacity-60 disabled:cursor-not-allowed"
           >
             <option value="selector">selector（手动选择）</option>
             <option value="urltest">urltest（自动测速）</option>
@@ -498,9 +539,12 @@
       <MultiSelect
         options={policyCandidateOptions}
         selected={pg.outbounds || []}
+        disabled={readonly}
         placeholder="选择包含的节点分组或出站…"
         ariaLabel="{pg.tag || '策略组'} 候选出站"
-        onChange={(nextSelected) => onOutboundsChange(pg, nextSelected)}
+        onChange={(nextSelected) => {
+          if (!readonly) onOutboundsChange(pg, nextSelected);
+        }}
       />
       {#if hasNoCandidates}
         <p class="text-[11px] text-amber-700">至少需要选择 1 个候选目标</p>
@@ -520,6 +564,7 @@
               name="policyGroupUrl-{pgIdx}"
               autocomplete="off"
               spellcheck="false"
+              disabled={readonly}
               value={pg.url ?? ''}
               oninput={(e) => patchGroup(pg, { url: e.currentTarget.value })}
               aria-label="测速 URL"
@@ -535,6 +580,7 @@
                 name="policyGroupInterval-{pgIdx}"
                 autocomplete="off"
                 spellcheck="false"
+                disabled={readonly}
                 value={pg.interval ?? ''}
                 oninput={(e) => patchGroup(pg, { interval: e.currentTarget.value })}
                 aria-label="测速间隔"
@@ -549,6 +595,7 @@
                 name="policyGroupTolerance-{pgIdx}"
                 inputmode="numeric"
                 autocomplete="off"
+                disabled={readonly}
                 value={pg.tolerance ?? ''}
                 oninput={(e) => patchGroup(pg, { tolerance: e.currentTarget.value })}
                 aria-label="测速容差"
@@ -563,10 +610,11 @@
           <span class="mb-1 block text-xs font-medium text-slate-500">默认选中出站</span>
           <select
             name="policyGroupDefault-{pgIdx}"
+            disabled={readonly}
             value={pg.default ?? ''}
             onchange={(e) => patchGroup(pg, { default: e.currentTarget.value })}
             aria-label="默认选中出站"
-            class="field w-full px-2.5 py-1.5 text-xs font-mono"
+            class="field w-full px-2.5 py-1.5 text-xs font-mono disabled:opacity-60 disabled:cursor-not-allowed"
           >
             <option value="">(首项: {pg.outbounds?.[0] || '空'})</option>
             {#each pg.outbounds || [] as cand}
@@ -580,6 +628,7 @@
         <input
           type="checkbox"
           name="policyGroupInterrupt-{pgIdx}"
+          disabled={readonly}
           checked={Boolean(pg.interrupt_exist_connections)}
           onchange={(e) => patchGroup(pg, { interrupt_exist_connections: e.currentTarget.checked })}
           class="rounded border-slate-300 bg-white accent-brand-600"
@@ -592,10 +641,14 @@
       <div
         class="px-6 py-4 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3 shrink-0"
       >
-        <span class="text-[11px] text-amber-700">
-          修改已实时写入当前模板草稿，请点击页头「保存」持久化
+        <span class="text-[11px] {readonly ? 'text-slate-500' : 'text-amber-700'}">
+          {readonly
+            ? '只读继承自基础模板；如需修改请点击「查看基础模板」或先脱离继承'
+            : '修改已实时写入当前模板草稿，请点击页头「保存」持久化'}
         </span>
-        <button type="button" onclick={closeEdit} class="btn btn-primary shrink-0"> 完成 </button>
+        <button type="button" onclick={closeEdit} class="btn btn-primary shrink-0">
+          {readonly ? '关闭' : '完成'}
+        </button>
       </div>
     {/snippet}
   </Drawer>

@@ -1,100 +1,19 @@
-import { cloneJson } from './jsonUtils.js';
-import { TAG_NAMESPACES } from './templateTagRefs.js';
+import { asObject, cloneJson } from './jsonUtils.js';
+import {
+  TAG_NAMESPACES,
+  hasStringOrArrayTag,
+  readDomainResolverTag,
+  replaceDomainResolverTag,
+  replaceStringOrArrayTag,
+  trimTag,
+  walkRules,
+} from './templateTagRefs.js';
 import {
   findDerivedTemplates,
   normalizeOverlay,
   synthesizeTemplateContent,
 } from './templateOverlay.js';
 import { findProfilesUsingTemplate } from './templateDocument.js';
-
-function asObject(value) {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
-}
-
-function trimTag(value) {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function walkRules(rules, visitor) {
-  if (!Array.isArray(rules)) return;
-  rules.forEach((rule, idx) => {
-    const ruleObj = asObject(rule);
-    if (!ruleObj) return;
-    visitor(ruleObj, idx, true);
-    if (ruleObj.type === 'logical' && Array.isArray(ruleObj.rules)) {
-      walkSubRules(ruleObj.rules, idx, visitor);
-    }
-  });
-}
-
-function walkSubRules(rules, topIdx, visitor) {
-  if (!Array.isArray(rules)) return;
-  for (const rule of rules) {
-    const ruleObj = asObject(rule);
-    if (!ruleObj) continue;
-    visitor(ruleObj, topIdx, false);
-    if (ruleObj.type === 'logical' && Array.isArray(ruleObj.rules)) {
-      walkSubRules(ruleObj.rules, topIdx, visitor);
-    }
-  }
-}
-
-function readDomainResolverTag(val) {
-  if (typeof val === 'string') return val.trim();
-  const obj = asObject(val);
-  if (obj && typeof obj.server === 'string') return obj.server.trim();
-  return '';
-}
-
-function replaceDomainResolverTag(container, key, oldTag, nextTag) {
-  if (!container || !Object.hasOwn(container, key)) return false;
-  const val = container[key];
-  if (typeof val === 'string') {
-    if (val.trim() === oldTag) {
-      container[key] = nextTag;
-      return true;
-    }
-    return false;
-  }
-  const obj = asObject(val);
-  if (obj && typeof obj.server === 'string' && obj.server.trim() === oldTag) {
-    obj.server = nextTag;
-    return true;
-  }
-  return false;
-}
-
-function hasStringOrArrayTag(raw, targetTag) {
-  if (typeof raw === 'string') return raw.trim() === targetTag;
-  if (Array.isArray(raw)) {
-    return raw.some((item) => typeof item === 'string' && item.trim() === targetTag);
-  }
-  return false;
-}
-
-function replaceStringOrArrayTag(container, key, oldTag, nextTag) {
-  if (!container || !Object.hasOwn(container, key)) return false;
-  const raw = container[key];
-  if (typeof raw === 'string') {
-    if (raw.trim() === oldTag) {
-      container[key] = nextTag;
-      return true;
-    }
-    return false;
-  }
-  if (Array.isArray(raw)) {
-    let changed = false;
-    container[key] = raw.map((item) => {
-      if (typeof item === 'string' && item.trim() === oldTag) {
-        changed = true;
-        return nextTag;
-      }
-      return item;
-    });
-    return changed;
-  }
-  return false;
-}
 
 function visitRuleBucket(
   rules,
@@ -534,10 +453,10 @@ export function formatRenameNotice({ oldTag, nextTag, baseUpdatedCount = 0, deri
   const totalDerivedRefs = children.reduce((sum, item) => sum + (item.updatedCount || 0), 0);
   if (baseUpdatedCount <= 0 && totalDerivedRefs <= 0) return '';
   if (children.length === 0) {
-    return `已将「${oldTag}」重命名为「${nextTag}」，同步更新 ${baseUpdatedCount} 处引用`;
+    return `已将「${oldTag}」重命名为「${nextTag}」，联动更新 ${baseUpdatedCount} 处引用`;
   }
   const names = children.map((item) => `「${item.name || item.id}」`).join('、');
-  const basePart = baseUpdatedCount > 0 ? `同步更新 ${baseUpdatedCount} 处引用，并` : '';
+  const basePart = baseUpdatedCount > 0 ? `本模板更新 ${baseUpdatedCount} 处引用，并` : '';
   return `已将「${oldTag}」重命名为「${nextTag}」，${basePart}联动更新 ${children.length} 个派生模板（${names}）共 ${totalDerivedRefs} 处引用`;
 }
 

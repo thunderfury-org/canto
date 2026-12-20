@@ -524,10 +524,6 @@ export function findReferencesToOutbound(targetTag, content) {
   return findTagReferences(content, TAG_NAMESPACES.OUTBOUND, targetTag);
 }
 
-export function findRulesUsingPolicyGroup(policyGroupTag, content) {
-  return findReferencesToOutbound(policyGroupTag, content);
-}
-
 export function findRulesUsingInbound(inboundTag, content) {
   return findTagReferences(content, TAG_NAMESPACES.INBOUND, inboundTag);
 }

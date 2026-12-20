@@ -432,28 +432,33 @@ async fn test_updating_base_template_blocks_when_any_derived_synthesized_content
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
 
-    // Matching baseline persists both base and child overlay atomically
-    let (status, saved_base) = json_body(
-        app.clone()
-            .oneshot(auth_req(
-                "PUT",
-                &format!("/api/templates/{base_id}"),
-                Body::from(
-                    json!({
-                        "content": renamed_base,
-                        "derivedUpdates": [{
-                            "id": child_id,
-                            "overlay": updated_overlay,
-                            "baseUpdatedAt": child_updated_at
-                        }]
-                    })
-                    .to_string(),
-                ),
-            ))
-            .await
-            .unwrap(),
-    )
-    .await;
+    // Matching baseline persists both base and child overlay atomically & emits x-derived-updated-at
+    let save_resp = app
+        .clone()
+        .oneshot(auth_req(
+            "PUT",
+            &format!("/api/templates/{base_id}"),
+            Body::from(
+                json!({
+                    "content": renamed_base,
+                    "derivedUpdates": [{
+                        "id": child_id,
+                        "overlay": updated_overlay,
+                        "baseUpdatedAt": child_updated_at
+                    }]
+                })
+                .to_string(),
+            ),
+        ))
+        .await
+        .unwrap();
+    let derived_header = save_resp
+        .headers()
+        .get("x-derived-updated-at")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .expect("expected x-derived-updated-at header");
+    let (status, saved_base) = json_body(save_resp).await;
     assert_eq!(status, StatusCode::OK, "{saved_base}");
     assert_eq!(saved_base["content"]["policy_groups"][2]["tag"], "OpenAI");
 
@@ -469,12 +474,43 @@ async fn test_updating_base_template_blocks_when_any_derived_synthesized_content
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{saved_child}");
+    let header_stamps: Value = serde_json::from_str(&derived_header).unwrap();
+    assert_eq!(
+        header_stamps,
+        json!([{ "id": child_id, "updatedAt": saved_child["updatedAt"] }])
+    );
     assert_eq!(saved_child["content"]["route"]["final"], "OpenAI");
     assert_eq!(saved_child["content"]["endpoints"][0]["detour"], "OpenAI");
     assert_eq!(
         saved_child["content"]["dns"]["servers"][2]["detour"],
         "OpenAI"
     );
+
+    // 4. Parent `force: true` cascades force save to stale derived child baseline
+    let (status, force_saved) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "PUT",
+                &format!("/api/templates/{base_id}"),
+                Body::from(
+                    json!({
+                        "content": renamed_base,
+                        "baseUpdatedAt": "stale-base-ts",
+                        "force": true,
+                        "derivedUpdates": [{
+                            "id": child_id,
+                            "overlay": updated_overlay,
+                            "baseUpdatedAt": "stale-child-ts"
+                        }]
+                    })
+                    .to_string(),
+                ),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{force_saved}");
 
     let _ = std::fs::remove_dir_all(dir);
 }

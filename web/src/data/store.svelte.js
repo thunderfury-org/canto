@@ -11,19 +11,20 @@ import {
 } from './studioAuth.js';
 import { normalizeTemplateContent } from './templateDocument.js';
 import {
-  baseTemplateOf,
   defaultDerivedName,
   isDerivedTemplate,
-  normalizeOverlay,
   synthesizeTemplateContent,
 } from './templateOverlay.js';
 import {
   applyCascadePlanToTemplates,
   applySavedBatchToList,
   applySavedTemplateToList,
+  buildCreateTemplateBody,
+  buildPreviewBody,
   commitTemplateSave,
   createTemplateRequest,
   createTemplateSession,
+  detachTemplateLocal,
   detachTemplateRequest,
   dirtyDerivedChildren,
   discardAllTemplatesLocal,
@@ -34,9 +35,13 @@ import {
   isMissing,
   isStale,
   mergeTemplateList,
+  normalizeTemplateDraftContent,
   noteProgrammaticRewrite as markProgrammaticRewrite,
   noteUserEdit as markUserEdit,
+  resynthesizeDerivedChildren,
   saveAllDrafts as commitAllDrafts,
+  updateDerivedTemplateOverlay,
+  updateTemplateModuleOverride,
 } from './templateDraft.js';
 import {
   canSaveSourceDraft,
@@ -415,19 +420,10 @@ class StudioStore {
     const tpl = this.templates.find((t) => t.id === tplId);
     if (tpl) {
       tpl.updatedAt = new Date().toISOString();
+      if (!isDerivedTemplate(tpl)) {
+        resynthesizeDerivedChildren(this.templates, tplId);
+      }
     }
-    this.templates = [...this.templates];
-  }
-
-  updateTemplateContent(tplId, newContent) {
-    const tpl = this.templates.find((t) => t.id === tplId);
-    if (!tpl) return;
-    tpl.content = newContent;
-    if (this.isAuthenticated) {
-      this.noteUserEdit(tplId);
-      return;
-    }
-    tpl.updatedAt = new Date().toISOString();
     this.templates = [...this.templates];
   }
 
@@ -435,8 +431,32 @@ class StudioStore {
     if (!this.isAuthenticated || !tplId) return;
     const template = this.templates.find((t) => t.id === tplId);
     if (!template) return;
+    if (!isDerivedTemplate(template)) {
+      resynthesizeDerivedChildren(this.templates, tplId);
+    }
     this.templateSession = markUserEdit(this.templateSession, template);
     this.draftEpoch += 1;
+  }
+
+  applyDerivedOverlay(tplId, overlay) {
+    if (!updateDerivedTemplateOverlay(this.templates, tplId, overlay)) return false;
+    this.touchTemplate(tplId);
+    return true;
+  }
+
+  applyModuleOverrideAction(tplId, action, key, value) {
+    if (!updateTemplateModuleOverride(this.templates, tplId, action, key, value)) return false;
+    this.touchTemplate(tplId);
+    return true;
+  }
+
+  syncTemplateNormalization(tplId) {
+    const tpl = this.templates.find((t) => t.id === tplId);
+    if (!tpl || !normalizeTemplateDraftContent(tpl, this.templates)) return false;
+    if (this.isAuthenticated && this.templatesLoaded) {
+      this.noteProgrammaticRewrite(tpl.id);
+    }
+    return true;
   }
 
   noteProgrammaticRewrite(tplId) {
@@ -636,21 +656,11 @@ class StudioStore {
   }
 
   async createTemplate(payload = {}) {
-    const hasBase =
-      typeof payload.baseTemplateId === 'string' && payload.baseTemplateId.trim().length > 0;
-    const base = hasBase ? this.templates.find((t) => t.id === payload.baseTemplateId) : null;
-    const body = hasBase
-      ? {
-          name: payload.name || defaultDerivedName(base),
-          description: payload.description ?? '基于基础模板派生的配置变体',
-          baseTemplateId: payload.baseTemplateId.trim(),
-          overlay: normalizeOverlay(payload.overlay),
-        }
-      : {
-          name: payload.name || `自定义模板 ${this.templates.length + 1}`,
-          description: payload.description || '新建的自定义配置模板',
-          content: JSON.parse(JSON.stringify(payload.content || defaultTemplateRaw)),
-        };
+    const { hasBase, base, body } = buildCreateTemplateBody(
+      payload,
+      this.templates,
+      defaultTemplateRaw,
+    );
     if (!this.isAuthenticated) {
       const local = {
         id: 'tpl_' + Date.now(),
@@ -712,15 +722,7 @@ class StudioStore {
     const template = this.templates.find((t) => t.id === id);
     if (!template) return false;
     if (!this.isAuthenticated) {
-      const base = baseTemplateOf(template, this.templates);
-      const materialized = synthesizeTemplateContent(
-        base?.content ?? template.content ?? {},
-        template.overlay,
-      );
-      delete template.baseTemplateId;
-      delete template.overlay;
-      template.content = materialized;
-      template.updatedAt = new Date().toISOString();
+      if (!detachTemplateLocal(this.templates, id)) return false;
       this.templates = [...this.templates];
       this.templateSaveError = '';
       this.draftEpoch += 1;
@@ -1245,18 +1247,13 @@ class StudioStore {
       throw new Error('需要先登录 Web Studio');
     }
     const tpl = this.templates.find((t) => t.id === tplId);
-    const body = isDerivedTemplate(tpl)
-      ? {
-          baseTemplateId: tpl.baseTemplateId,
-          overlay: normalizeOverlay(tpl.overlay),
-          sourceIds,
-          check,
-        }
-      : {
-          content: tpl?.content,
-          sourceIds,
-          check,
-        };
+    const body = buildPreviewBody(
+      tpl,
+      this.templates,
+      (id) => this.isTemplateDirty(id),
+      sourceIds,
+      check,
+    );
     const res = await fetch(`/api/templates/${tplId}/preview`, {
       method: 'POST',
       credentials: 'same-origin',

@@ -78,26 +78,17 @@
     unsuppressBaseRule,
     validateDerivedDnsServerTag,
   } from '../data/templateOverlay.js';
-  import { flip } from 'svelte/animate';
-  import { cubicOut } from 'svelte/easing';
-  import { createStableKeyResolver, prefersReducedMotion } from '../data/listUtils.js';
+  import { createZonedDragHandlers, prefersReducedMotion } from '../data/listUtils.js';
   import RuleConditionsEditor from '../components/RuleConditionsEditor.svelte';
   import { store } from '../data/store.svelte.js';
   import Drawer from '../components/Drawer.svelte';
-  import ActionMenu from '../components/ActionMenu.svelte';
-  import DerivedDnsServers from '../components/DerivedDnsServers.svelte';
-  import DerivedRuleRows from '../components/DerivedRuleRows.svelte';
-  import DnsScalarControl from '../components/DnsScalarControl.svelte';
   import DnsScalarsBar from '../components/DnsScalarsBar.svelte';
   import DnsServerDrawerFields from '../components/DnsServerDrawerFields.svelte';
   import DnsServersTable from '../components/DnsServersTable.svelte';
+  import ModuleOverrideControl from '../components/ModuleOverrideControl.svelte';
+  import RuleRowsList from '../components/RuleRowsList.svelte';
   import StaleSuppressionsBanner from '../components/StaleSuppressionsBanner.svelte';
   import Plus from 'lucide-svelte/icons/plus';
-  import Trash2 from 'lucide-svelte/icons/trash-2';
-  import ArrowUp from 'lucide-svelte/icons/arrow-up';
-  import ArrowDown from 'lucide-svelte/icons/arrow-down';
-  import GripVertical from 'lucide-svelte/icons/grip-vertical';
-  import Pencil from 'lucide-svelte/icons/pencil';
 
   let {
     dns = null,
@@ -177,7 +168,6 @@
 
   const dnsMatchFields = matchFieldsFor('dns');
 
-  const getRuleKey = createStableKeyResolver('dns_rule');
   const reducedMotion = prefersReducedMotion();
 
   let effectiveDns = $derived(isDerived ? resolveEffectiveDns(overlay, baseContent, dns) : dns);
@@ -385,12 +375,8 @@
       : createNewDnsRuleDraft(preferred);
   }
 
-  function forceCancelDrawer() {
-    drawer = null;
-  }
-
   function cancelDrawer() {
-    forceCancelDrawer();
+    drawer = null;
   }
 
   function finishDrawer() {
@@ -492,7 +478,7 @@
     });
     if (!ok) return;
     onCommit(withDnsServers(baseDns(), removeRule(servers, index)));
-    if (drawer?.kind === 'server' && drawer.mode === 'edit') forceCancelDrawer();
+    if (drawer?.kind === 'server' && drawer.mode === 'edit') cancelDrawer();
   }
 
   async function removeAddedDerivedServer(addIndex) {
@@ -504,7 +490,7 @@
     });
     if (!ok) return;
     onCommitOverlay(removeOverlayDnsServer(overlay, addIndex));
-    if (drawer?.kind === 'server' && drawer.mode === 'add-edit') forceCancelDrawer();
+    if (drawer?.kind === 'server' && drawer.mode === 'add-edit') cancelDrawer();
   }
 
   function commitRules(nextRules) {
@@ -534,49 +520,25 @@
     } else {
       commitRules(removeRule([...rules], index));
     }
-    if (drawer?.kind === 'rule' && drawer.mode === 'edit') forceCancelDrawer();
+    if (drawer?.kind === 'rule' && drawer.mode === 'edit') cancelDrawer();
   }
 
-  function onDragStart(event, index, zone = '') {
-    event.dataTransfer.effectAllowed = 'move';
-    event.dataTransfer.setData('text/plain', String(index));
-    const row = event.currentTarget.closest('[role="listitem"]');
-    if (row && event.dataTransfer.setDragImage) {
-      event.dataTransfer.setDragImage(row, 24, Math.round(row.offsetHeight / 2) || 20);
-    }
-    setTimeout(() => {
-      dragFrom = index;
-      dragZone = zone;
-    }, 0);
-  }
-
-  function onDragOver(event, index, zone = '') {
-    if (isDerived && dragZone !== zone) return;
-    event.preventDefault();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-    dragOver = index;
-  }
-
-  function onDrop(event, index, zone = '') {
-    if (isDerived && dragZone !== zone) return;
-    event.preventDefault();
-    const from = dragFrom;
-    dragFrom = -1;
-    dragOver = -1;
-    dragZone = '';
-    if (from < 0 || from === index) return;
-    if (isDerived && zone) {
-      onCommitOverlay(reorderOverlayRule(overlay, 'dns', zone, from, index));
-      return;
-    }
-    commitRules(reorderRule([...rules], from, index));
-  }
-
-  function onDragEnd() {
-    dragFrom = -1;
-    dragOver = -1;
-    dragZone = '';
-  }
+  const { onDragStart, onDragOver, onDrop, onDragEnd } = createZonedDragHandlers({
+    getState: () => ({ dragFrom, dragOver, dragZone }),
+    setState: (patch) => {
+      if ('dragFrom' in patch) dragFrom = patch.dragFrom;
+      if ('dragOver' in patch) dragOver = patch.dragOver;
+      if ('dragZone' in patch) dragZone = patch.dragZone;
+    },
+    isZoned: () => isDerived,
+    onReorder: (from, to, zone) => {
+      if (isDerived && zone) {
+        onCommitOverlay(reorderOverlayRule(overlay, 'dns', zone, from, to));
+        return;
+      }
+      commitRules(reorderRule([...rules], from, to));
+    },
+  });
 
   function chooseResult(mode) {
     drawer.draft = selectDnsResultMode(cloneData(drawer.draft), mode);
@@ -593,33 +555,25 @@
 </script>
 
 <div class="space-y-4">
-  {#if isDerived}
-    <DerivedDnsServers
-      rows={derivedServerRows}
-      {namedServerTags}
-      {duplicatedTags}
-      {outboundTags}
-      {staleServerOverlays}
-      onCreate={openServerCreate}
-      onPatch={openDerivedServerPatch}
-      onClearPatch={(tag) => onCommitOverlay(clearDnsServerPatch(overlay, tag))}
-      onSuppress={(tag) => onCommitOverlay(suppressBaseDnsServer(overlay, tag))}
-      onUnsuppress={(tag) => onCommitOverlay(unsuppressBaseDnsServer(overlay, tag))}
-      onEditAdded={openDerivedAddedServerEdit}
-      onRemoveAdded={removeAddedDerivedServer}
-      onClearStaleServers={() => onCommitOverlay(clearStaleDnsServerOverlays(overlay, baseContent))}
-    />
-  {:else}
-    <DnsServersTable
-      {servers}
-      {namedServerTags}
-      {duplicatedTags}
-      {outboundTags}
-      onCreate={openServerCreate}
-      onEdit={openServerEdit}
-      onRemove={removeServer}
-    />
-  {/if}
+  <DnsServersTable
+    {isDerived}
+    {servers}
+    rows={derivedServerRows}
+    {namedServerTags}
+    {duplicatedTags}
+    {outboundTags}
+    {staleServerOverlays}
+    onCreate={openServerCreate}
+    onEdit={openServerEdit}
+    onRemove={removeServer}
+    onPatch={openDerivedServerPatch}
+    onClearPatch={(tag) => onCommitOverlay(clearDnsServerPatch(overlay, tag))}
+    onSuppress={(tag) => onCommitOverlay(suppressBaseDnsServer(overlay, tag))}
+    onUnsuppress={(tag) => onCommitOverlay(unsuppressBaseDnsServer(overlay, tag))}
+    onEditAdded={openDerivedAddedServerEdit}
+    onRemoveAdded={removeAddedDerivedServer}
+    onClearStaleServers={() => onCommitOverlay(clearStaleDnsServerOverlays(overlay, baseContent))}
+  />
 
   <div class="bg-white border border-slate-200 rounded-lg p-4 space-y-3.5">
     <div class="flex items-center justify-between border-b border-slate-200 pb-3 gap-3">
@@ -687,156 +641,35 @@
         <span class="{isDerived ? 'w-32' : 'w-10'} text-right shrink-0">操作</span>
       </div>
       <div class="divide-y divide-slate-200" role="list">
-        {#if isDerived}
-          <DerivedRuleRows
-            rows={derivedRows}
-            prependCount={prependRules.length}
-            appendCount={appendRules.length}
-            emptyText="当前既无继承 DNS 规则也无增量规则，可点击上方「+ 前置规则」或「+ 追加规则」添加"
-            actionNoun=" DNS 规则"
-            allTrafficFallback={false}
-            resultArrow="→"
-            toneClass={TONE_CLASS}
-            describeRule={describeDerivedDnsRule}
-            {dragFrom}
-            {dragOver}
-            {dragZone}
-            {reducedMotion}
-            {onDragStart}
-            {onDragOver}
-            {onDrop}
-            {onDragEnd}
-            onEdit={openRuleEdit}
-            onMove={move}
-            onRemove={removeAt}
-            onSuppress={(rule) => onCommitOverlay(suppressBaseRule(overlay, 'dns', rule))}
-            onUnsuppress={(rule) => onCommitOverlay(unsuppressBaseRule(overlay, 'dns', rule))}
-          />
-        {:else}
-          {#if rules.length === 0}
-            <div class="py-10 text-center text-xs text-slate-500">还没有 DNS 规则</div>
-          {/if}
-          {#each rules as rule, rIdx (getRuleKey(rule, rIdx))}
-            {@const summary = summarizeDnsRule(rule)}
-            {@const missing = findUndefinedRuleTags(rule, ruleTags)}
-            {@const missingServer =
-              summary.resultKind === 'server' ? missingTag(summary.server, namedServerTags) : ''}
-            {@const isDragging = dragFrom === rIdx}
-            {@const isOver = dragOver === rIdx && dragFrom !== -1 && dragFrom !== rIdx}
-            <div
-              role="listitem"
-              animate:flip={{ duration: reducedMotion ? 0 : 220, easing: cubicOut }}
-              class="group relative flex items-center gap-3 px-3 py-2.5 bg-white transition-colors {isDragging
-                ? 'opacity-30 bg-slate-50'
-                : isOver
-                  ? 'bg-brand-50/60 ring-1 ring-brand-500/40 z-10'
-                  : 'hover:bg-slate-50'}"
-              ondragover={(event) => onDragOver(event, rIdx)}
-              ondrop={(event) => onDrop(event, rIdx)}
-            >
-              <div class="w-14 flex items-center justify-center gap-1.5 shrink-0 text-slate-500">
-                <button
-                  type="button"
-                  draggable="true"
-                  title="拖动排序"
-                  aria-label="拖动排序"
-                  class="text-slate-400 group-hover:text-slate-700 hover:!text-slate-800 cursor-grab active:cursor-grabbing p-0.5 bg-transparent border-0"
-                  ondragstart={(event) => onDragStart(event, rIdx)}
-                  ondragend={onDragEnd}
-                >
-                  <GripVertical size={13} aria-hidden="true" />
-                </button>
-                <span class="font-mono tabular-nums text-[11px] text-slate-500"
-                  >{String(rIdx + 1).padStart(2, '0')}</span
-                >
-              </div>
-              <button
-                type="button"
-                class="flex-1 min-w-0 flex items-center gap-3 py-0.5 text-left cursor-pointer bg-transparent border-0"
-                onclick={() => openRuleEdit(rIdx)}
-              >
-                <div class="flex-1 min-w-0">
-                  <div
-                    class="font-mono text-xs text-slate-800 group-hover:text-brand-600 transition-colors break-words"
-                  >
-                    {#if summary.conditionsText}
-                      <span>{summary.conditionsText}</span>
-                    {:else}
-                      <span class="text-slate-500 italic font-sans text-xs">无匹配条件</span>
-                    {/if}
-                  </div>
-                  {#if summary.unknown || missing.length > 0}
-                    <div class="flex flex-wrap items-center gap-2 mt-1 text-[10px]">
-                      {#if summary.unknown}
-                        <span
-                          class="text-slate-500 bg-white border border-slate-200 px-1.5 py-0.5 rounded"
-                          >另含未识别字段</span
-                        >
-                      {/if}
-                      {#if missing.length > 0}
-                        <span
-                          class="text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded"
-                        >
-                          未定义规则集：{missing.join('、')}
-                        </span>
-                      {/if}
-                    </div>
-                  {/if}
-                </div>
-                <div class="w-48 shrink-0 flex items-center gap-2">
-                  <span class="text-slate-400 shrink-0">→</span>
-                  {#if summary.resultText}
-                    <span
-                      class="inline-flex items-center px-2 py-0.5 rounded text-[11px] border font-mono {TONE_CLASS[
-                        missingServer ? 'missing' : dnsResultTone(summary)
-                      ] || TONE_CLASS.none}"
-                    >
-                      <span class="truncate max-w-[140px]"
-                        >{missingServer
-                          ? `${summary.resultText}（未定义）`
-                          : summary.resultText}</span
-                      >
-                    </span>
-                  {:else}
-                    <span class="text-slate-400 text-xs">未指定</span>
-                  {/if}
-                </div>
-              </button>
-              <div class="w-10 shrink-0 flex items-center justify-end">
-                <ActionMenu
-                  ariaLabel="操作第 {rIdx + 1} 条 DNS 规则"
-                  items={[
-                    {
-                      label: '编辑规则',
-                      icon: Pencil,
-                      onclick: () => openRuleEdit(rIdx),
-                    },
-                    {
-                      label: '上移',
-                      icon: ArrowUp,
-                      disabled: rIdx === 0,
-                      dividerBefore: true,
-                      onclick: () => move(rIdx, -1),
-                    },
-                    {
-                      label: '下移',
-                      icon: ArrowDown,
-                      disabled: rIdx === rules.length - 1,
-                      onclick: () => move(rIdx, 1),
-                    },
-                    {
-                      label: '删除规则',
-                      icon: Trash2,
-                      danger: true,
-                      dividerBefore: true,
-                      onclick: () => removeAt(rIdx),
-                    },
-                  ]}
-                />
-              </div>
-            </div>
-          {/each}
-        {/if}
+        <RuleRowsList
+          {isDerived}
+          rows={derivedRows}
+          {rules}
+          keyPrefix="dns_rule"
+          prependCount={prependRules.length}
+          appendCount={appendRules.length}
+          emptyText={isDerived
+            ? '当前既无继承 DNS 规则也无增量规则，可点击上方「+ 前置规则」或「+ 追加规则」添加'
+            : '还没有 DNS 规则'}
+          actionNoun=" DNS 规则"
+          allTrafficFallback={false}
+          resultArrow="→"
+          toneClass={TONE_CLASS}
+          describeRule={describeDerivedDnsRule}
+          {dragFrom}
+          {dragOver}
+          {dragZone}
+          {reducedMotion}
+          {onDragStart}
+          {onDragOver}
+          {onDrop}
+          {onDragEnd}
+          onEdit={openRuleEdit}
+          onMove={move}
+          onRemove={removeAt}
+          onSuppress={(rule) => onCommitOverlay(suppressBaseRule(overlay, 'dns', rule))}
+          onUnsuppress={(rule) => onCommitOverlay(unsuppressBaseRule(overlay, 'dns', rule))}
+        />
       </div>
       <div
         class="flex items-center gap-3 px-3 py-2.5 bg-slate-50 border-t border-dashed border-slate-200 text-xs"
@@ -881,13 +714,16 @@
             ? 'md:w-44 flex items-center justify-end gap-1.5'
             : 'hidden md:block md:w-56'} shrink-0"
         >
-          {#if isDerived}
-            <DnsScalarControl
-              overridden={Boolean(scalarOverriddenMap.final)}
-              onBegin={() => onCommitOverlay(beginDnsScalarOverride(overlay, baseContent, 'final'))}
-              onClear={() => onCommitOverlay(clearDnsScalarOverride(overlay, 'final'))}
-            />
-          {/if}
+          <ModuleOverrideControl
+            part="both"
+            scalar
+            {isDerived}
+            overridden={Boolean(scalarOverriddenMap.final)}
+            moduleKey="final"
+            onToggleOverride={(key) =>
+              onCommitOverlay(beginDnsScalarOverride(overlay, baseContent, key))}
+            onRestoreInherit={(key) => onCommitOverlay(clearDnsScalarOverride(overlay, key))}
+          />
         </div>
       </div>
     </div>

@@ -1,5 +1,5 @@
 <script>
-  import DnsScalarControl from './DnsScalarControl.svelte';
+  import ModuleOverrideControl from './ModuleOverrideControl.svelte';
   import { DNS_FLAGS } from '../data/dns.js';
 
   let {
@@ -35,13 +35,15 @@
         {/each}
       </select>
     </label>
-    {#if isDerived}
-      <DnsScalarControl
-        overridden={Boolean(overriddenMap.strategy)}
-        onBegin={() => onBeginScalar('strategy')}
-        onClear={() => onClearScalar('strategy')}
-      />
-    {/if}
+    <ModuleOverrideControl
+      part="both"
+      scalar
+      {isDerived}
+      overridden={Boolean(overriddenMap.strategy)}
+      moduleKey="strategy"
+      onToggleOverride={onBeginScalar}
+      onRestoreInherit={onClearScalar}
+    />
   </div>
 
   {#each DNS_FLAGS as flag}
@@ -58,13 +60,15 @@
         />
         <span>{flag.label}</span>
       </label>
-      {#if isDerived}
-        <DnsScalarControl
-          overridden={flagOverridden}
-          onBegin={() => onBeginScalar(flag.key)}
-          onClear={() => onClearScalar(flag.key)}
-        />
-      {/if}
+      <ModuleOverrideControl
+        part="both"
+        scalar
+        {isDerived}
+        overridden={flagOverridden}
+        moduleKey={flag.key}
+        onToggleOverride={onBeginScalar}
+        onRestoreInherit={onClearScalar}
+      />
     </div>
   {/each}
 
@@ -83,13 +87,15 @@
         class="field w-32 px-2 py-0.5 text-xs font-mono disabled:opacity-60 disabled:cursor-not-allowed"
       />
     </label>
-    {#if isDerived}
-      <DnsScalarControl
-        overridden={Boolean(overriddenMap.client_subnet)}
-        onBegin={() => onBeginScalar('client_subnet')}
-        onClear={() => onClearScalar('client_subnet')}
-      />
-    {/if}
+    <ModuleOverrideControl
+      part="both"
+      scalar
+      {isDerived}
+      overridden={Boolean(overriddenMap.client_subnet)}
+      moduleKey="client_subnet"
+      onToggleOverride={onBeginScalar}
+      onRestoreInherit={onClearScalar}
+    />
   </div>
 
   <div class="flex flex-col gap-0.5">
@@ -109,13 +115,15 @@
             : ''}"
         />
       </label>
-      {#if isDerived}
-        <DnsScalarControl
-          overridden={Boolean(overriddenMap.cache_capacity)}
-          onBegin={() => onBeginScalar('cache_capacity')}
-          onClear={() => onClearScalar('cache_capacity')}
-        />
-      {/if}
+      <ModuleOverrideControl
+        part="both"
+        scalar
+        {isDerived}
+        overridden={Boolean(overriddenMap.cache_capacity)}
+        moduleKey="cache_capacity"
+        onToggleOverride={onBeginScalar}
+        onRestoreInherit={onClearScalar}
+      />
     </div>
     {#if cacheCapacityError}
       <span aria-live="polite" class="text-[10px] text-rose-700">{cacheCapacityError}</span>

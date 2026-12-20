@@ -733,3 +733,142 @@ async fn test_derived_template_dns_servers_tag_merge_scalars_preview_and_compile
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn test_preview_derived_template_with_unsaved_base_content() {
+    let (state, dir) = test_state(test_settings());
+    let app = create_app(state);
+
+    let (status, base) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "POST",
+                "/api/templates",
+                Body::from(
+                    json!({
+                        "name": "基础模板",
+                        "content": {
+                            "log": { "level": "warn" },
+                            "policy_groups": [
+                                { "type": "direct", "tag": "直连" },
+                                { "type": "selector", "tag": "默认策略", "outbounds": ["直连"] }
+                            ],
+                            "dns": { "servers": [{ "tag": "dns_direct", "type": "local" }], "final": "dns_direct" },
+                            "route": { "final": "默认策略", "rules": [{ "action": "sniff" }] }
+                        }
+                    })
+                    .to_string(),
+                ),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{base}");
+    let base_id = base["id"].as_str().unwrap().to_string();
+
+    let (status, child) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "POST",
+                "/api/templates",
+                Body::from(
+                    json!({
+                        "name": "派生模板",
+                        "baseTemplateId": base_id,
+                        "overlay": {
+                            "modules": {},
+                            "route": {
+                                "rules": {
+                                    "append": [{ "ip_is_private": true, "outbound": "直连" }]
+                                }
+                            }
+                        }
+                    })
+                    .to_string(),
+                ),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{child}");
+    let child_id = child["id"].as_str().unwrap().to_string();
+
+    // Unsaved base draft adds "备用直连" and routes to it
+    let mut unsaved_base = base["content"].clone();
+    unsaved_base["log"] = json!({ "level": "debug" });
+    unsaved_base["policy_groups"] = json!([
+        { "type": "direct", "tag": "直连" },
+        { "type": "direct", "tag": "备用直连" },
+        { "type": "selector", "tag": "默认策略", "outbounds": ["直连", "备用直连"] }
+    ]);
+
+    let (status, preview) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "POST",
+                &format!("/api/templates/{child_id}/preview"),
+                Body::from(
+                    json!({
+                        "overlay": {
+                            "route": {
+                                "scalars": { "final": "备用直连" },
+                                "rules": {
+                                    "append": [{ "ip_is_private": true, "outbound": "备用直连" }]
+                                }
+                            }
+                        },
+                        "baseContent": unsaved_base,
+                        "check": false
+                    })
+                    .to_string(),
+                ),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["config"]["log"]["level"], "debug");
+    assert_eq!(preview["config"]["route"]["final"], "备用直连");
+
+    // Passing baseContent without overlay must be rejected with 400
+    let (status, err_no_overlay) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "POST",
+                &format!("/api/templates/{base_id}/preview"),
+                Body::from(json!({ "baseContent": base["content"], "check": false }).to_string()),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err_no_overlay}");
+
+    // Passing invalid baseContent with overlay must be rejected with 400
+    let mut invalid_base = base["content"].clone();
+    invalid_base["route"]["final"] = json!("不存在出站");
+    let (status, err_bad_base) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "POST",
+                &format!("/api/templates/{child_id}/preview"),
+                Body::from(
+                    json!({
+                        "overlay": { "modules": {} },
+                        "baseContent": invalid_base,
+                        "check": false
+                    })
+                    .to_string(),
+                ),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err_bad_base}");
+
+    let _ = std::fs::remove_dir_all(dir);
+}

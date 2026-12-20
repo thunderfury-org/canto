@@ -46,25 +46,16 @@
     unsuppressBaseRule,
   } from '../data/templateOverlay.js';
   import { STRATEGIES } from '../data/dns.js';
-  import { flip } from 'svelte/animate';
-  import { cubicOut } from 'svelte/easing';
-  import { createStableKeyResolver, prefersReducedMotion } from '../data/listUtils.js';
+  import { createZonedDragHandlers, prefersReducedMotion } from '../data/listUtils.js';
   import RuleConditionsEditor from '../components/RuleConditionsEditor.svelte';
   import { store } from '../data/store.svelte.js';
   import Drawer from '../components/Drawer.svelte';
-  import ActionMenu from '../components/ActionMenu.svelte';
-  import DerivedRuleRows from '../components/DerivedRuleRows.svelte';
+  import ModuleOverrideControl from '../components/ModuleOverrideControl.svelte';
+  import RuleRowsList from '../components/RuleRowsList.svelte';
   import StaleSuppressionsBanner from '../components/StaleSuppressionsBanner.svelte';
   import Layers from 'lucide-svelte/icons/layers';
   import Globe from 'lucide-svelte/icons/globe';
   import Plus from 'lucide-svelte/icons/plus';
-  import Trash2 from 'lucide-svelte/icons/trash-2';
-  import ArrowUp from 'lucide-svelte/icons/arrow-up';
-  import ArrowDown from 'lucide-svelte/icons/arrow-down';
-  import GripVertical from 'lucide-svelte/icons/grip-vertical';
-  import Pencil from 'lucide-svelte/icons/pencil';
-  import GitBranchPlus from 'lucide-svelte/icons/git-branch-plus';
-  import Undo2 from 'lucide-svelte/icons/undo-2';
 
   let {
     route = null,
@@ -97,7 +88,6 @@
   };
 
   const routeMatchFields = matchFieldsFor('route');
-  const getRuleKey = createStableKeyResolver('route_rule');
   const reducedMotion = prefersReducedMotion();
 
   let routeOverlay = $derived(readRouteOverlay(overlay));
@@ -200,12 +190,8 @@
     drawer.draft = logical ? createNewLogicalRouteDraft(preferred) : createNewDraft(preferred);
   }
 
-  function forceCancelDrawer() {
-    drawer = null;
-  }
-
   function cancelDrawer() {
-    forceCancelDrawer();
+    drawer = null;
   }
 
   function finishDrawer() {
@@ -297,53 +283,25 @@
     } else {
       commitRules(removeRule([...rules], index));
     }
-    if (drawer?.mode === 'edit') forceCancelDrawer();
+    if (drawer?.mode === 'edit') cancelDrawer();
   }
 
-  function onDragStart(event, index, zone = '') {
-    event.dataTransfer.effectAllowed = 'move';
-    event.dataTransfer.setData('text/plain', String(index));
-
-    const row = event.currentTarget.closest('[role="listitem"]');
-    if (row && event.dataTransfer.setDragImage) {
-      event.dataTransfer.setDragImage(row, 24, Math.round(row.offsetHeight / 2) || 20);
-    }
-
-    setTimeout(() => {
-      dragFrom = index;
-      dragZone = zone;
-    }, 0);
-  }
-
-  function onDragOver(event, index, zone = '') {
-    if (isDerived && dragZone !== zone) return;
-    event.preventDefault();
-    if (event.dataTransfer) {
-      event.dataTransfer.dropEffect = 'move';
-    }
-    dragOver = index;
-  }
-
-  function onDrop(event, index, zone = '') {
-    if (isDerived && dragZone !== zone) return;
-    event.preventDefault();
-    const from = dragFrom;
-    dragFrom = -1;
-    dragOver = -1;
-    dragZone = '';
-    if (from < 0 || from === index) return;
-    if (isDerived && zone) {
-      onCommitOverlay(reorderOverlayRule(overlay, 'route', zone, from, index));
-      return;
-    }
-    commitRules(reorderRule([...rules], from, index));
-  }
-
-  function onDragEnd() {
-    dragFrom = -1;
-    dragOver = -1;
-    dragZone = '';
-  }
+  const { onDragStart, onDragOver, onDrop, onDragEnd } = createZonedDragHandlers({
+    getState: () => ({ dragFrom, dragOver, dragZone }),
+    setState: (patch) => {
+      if ('dragFrom' in patch) dragFrom = patch.dragFrom;
+      if ('dragOver' in patch) dragOver = patch.dragOver;
+      if ('dragZone' in patch) dragZone = patch.dragZone;
+    },
+    isZoned: () => isDerived,
+    onReorder: (from, to, zone) => {
+      if (isDerived && zone) {
+        onCommitOverlay(reorderOverlayRule(overlay, 'route', zone, from, to));
+        return;
+      }
+      commitRules(reorderRule([...rules], from, to));
+    },
+  });
 
   function chooseResult(mode) {
     drawer.draft = selectResultMode(cloneData(drawer.draft), mode);
@@ -362,7 +320,7 @@
     return findUndefinedRuleTags(rule, ruleTags);
   }
 
-  function describeDerivedRouteRule(rule) {
+  function describeRouteRuleRow(rule) {
     const summary = summarizeRouteRule(rule);
     return {
       summary,
@@ -372,38 +330,6 @@
     };
   }
 </script>
-
-{#snippet scalarStatusBadge(overridden)}
-  <span
-    class="font-sans text-[10px] font-medium px-1.5 py-0.5 rounded border {overridden
-      ? 'bg-brand-50 border-brand-200 text-brand-700'
-      : 'bg-slate-100 border-slate-200 text-slate-600'}"
-  >
-    {overridden ? '本端覆写' : '继承'}
-  </span>
-{/snippet}
-
-{#snippet scalarToggleButton(scalarKey, overridden)}
-  {#if overridden}
-    <button
-      type="button"
-      onclick={() => onCommitOverlay(clearRouteScalarOverride(overlay, scalarKey))}
-      class="btn btn-secondary text-[11px] px-2 py-0.5"
-    >
-      <Undo2 size={11} aria-hidden="true" />
-      <span>恢复继承</span>
-    </button>
-  {:else}
-    <button
-      type="button"
-      onclick={() => onCommitOverlay(beginRouteScalarOverride(overlay, baseContent, scalarKey))}
-      class="btn btn-secondary text-[11px] px-2 py-0.5"
-    >
-      <GitBranchPlus size={11} aria-hidden="true" />
-      <span>覆写</span>
-    </button>
-  {/if}
-{/snippet}
 
 <div class="bg-white border border-slate-200 rounded-lg p-4 space-y-3.5">
   <!-- Title & Action -->
@@ -460,10 +386,16 @@
           <Globe size={13} class="text-slate-500" aria-hidden="true" />
           <span>全局解析环境:</span>
         </span>
-        {#if isDerived}
-          {@render scalarStatusBadge(resolverOverridden)}
-          {@render scalarToggleButton('default_domain_resolver', resolverOverridden)}
-        {/if}
+        <ModuleOverrideControl
+          part="both"
+          scalar
+          {isDerived}
+          overridden={resolverOverridden}
+          moduleKey="default_domain_resolver"
+          onToggleOverride={(key) =>
+            onCommitOverlay(beginRouteScalarOverride(overlay, baseContent, key))}
+          onRestoreInherit={(key) => onCommitOverlay(clearRouteScalarOverride(overlay, key))}
+        />
       </div>
       <label class="flex items-center gap-2">
         <span class="text-slate-500">解析服务器</span>
@@ -499,7 +431,7 @@
         </select>
       </label>
       <label class="flex items-center gap-2">
-        <span class="text-slate-500">客户端子网</span>
+        <span class="text-slate-500">ECS 子网 (client_subnet)</span>
         <input
           type="text"
           name="routeClientSubnet"
@@ -526,10 +458,16 @@
         />
         <span class="text-xs">自动探测出站接口</span>
       </label>
-      {#if isDerived}
-        {@render scalarStatusBadge(autoDetectOverridden)}
-        {@render scalarToggleButton('auto_detect_interface', autoDetectOverridden)}
-      {/if}
+      <ModuleOverrideControl
+        part="both"
+        scalar
+        {isDerived}
+        overridden={autoDetectOverridden}
+        moduleKey="auto_detect_interface"
+        onToggleOverride={(key) =>
+          onCommitOverlay(beginRouteScalarOverride(overlay, baseContent, key))}
+        onRestoreInherit={(key) => onCommitOverlay(clearRouteScalarOverride(overlay, key))}
+      />
     </div>
   </div>
 
@@ -547,171 +485,35 @@
 
     <!-- Rows List -->
     <div class="divide-y divide-slate-200" role="list">
-      {#if isDerived}
-        <DerivedRuleRows
-          rows={derivedRows}
-          prependCount={prependRules.length}
-          appendCount={appendRules.length}
-          emptyText="当前既无继承规则也无增量规则，可点击上方「+ 前置规则」或「+ 追加规则」添加"
-          actionNoun="分流规则"
-          allTrafficFallback={true}
-          resultArrow="↳"
-          toneClass={TONE_CLASS}
-          describeRule={describeDerivedRouteRule}
-          {dragFrom}
-          {dragOver}
-          {dragZone}
-          {reducedMotion}
-          {onDragStart}
-          {onDragOver}
-          {onDrop}
-          {onDragEnd}
-          onEdit={openEdit}
-          onMove={move}
-          onRemove={removeAt}
-          onSuppress={(rule) => onCommitOverlay(suppressBaseRule(overlay, 'route', rule))}
-          onUnsuppress={(rule) => onCommitOverlay(unsuppressBaseRule(overlay, 'route', rule))}
-        />
-      {:else}
-        {#if rules.length === 0}
-          <div class="py-10 text-center text-xs text-slate-500 font-sans">
-            还没有分流规则，点击上方「添加分流规则」创建
-          </div>
-        {/if}
-        {#each rules as rule, rIdx (getRuleKey(rule, rIdx))}
-          {@const summary = summarizeRouteRule(rule)}
-          {@const missing = missingTags(rule)}
-          {@const isDragging = dragFrom === rIdx}
-          {@const isOver = dragOver === rIdx && dragFrom !== -1 && dragFrom !== rIdx}
-          <div
-            role="listitem"
-            animate:flip={{ duration: reducedMotion ? 0 : 220, easing: cubicOut }}
-            class="group relative flex items-center gap-2 md:gap-3 px-3 py-2.5 bg-white transition-colors {isDragging
-              ? 'opacity-30 bg-slate-50'
-              : isOver
-                ? 'bg-brand-50/60 ring-1 ring-brand-500/40 z-10'
-                : 'hover:bg-slate-50'}"
-            ondragover={(event) => onDragOver(event, rIdx)}
-            ondrop={(event) => onDrop(event, rIdx)}
-          >
-            {#if isOver}
-              <div
-                class="absolute inset-x-0 -top-px h-0.5 bg-slate-300 z-20 pointer-events-none"
-              ></div>
-            {/if}
-
-            <!-- Col 1: Index + Drag Handle -->
-            <div
-              class="w-12 md:w-14 flex items-center justify-start md:justify-center gap-1 md:gap-1.5 shrink-0 text-slate-500 font-mono text-xs select-none"
-            >
-              <button
-                type="button"
-                draggable="true"
-                title="拖动排序"
-                aria-label="拖动排序"
-                class="text-slate-400 group-hover:text-slate-700 hover:!text-slate-900 cursor-grab active:cursor-grabbing p-0.5 rounded transition-colors bg-transparent border-0"
-                ondragstart={(event) => onDragStart(event, rIdx)}
-                ondragend={onDragEnd}
-              >
-                <GripVertical size={13} aria-hidden="true" />
-              </button>
-              <span class="tabular-nums font-semibold text-[11px] text-slate-500"
-                >{String(rIdx + 1).padStart(2, '0')}</span
-              >
-            </div>
-
-            <!-- Col 2 & 3: Seamless Clickable Row Body -->
-            <button
-              type="button"
-              class="flex-1 min-w-0 flex flex-col md:flex-row md:items-center gap-1.5 md:gap-3 cursor-pointer border-0 bg-transparent py-0.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
-              onclick={() => openEdit(rIdx)}
-            >
-              <div class="flex-1 min-w-0">
-                <div
-                  class="font-mono text-xs text-slate-800 break-words leading-relaxed group-hover:text-brand-600 transition-colors"
-                >
-                  {#if summary.conditionsText}
-                    <span>{summary.conditionsText}</span>
-                  {:else if summary.resultText}
-                    <span class="text-slate-500 italic font-sans text-xs"
-                      >全部流量 (无过滤特征)</span
-                    >
-                  {:else}
-                    <span class="text-slate-500 italic font-sans text-xs">无匹配条件</span>
-                  {/if}
-                </div>
-                {#if summary.unknown || missing.length > 0}
-                  <div class="flex flex-wrap items-center gap-2 mt-1 text-[10px] font-sans">
-                    {#if summary.unknown}
-                      <span
-                        class="text-slate-500 bg-white border border-slate-200 px-1.5 py-0.5 rounded"
-                        >另含未识别字段</span
-                      >
-                    {/if}
-                    {#if missing.length > 0}
-                      <span
-                        class="text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded"
-                      >
-                        未定义规则集：{missing.join('、')}
-                      </span>
-                    {/if}
-                  </div>
-                {/if}
-              </div>
-
-              <div class="flex md:w-48 shrink-0 items-center gap-1.5 font-mono text-xs">
-                <span class="text-slate-400 shrink-0 select-none" aria-hidden="true">↳</span>
-                {#if summary.resultText}
-                  <span
-                    class="inline-flex items-center px-2 py-0.5 rounded text-[11px] border {TONE_CLASS[
-                      resultTone(summary)
-                    ] || TONE_CLASS.none}"
-                  >
-                    <span class="truncate max-w-[180px] md:max-w-[140px]">{summary.resultText}</span
-                    >
-                  </span>
-                {:else}
-                  <span class="text-slate-400 text-xs">未指定</span>
-                {/if}
-              </div>
-            </button>
-
-            <!-- Col 4: Overflow Menu -->
-            <div class="w-10 shrink-0 flex items-center justify-end">
-              <ActionMenu
-                ariaLabel="操作第 {rIdx + 1} 条分流规则"
-                items={[
-                  {
-                    label: '编辑规则',
-                    icon: Pencil,
-                    onclick: () => openEdit(rIdx),
-                  },
-                  {
-                    label: '上移',
-                    icon: ArrowUp,
-                    disabled: rIdx === 0,
-                    dividerBefore: true,
-                    onclick: () => move(rIdx, -1),
-                  },
-                  {
-                    label: '下移',
-                    icon: ArrowDown,
-                    disabled: rIdx === rules.length - 1,
-                    onclick: () => move(rIdx, 1),
-                  },
-                  {
-                    label: '删除规则',
-                    icon: Trash2,
-                    danger: true,
-                    dividerBefore: true,
-                    onclick: () => removeAt(rIdx),
-                  },
-                ]}
-              />
-            </div>
-          </div>
-        {/each}
-      {/if}
+      <RuleRowsList
+        {isDerived}
+        rows={derivedRows}
+        {rules}
+        keyPrefix="route_rule"
+        prependCount={prependRules.length}
+        appendCount={appendRules.length}
+        emptyText={isDerived
+          ? '当前既无继承规则也无增量规则，可点击上方「+ 前置规则」或「+ 追加规则」添加'
+          : '还没有分流规则，点击上方「添加分流规则」创建'}
+        actionNoun="分流规则"
+        allTrafficFallback={true}
+        resultArrow="↳"
+        toneClass={TONE_CLASS}
+        describeRule={describeRouteRuleRow}
+        {dragFrom}
+        {dragOver}
+        {dragZone}
+        {reducedMotion}
+        {onDragStart}
+        {onDragOver}
+        {onDrop}
+        {onDragEnd}
+        onEdit={openEdit}
+        onMove={move}
+        onRemove={removeAt}
+        onSuppress={(rule) => onCommitOverlay(suppressBaseRule(overlay, 'route', rule))}
+        onUnsuppress={(rule) => onCommitOverlay(unsuppressBaseRule(overlay, 'route', rule))}
+      />
     </div>
 
     <!-- Final / Fallback Row -->
@@ -727,9 +529,7 @@
         </div>
         <div class="flex-1 min-w-0 flex flex-wrap items-center gap-2">
           <span class="text-slate-700 font-sans font-medium text-xs">兜底策略 (Final)</span>
-          {#if isDerived}
-            {@render scalarStatusBadge(finalOverridden)}
-          {/if}
+          <ModuleOverrideControl part="badge" scalar {isDerived} overridden={finalOverridden} />
           <span class="text-slate-500 font-sans text-[11px] hidden sm:inline"
             >未命中上方任何规则时的默认出站分流目标</span
           >
@@ -759,9 +559,16 @@
           ? 'w-32 flex items-center justify-end'
           : 'hidden md:block w-56'} shrink-0 font-sans"
       >
-        {#if isDerived}
-          {@render scalarToggleButton('final', finalOverridden)}
-        {/if}
+        <ModuleOverrideControl
+          part="button"
+          scalar
+          {isDerived}
+          overridden={finalOverridden}
+          moduleKey="final"
+          onToggleOverride={(key) =>
+            onCommitOverlay(beginRouteScalarOverride(overlay, baseContent, key))}
+          onRestoreInherit={(key) => onCommitOverlay(clearRouteScalarOverride(overlay, key))}
+        />
       </div>
     </div>
   </div>

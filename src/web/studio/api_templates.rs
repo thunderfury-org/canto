@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -10,12 +10,13 @@ use super::api::{
     compile_error_response, deserialize_optional_nullable, json_error, run_sing_box_check,
     unique_ids,
 };
+use crate::error::CantoError;
 use crate::web::state::WebState;
 use crate::web::studio::model::{
     TemplateOverlay, new_template_id, now_rfc3339, synthesize_template_content,
     validate_single_layer_base, validate_template_content, validate_template_overlay,
 };
-use crate::web::studio::store::{TemplateDetachPatch, TemplateMutationError, TemplateUpdatePatch};
+use crate::web::studio::store::{TemplateDetachPatch, TemplateUpdatePatch};
 use crate::web::studio::template_cascade::{
     DerivedTemplateUpdate, build_delete_template_conflict_message,
 };
@@ -35,18 +36,6 @@ pub struct CreateTemplateRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DerivedTemplateUpdateRequest {
-    pub id: String,
-    pub name: Option<String>,
-    pub description: Option<String>,
-    pub overlay: TemplateOverlay,
-    pub base_updated_at: Option<String>,
-    #[serde(default)]
-    pub force: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct UpdateTemplateRequest {
     pub name: Option<String>,
     pub description: Option<String>,
@@ -55,7 +44,7 @@ pub struct UpdateTemplateRequest {
     #[serde(default, deserialize_with = "deserialize_optional_nullable")]
     pub overlay: Option<Option<TemplateOverlay>>,
     pub content: Option<Value>,
-    pub derived_updates: Option<Vec<DerivedTemplateUpdateRequest>>,
+    pub derived_updates: Option<Vec<DerivedTemplateUpdate>>,
     /// Baseline `updatedAt` the editor loaded. When set and different from the
     /// stored template, the update is rejected unless `force` is true.
     /// Omitted means replace unconditionally, for callers that predate drafts.
@@ -80,6 +69,7 @@ pub struct DetachTemplateRequest {
 pub struct PreviewTemplateRequest {
     pub content: Option<Value>,
     pub base_template_id: Option<String>,
+    pub base_content: Option<Value>,
     pub overlay: Option<TemplateOverlay>,
     #[serde(default)]
     pub source_ids: Vec<String>,
@@ -87,14 +77,12 @@ pub struct PreviewTemplateRequest {
     pub check: bool,
 }
 
-fn template_mutation_error_response(err: TemplateMutationError) -> Response {
+fn template_error_response(err: CantoError) -> Response {
     match err {
-        TemplateMutationError::InvalidInput(msg) => json_error(StatusCode::BAD_REQUEST, &msg),
-        TemplateMutationError::NotFound(msg) => json_error(StatusCode::NOT_FOUND, &msg),
-        TemplateMutationError::Conflict(msg) => json_error(StatusCode::CONFLICT, &msg),
-        TemplateMutationError::Internal(err) => {
-            json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())
-        }
+        CantoError::InvalidInput(msg) => json_error(StatusCode::BAD_REQUEST, &msg),
+        CantoError::NotFound(msg) => json_error(StatusCode::NOT_FOUND, &msg),
+        CantoError::Conflict(msg) => json_error(StatusCode::CONFLICT, &msg),
+        other => json_error(StatusCode::INTERNAL_SERVER_ERROR, &other.to_string()),
     }
 }
 
@@ -132,7 +120,7 @@ pub async fn create_template(
         .await
     {
         Ok(saved) => (StatusCode::CREATED, Json(saved)).into_response(),
-        Err(err) => template_mutation_error_response(err),
+        Err(err) => template_error_response(err),
     }
 }
 
@@ -147,26 +135,13 @@ pub async fn update_template(
         return json_error(StatusCode::BAD_REQUEST, "name is required");
     }
 
-    let derived_updates = req.derived_updates.map(|list| {
-        list.into_iter()
-            .map(|item| DerivedTemplateUpdate {
-                id: item.id,
-                name: item.name,
-                description: item.description,
-                overlay: item.overlay,
-                base_updated_at: item.base_updated_at,
-                force: item.force || req.force,
-            })
-            .collect()
-    });
-
     let patch = TemplateUpdatePatch {
         name: req.name.map(|n| n.trim().to_string()),
         description: req.description.map(|d| d.trim().to_string()),
         base_template_id: req.base_template_id,
         overlay: req.overlay,
         content: req.content,
-        derived_updates,
+        derived_updates: req.derived_updates,
     };
 
     match state
@@ -174,8 +149,28 @@ pub async fn update_template(
         .update_checked(&id, patch, req.base_updated_at.as_deref(), req.force)
         .await
     {
-        Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
-        Err(err) => template_mutation_error_response(err),
+        Ok((saved, updated_children)) => {
+            let mut resp = (StatusCode::OK, Json(saved)).into_response();
+            if !updated_children.is_empty() {
+                let stamps: Vec<_> = updated_children
+                    .iter()
+                    .filter_map(|child| {
+                        child
+                            .updated_at
+                            .as_deref()
+                            .map(|ts| json!({ "id": child.id, "updatedAt": ts }))
+                    })
+                    .collect();
+                if let Ok(encoded) = serde_json::to_string(&stamps)
+                    && let Ok(val) = HeaderValue::from_str(&encoded)
+                {
+                    resp.headers_mut()
+                        .insert(HeaderName::from_static("x-derived-updated-at"), val);
+                }
+            }
+            resp
+        }
+        Err(err) => template_error_response(err),
     }
 }
 
@@ -216,7 +211,7 @@ pub async fn detach_template(
         .await
     {
         Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
-        Err(err) => template_mutation_error_response(err),
+        Err(err) => template_error_response(err),
     }
 }
 
@@ -266,7 +261,16 @@ pub async fn preview_template(
             Ok(base) => base,
             Err(err) => return json_error(StatusCode::BAD_REQUEST, &err),
         };
-        synthesize_template_content(&base.content, &overlay)
+        if let Some(base_content) = req.base_content {
+            if let Err(err) = validate_template_content(&base_content) {
+                return json_error(StatusCode::BAD_REQUEST, &err);
+            }
+            synthesize_template_content(&base_content, &overlay)
+        } else {
+            synthesize_template_content(&base.content, &overlay)
+        }
+    } else if req.base_content.is_some() {
+        return json_error(StatusCode::BAD_REQUEST, "baseContent requires overlay");
     } else if let Some(content) = req.content {
         content
     } else if let Some(raw_base) = req.base_template_id {

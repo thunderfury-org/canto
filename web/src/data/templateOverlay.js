@@ -1,4 +1,4 @@
-import { cloneJson } from './jsonUtils.js';
+import { cloneJson, isPlainObject } from './jsonUtils.js';
 import {
   DNS_OVERRIDE_SCALARS,
   applyDnsScalarsToTarget,
@@ -49,10 +49,6 @@ const READONLY_INHERITED_SET = new Set(READONLY_INHERITED_SUBTABS);
 const ARRAY_MODULES = new Set(['inbounds', 'endpoints', 'services']);
 const RULE_SCOPES = new Set(['route', 'dns']);
 const RULE_POSITIONS = new Set(['prepend', 'append']);
-
-function isPlainObject(value) {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
-}
 
 function normalizeRuleList(raw) {
   const pickObjects = (list) =>
@@ -148,21 +144,27 @@ export function normalizeOverlay(overlay) {
   return out;
 }
 
-export function readRouteOverlay(overlay) {
-  const normalized = normalizeOverlay(overlay);
+function extractNormalizedRouteOverlay(normalized) {
   return {
     scalars: normalized.route?.scalars ? cloneJson(normalized.route.scalars) : {},
     rules: normalizeRuleList(normalized.route?.rules),
   };
 }
 
-export function readDnsOverlay(overlay) {
-  const normalized = normalizeOverlay(overlay);
+function extractNormalizedDnsOverlay(normalized) {
   return {
     scalars: normalized.dns?.scalars ? cloneJson(normalized.dns.scalars) : {},
     servers: normalizeDnsServers(normalized.dns?.servers),
     rules: normalizeRuleList(normalized.dns?.rules),
   };
+}
+
+export function readRouteOverlay(overlay) {
+  return extractNormalizedRouteOverlay(normalizeOverlay(overlay));
+}
+
+export function readDnsOverlay(overlay) {
+  return extractNormalizedDnsOverlay(normalizeOverlay(overlay));
 }
 
 function assertRuleScope(scope) {
@@ -694,7 +696,7 @@ export function isModuleOverridden(overlay, key) {
   );
 }
 
-export function defaultModuleValue(key) {
+function defaultModuleValue(key) {
   return ARRAY_MODULES.has(key) ? [] : {};
 }
 
@@ -709,7 +711,7 @@ function synthesizeRuleList(baseRules, ruleOverlay) {
   ];
 }
 
-function synthesizeScopeRules(targetMap, scope, baseRulesOverlay, hasRuleOverlay) {
+function synthesizeScopeRules(targetMap, baseRulesOverlay, hasRuleOverlay) {
   if (!hasRuleOverlay) return;
   const hadRules = Object.hasOwn(targetMap, 'rules');
   const baseRules = Array.isArray(targetMap.rules) ? targetMap.rules : [];
@@ -731,7 +733,7 @@ export function synthesizeTemplateContent(baseContent, overlay) {
   }
 
   if (normalized.route) {
-    const routeOverlay = readRouteOverlay(normalized);
+    const routeOverlay = extractNormalizedRouteOverlay(normalized);
     const hadRoute = Object.hasOwn(next, 'route');
     const routeObj = isPlainObject(next.route) ? cloneJson(next.route) : {};
 
@@ -743,7 +745,7 @@ export function synthesizeTemplateContent(baseContent, overlay) {
       }
     }
 
-    synthesizeScopeRules(routeObj, 'route', routeOverlay.rules, Boolean(normalized.route.rules));
+    synthesizeScopeRules(routeObj, routeOverlay.rules, Boolean(normalized.route.rules));
 
     if (hadRoute || Object.keys(routeObj).length > 0) {
       next.route = routeObj;
@@ -751,14 +753,14 @@ export function synthesizeTemplateContent(baseContent, overlay) {
   }
 
   if (normalized.dns) {
-    const dnsOverlay = readDnsOverlay(normalized);
+    const dnsOverlay = extractNormalizedDnsOverlay(normalized);
     const hadDns = Object.hasOwn(next, 'dns');
     const dnsObj = isPlainObject(next.dns) ? cloneJson(next.dns) : {};
 
     applyDnsScalarsToTarget(dnsObj, dnsOverlay.scalars);
 
     synthesizeDnsServers(dnsObj, dnsOverlay.servers, Boolean(normalized.dns.servers));
-    synthesizeScopeRules(dnsObj, 'dns', dnsOverlay.rules, Boolean(normalized.dns.rules));
+    synthesizeScopeRules(dnsObj, dnsOverlay.rules, Boolean(normalized.dns.rules));
 
     if (hadDns || Object.keys(dnsObj).length > 0) {
       next.dns = dnsObj;

@@ -176,3 +176,39 @@ export function formatLocalDateTime(value) {
   }
   return String(value).replace('T', ' ').replace('Z', '').substring(0, 19);
 }
+
+export function createZonedDragHandlers({ getState, setState, isZoned, onReorder }) {
+  function reset() {
+    setState({ dragFrom: -1, dragOver: -1, dragZone: '' });
+  }
+  return {
+    onDragStart(event, index, zone = '') {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', String(index));
+      const row = event.currentTarget?.closest?.('[role="listitem"]');
+      if (row && event.dataTransfer.setDragImage) {
+        event.dataTransfer.setDragImage(row, 24, Math.round(row.offsetHeight / 2) || 20);
+      }
+      setTimeout(() => {
+        setState({ dragFrom: index, dragZone: zone });
+      }, 0);
+    },
+    onDragOver(event, index, zone = '') {
+      if (isZoned() && getState().dragZone !== zone) return;
+      event.preventDefault();
+      if (event.dataTransfer) {
+        event.dataTransfer.dropEffect = 'move';
+      }
+      setState({ dragOver: index });
+    },
+    onDrop(event, index, zone = '') {
+      if (isZoned() && getState().dragZone !== zone) return;
+      event.preventDefault();
+      const { dragFrom } = getState();
+      reset();
+      if (dragFrom < 0 || dragFrom === index) return;
+      onReorder(dragFrom, index, zone);
+    },
+    onDragEnd: reset,
+  };
+}

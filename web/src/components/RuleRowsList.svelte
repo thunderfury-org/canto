@@ -2,6 +2,7 @@
   import { flip } from 'svelte/animate';
   import { cubicOut } from 'svelte/easing';
   import ActionMenu from './ActionMenu.svelte';
+  import { createStableKeyResolver } from '../data/listUtils.js';
   import ArrowDown from 'lucide-svelte/icons/arrow-down';
   import ArrowUp from 'lucide-svelte/icons/arrow-up';
   import EyeOff from 'lucide-svelte/icons/eye-off';
@@ -11,10 +12,13 @@
   import Trash2 from 'lucide-svelte/icons/trash-2';
 
   let {
+    isDerived = false,
     rows = [],
+    rules = [],
+    keyPrefix = 'rule',
     prependCount = 0,
     appendCount = 0,
-    emptyText = '当前既无继承规则也无增量规则，可点击上方按钮添加',
+    emptyText = '还没有规则',
     actionNoun = '规则',
     allTrafficFallback = false,
     resultArrow = '↳',
@@ -34,30 +38,50 @@
     onSuppress = () => {},
     onUnsuppress = () => {},
   } = $props();
+
+  let getRuleKey = $derived(createStableKeyResolver(keyPrefix));
+
+  let displayRows = $derived(
+    isDerived
+      ? rows
+      : rules.map((rule, index) => ({
+          rowKey: getRuleKey(rule, index),
+          zone: 'standalone',
+          zoneIndex: index,
+          execNumber: index + 1,
+          rule,
+          suppressed: false,
+        })),
+  );
 </script>
 
-{#if rows.length === 0}
+{#if displayRows.length === 0}
   <div class="py-10 text-center text-xs text-slate-500 font-sans">
     {emptyText}
   </div>
 {/if}
 
-{#each rows as row (row.rowKey)}
+{#each displayRows as row (row.rowKey)}
   {@const detail = describeRule(row.rule)}
   {@const summary = detail.summary}
   {@const missing = detail.missingRuleTags || []}
-  {@const isBaseRow = row.zone === 'base'}
-  {@const zoneLen = row.zone === 'prepend' ? prependCount : appendCount}
-  {@const isDragging = !isBaseRow && dragZone === row.zone && dragFrom === row.zoneIndex}
+  {@const isBaseRow = isDerived && row.zone === 'base'}
+  {@const dragZoneArg = isDerived ? row.zone : ''}
+  {@const zoneLen = isDerived
+    ? row.zone === 'prepend'
+      ? prependCount
+      : appendCount
+    : displayRows.length}
+  {@const isDragging = !isBaseRow && dragZone === dragZoneArg && dragFrom === row.zoneIndex}
   {@const isOver =
     !isBaseRow &&
-    dragZone === row.zone &&
+    dragZone === dragZoneArg &&
     dragOver === row.zoneIndex &&
     dragFrom !== -1 &&
     dragFrom !== row.zoneIndex}
   <div
     role="listitem"
-    data-rule-zone={row.zone}
+    data-rule-zone={isDerived ? row.zone : undefined}
     animate:flip={{ duration: reducedMotion ? 0 : 220, easing: cubicOut }}
     class="group relative flex items-center gap-2 md:gap-3 px-3 py-2.5 transition-colors {isBaseRow
       ? row.suppressed
@@ -69,12 +93,16 @@
           ? 'bg-brand-50/60 ring-1 ring-brand-500/40 z-10'
           : 'bg-white hover:bg-slate-50'}"
     ondragover={(event) => {
-      if (!isBaseRow) onDragOver(event, row.zoneIndex, row.zone);
+      if (!isBaseRow) onDragOver(event, row.zoneIndex, dragZoneArg);
     }}
     ondrop={(event) => {
-      if (!isBaseRow) onDrop(event, row.zoneIndex, row.zone);
+      if (!isBaseRow) onDrop(event, row.zoneIndex, dragZoneArg);
     }}
   >
+    {#if isOver && !isDerived}
+      <div class="absolute inset-x-0 -top-px h-0.5 bg-slate-300 z-20 pointer-events-none"></div>
+    {/if}
+
     <div
       class="w-12 md:w-14 flex items-center justify-start md:justify-center gap-1 md:gap-1.5 shrink-0 text-slate-500 font-mono text-xs select-none"
     >
@@ -85,7 +113,7 @@
           title="拖动排序"
           aria-label="拖动排序"
           class="text-slate-400 group-hover:text-slate-700 hover:!text-slate-900 cursor-grab active:cursor-grabbing p-0.5 rounded transition-colors bg-transparent border-0"
-          ondragstart={(event) => onDragStart(event, row.zoneIndex, row.zone)}
+          ondragstart={(event) => onDragStart(event, row.zoneIndex, dragZoneArg)}
           ondragend={() => onDragEnd()}
         >
           <GripVertical size={13} aria-hidden="true" />
@@ -172,18 +200,20 @@
       <button
         type="button"
         class="flex-1 min-w-0 flex flex-col md:flex-row md:items-center gap-1.5 md:gap-3 cursor-pointer border-0 bg-transparent py-0.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
-        onclick={() => onEdit(row.zoneIndex, row.zone)}
+        onclick={() => onEdit(row.zoneIndex, isDerived ? row.zone : null)}
       >
         <div class="flex-1 min-w-0">
-          <div class="flex flex-wrap items-center gap-1.5 mb-1">
-            <span
-              class="text-[10px] font-medium px-1.5 py-0.5 rounded border {row.zone === 'prepend'
-                ? 'bg-brand-50 border-brand-200 text-brand-700'
-                : 'bg-slate-100 border-slate-300 text-slate-700'}"
-            >
-              {row.zone === 'prepend' ? '前置' : '后置'}
-            </span>
-          </div>
+          {#if isDerived}
+            <div class="flex flex-wrap items-center gap-1.5 mb-1">
+              <span
+                class="text-[10px] font-medium px-1.5 py-0.5 rounded border {row.zone === 'prepend'
+                  ? 'bg-brand-50 border-brand-200 text-brand-700'
+                  : 'bg-slate-100 border-slate-300 text-slate-700'}"
+              >
+                {row.zone === 'prepend' ? '前置' : '后置'}
+              </span>
+            </div>
+          {/if}
           <div
             class="font-mono text-xs text-slate-800 break-words leading-relaxed group-hover:text-brand-600 transition-colors"
           >
@@ -229,36 +259,36 @@
         </div>
       </button>
 
-      <div class="w-32 shrink-0 flex items-center justify-end">
+      <div class="{isDerived ? 'w-32' : 'w-10'} shrink-0 flex items-center justify-end">
         <ActionMenu
-          ariaLabel="操作第 {row.zoneIndex + 1} 条{row.zone === 'prepend'
-            ? '前置'
-            : '追加'}{actionNoun}"
+          ariaLabel={isDerived
+            ? `操作第 ${row.zoneIndex + 1} 条${row.zone === 'prepend' ? '前置' : '追加'}${actionNoun}`
+            : `操作第 ${row.zoneIndex + 1} 条${actionNoun}`}
           items={[
             {
               label: '编辑规则',
               icon: Pencil,
-              onclick: () => onEdit(row.zoneIndex, row.zone),
+              onclick: () => onEdit(row.zoneIndex, isDerived ? row.zone : null),
             },
             {
               label: '上移',
               icon: ArrowUp,
               disabled: row.zoneIndex === 0,
               dividerBefore: true,
-              onclick: () => onMove(row.zoneIndex, -1, row.zone),
+              onclick: () => onMove(row.zoneIndex, -1, isDerived ? row.zone : null),
             },
             {
               label: '下移',
               icon: ArrowDown,
               disabled: row.zoneIndex === zoneLen - 1,
-              onclick: () => onMove(row.zoneIndex, 1, row.zone),
+              onclick: () => onMove(row.zoneIndex, 1, isDerived ? row.zone : null),
             },
             {
               label: '删除规则',
               icon: Trash2,
               danger: true,
               dividerBefore: true,
-              onclick: () => onRemove(row.zoneIndex, row.zone),
+              onclick: () => onRemove(row.zoneIndex, isDerived ? row.zone : null),
             },
           ]}
         />

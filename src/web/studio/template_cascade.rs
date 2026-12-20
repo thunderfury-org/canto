@@ -1,20 +1,23 @@
 use std::collections::{HashMap, HashSet};
 
+use serde::Deserialize;
 use serde_json::Value;
 
+use crate::error::{CantoError, Result};
 use crate::web::studio::model::{
     Profile, Template, TemplateOverlay, is_safe_id, normalize_template_overlay,
     synthesize_template_content, validate_template_content, validate_template_overlay,
 };
-use crate::web::studio::store::TemplateMutationError;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DerivedTemplateUpdate {
     pub id: String,
     pub name: Option<String>,
     pub description: Option<String>,
     pub overlay: TemplateOverlay,
     pub base_updated_at: Option<String>,
+    #[serde(default)]
     pub force: bool,
 }
 
@@ -23,47 +26,48 @@ pub fn prepare_base_dependents_update(
     base_id: &str,
     next_base_content: &Value,
     derived_updates: Option<&[DerivedTemplateUpdate]>,
+    parent_force: bool,
     next_stamp: fn(Option<&str>) -> String,
-) -> std::result::Result<Vec<(usize, Template)>, TemplateMutationError> {
+) -> Result<Vec<(usize, Template)>> {
     let mut updates_by_id: HashMap<&str, &DerivedTemplateUpdate> = HashMap::new();
     let mut seen_ids: HashSet<&str> = HashSet::new();
 
     for upd in derived_updates.unwrap_or(&[]) {
         if !is_safe_id(&upd.id) {
-            return Err(TemplateMutationError::InvalidInput(format!(
+            return Err(CantoError::InvalidInput(format!(
                 "invalid derived template id '{}'",
                 upd.id
             )));
         }
         if !seen_ids.insert(upd.id.as_str()) {
-            return Err(TemplateMutationError::InvalidInput(format!(
+            return Err(CantoError::InvalidInput(format!(
                 "duplicate derived template update '{}'",
                 upd.id
             )));
         }
         let Some(existing_child) = templates.iter().find(|item| item.id == upd.id) else {
-            return Err(TemplateMutationError::NotFound(format!(
+            return Err(CantoError::NotFound(format!(
                 "derived template '{}' not found",
                 upd.id
             )));
         };
         if existing_child.base_template_id.as_deref() != Some(base_id) {
-            return Err(TemplateMutationError::InvalidInput(format!(
+            return Err(CantoError::InvalidInput(format!(
                 "template '{}' is not derived from '{}'",
                 upd.id, base_id
             )));
         }
-        if !upd.force
+        if !(upd.force || parent_force)
             && let Some(base_ts) = upd.base_updated_at.as_deref()
             && existing_child.updated_at.as_deref() != Some(base_ts)
         {
-            return Err(TemplateMutationError::Conflict(format!(
+            return Err(CantoError::Conflict(format!(
                 "derived template \"{}\" was updated since it was loaded",
                 existing_child.name
             )));
         }
         if upd.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
-            return Err(TemplateMutationError::InvalidInput(format!(
+            return Err(CantoError::InvalidInput(format!(
                 "derived template '{}' name cannot be empty",
                 upd.id
             )));
@@ -91,7 +95,7 @@ pub fn prepare_base_dependents_update(
                 .unwrap_or_else(|| existing_child.description.clone());
             let next_overlay = normalize_template_overlay(upd.overlay.clone());
             if let Err(err) = validate_template_overlay(&next_overlay) {
-                return Err(TemplateMutationError::InvalidInput(format!(
+                return Err(CantoError::InvalidInput(format!(
                     "derived template \"{child_name}\" invalid overlay: {err}"
                 )));
             }
@@ -125,7 +129,7 @@ pub fn prepare_base_dependents_update(
     }
 
     if !validation_failures.is_empty() {
-        return Err(TemplateMutationError::InvalidInput(format!(
+        return Err(CantoError::InvalidInput(format!(
             "cannot save base template: {}",
             validation_failures.join("; ")
         )));

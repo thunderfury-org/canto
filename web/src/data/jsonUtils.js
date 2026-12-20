@@ -1,3 +1,11 @@
+export function isPlainObject(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+export function asObject(value) {
+  return isPlainObject(value) ? value : null;
+}
+
 export function cloneJson(value) {
   if (value === undefined) return undefined;
   return JSON.parse(JSON.stringify(value));
@@ -18,7 +26,7 @@ export function readOther(draftOrText) {
   } catch {
     throw new Error('其他字段 JSON 不合法');
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (!isPlainObject(parsed)) {
     throw new Error('其他字段必须是 JSON 对象');
   }
   return parsed;

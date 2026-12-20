@@ -1,10 +1,17 @@
 // In-memory draft state for an authenticated template editing session.
 // The saved template on the server stays untouched until an explicit save.
 
+import { cloneJson } from './jsonUtils.js';
+import { normalizeTemplateContent } from './templateDocument.js';
 import {
+  baseTemplateOf,
+  beginModuleOverride,
+  clearModuleOverride,
+  defaultDerivedName,
   findDerivedTemplates,
   isDerivedTemplate,
   normalizeOverlay,
+  setModuleOverride,
   synthesizeTemplateContent,
 } from './templateOverlay.js';
 
@@ -25,7 +32,7 @@ export function viewOf(template) {
     name: template?.name ?? '',
     description: template?.description ?? '',
     baseTemplateId: null,
-    content: clone(template?.content ?? {}),
+    content: cloneJson(template?.content ?? {}),
   };
 }
 
@@ -77,12 +84,12 @@ export function noteProgrammaticRewrite(session, template, rewrite) {
     return put(session, template.id, { ...entry, programmatic });
   }
   if (typeof rewrite !== 'function') return session;
-  const rewritten = rewrite(clone(existing.programmatic.content));
+  const rewritten = rewrite(cloneJson(existing.programmatic.content));
   const programmatic = {
     name: existing.programmatic.name,
     description: existing.programmatic.description,
     baseTemplateId: null,
-    content: clone(rewritten ?? existing.programmatic.content),
+    content: cloneJson(rewritten ?? existing.programmatic.content),
   };
   if (sameView(existing.programmatic, programmatic)) return session;
   return put(session, template.id, { ...existing, programmatic });
@@ -112,7 +119,7 @@ export function buildSaveBody(session, template, { force = false, derivedTemplat
     : {
         name: template?.name ?? '',
         description: template?.description ?? '',
-        content: clone(template?.content ?? {}),
+        content: cloneJson(template?.content ?? {}),
         force: !!force,
       };
   const baseUpdatedAt = entry ? entry.baseUpdatedAt : (template?.updatedAt ?? null);
@@ -143,7 +150,7 @@ export function buildSaveBody(session, template, { force = false, derivedTemplat
   return body;
 }
 
-export function applySaveSuccess(session, template, sent, updatedAt) {
+function applySaveSuccess(session, template, sent, updatedAt) {
   const sentView = viewOf(sent);
   const live = viewOf(template);
   return put(session, template.id, {
@@ -156,13 +163,13 @@ export function applySaveSuccess(session, template, sent, updatedAt) {
   });
 }
 
-export function markConflict(session, id) {
+function markConflict(session, id) {
   const entry = session?.byId?.[id];
   if (!entry) return session;
   return put(session, id, { ...entry, stale: true, missing: false });
 }
 
-export function markMissing(session, id) {
+function markMissing(session, id) {
   const entry = session?.byId?.[id];
   if (!entry) return session;
   return put(session, id, { ...entry, missing: true, stale: false });
@@ -228,7 +235,12 @@ export function discardLocal(session, templates, id) {
   } else {
     delete current.baseTemplateId;
     delete current.overlay;
-    current.content = clone(entry.saved.content);
+    current.content = cloneJson(entry.saved.content);
+    for (const child of templates || []) {
+      if (child?.baseTemplateId === id) {
+        child.content = synthesizeTemplateContent(current.content, child.overlay);
+      }
+    }
   }
   return {
     session: put(session, id, {
@@ -246,12 +258,127 @@ export function discardLocal(session, templates, id) {
 export function discardAllTemplatesLocal(session, templates) {
   let nextSession = session;
   let nextTemplates = templates;
-  for (const id of dirtyIds(nextSession, nextTemplates)) {
+  const orderedIds = dirtyIds(nextSession, nextTemplates).sort((leftId, rightId) => {
+    const leftTpl = (nextTemplates || []).find((item) => item?.id === leftId);
+    const rightTpl = (nextTemplates || []).find((item) => item?.id === rightId);
+    return Number(isDerivedTemplate(leftTpl)) - Number(isDerivedTemplate(rightTpl));
+  });
+  for (const id of orderedIds) {
     const applied = discardLocal(nextSession, nextTemplates, id);
     nextSession = applied.session;
     nextTemplates = applied.templates;
   }
   return { session: nextSession, templates: nextTemplates };
+}
+
+export function buildCreateTemplateBody(payload, templates, defaultContent) {
+  const hasBase =
+    typeof payload?.baseTemplateId === 'string' && payload.baseTemplateId.trim().length > 0;
+  const base = hasBase ? (templates || []).find((t) => t.id === payload.baseTemplateId) : null;
+  if (hasBase) {
+    return {
+      hasBase: true,
+      base,
+      body: {
+        name: payload.name || defaultDerivedName(base),
+        description: payload.description ?? '基于基础模板派生的配置变体',
+        baseTemplateId: payload.baseTemplateId.trim(),
+        overlay: normalizeOverlay(payload.overlay),
+      },
+    };
+  }
+  return {
+    hasBase: false,
+    base: null,
+    body: {
+      name: payload?.name || `自定义模板 ${(templates || []).length + 1}`,
+      description: payload?.description || '新建的自定义配置模板',
+      content: cloneJson(payload?.content || defaultContent),
+    },
+  };
+}
+
+export function buildPreviewBody(template, templates, isBaseDirty, sourceIds = [], check = true) {
+  if (isDerivedTemplate(template)) {
+    const baseTpl = baseTemplateOf(template, templates);
+    return {
+      baseTemplateId: template.baseTemplateId,
+      overlay: normalizeOverlay(template.overlay),
+      ...(baseTpl && isBaseDirty(baseTpl.id) ? { baseContent: baseTpl.content } : {}),
+      sourceIds,
+      check,
+    };
+  }
+  return { content: template?.content, sourceIds, check };
+}
+
+export function detachTemplateLocal(templates, id) {
+  const template = (templates || []).find((t) => t.id === id);
+  if (!template) return false;
+  const base = baseTemplateOf(template, templates);
+  const materialized = synthesizeTemplateContent(
+    base?.content ?? template.content ?? {},
+    template.overlay,
+  );
+  delete template.baseTemplateId;
+  delete template.overlay;
+  template.content = materialized;
+  template.updatedAt = new Date().toISOString();
+  return true;
+}
+
+export function resynthesizeDerivedChildren(templates, baseId) {
+  if (!Array.isArray(templates) || !baseId) return false;
+  const base = templates.find((item) => item?.id === baseId);
+  if (!base || isDerivedTemplate(base)) return false;
+  let changed = false;
+  for (const child of templates) {
+    if (child?.baseTemplateId === baseId) {
+      child.content = synthesizeTemplateContent(base.content ?? {}, child.overlay);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+export function normalizeTemplateDraftContent(template, templates) {
+  if (!template?.content || isDerivedTemplate(template)) return false;
+  const normalized = normalizeTemplateContent(template.content);
+  if (JSON.stringify(normalized) === JSON.stringify(template.content)) return false;
+  template.content = normalized;
+  resynthesizeDerivedChildren(templates, template.id);
+  return true;
+}
+
+export function updateDerivedTemplateOverlay(templates, tplId, overlay) {
+  const tpl = (templates || []).find((item) => item?.id === tplId);
+  if (!tpl || !isDerivedTemplate(tpl)) return false;
+  const baseContent = baseTemplateOf(tpl, templates)?.content ?? tpl.content ?? {};
+  tpl.overlay = normalizeOverlay(overlay);
+  tpl.content = synthesizeTemplateContent(baseContent, tpl.overlay);
+  return true;
+}
+
+export function updateTemplateModuleOverride(templates, tplId, action, key, value) {
+  const tpl = (templates || []).find((item) => item?.id === tplId);
+  if (!tpl) return false;
+  if (isDerivedTemplate(tpl)) {
+    const baseContent = baseTemplateOf(tpl, templates)?.content ?? tpl.content ?? {};
+    const nextOverlay =
+      action === 'begin'
+        ? beginModuleOverride(tpl.overlay, baseContent, key)
+        : action === 'clear'
+          ? clearModuleOverride(tpl.overlay, key)
+          : setModuleOverride(tpl.overlay, key, value);
+    return updateDerivedTemplateOverlay(templates, tplId, nextOverlay);
+  }
+  if (action !== 'set') return false;
+  const content = { ...(tpl.content || {}) };
+  if (value == null) delete content[key];
+  else content[key] = value;
+  tpl.content = content;
+  resynthesizeDerivedChildren(templates, tplId);
+  return true;
 }
 
 export function applyRemoteDiscard(session, templates, id, { status, template }) {
@@ -422,23 +549,30 @@ export async function commitTemplateSave({
   let nextSession = applySaveSuccess(session, template, payload, updated?.updatedAt ?? null);
   const updatedDerived = [];
   if (childSnapshots.length > 0) {
+    const headerStamps = readDerivedUpdatedAtHeader(res);
     const freshMap = new Map();
-    try {
-      const listRes = await fetchImpl('/api/templates');
-      if (listRes?.ok) {
-        const list = await listRes.json();
-        if (Array.isArray(list)) {
-          for (const item of list) {
-            if (item?.id) freshMap.set(item.id, item);
+    const headerCoversAll = childSnapshots.every((child) => headerStamps.has(child.template.id));
+    if (!headerCoversAll) {
+      try {
+        const listRes = await fetchImpl('/api/templates');
+        if (listRes?.ok) {
+          const list = await listRes.json();
+          if (Array.isArray(list)) {
+            for (const item of list) {
+              if (item?.id) freshMap.set(item.id, item);
+            }
           }
         }
-      }
-    } catch {}
+      } catch {}
+    }
     for (const child of childSnapshots) {
       const fresh = freshMap.get(child.template.id) || null;
-      const childUpdatedAt =
-        fresh?.updatedAt ?? updated?.updatedAt ?? child.template.updatedAt ?? null;
+      const resolvedStamp = fresh?.updatedAt ?? headerStamps.get(child.template.id) ?? null;
+      const childUpdatedAt = resolvedStamp ?? child.template.updatedAt ?? null;
       nextSession = applySaveSuccess(nextSession, child.template, child.sent, childUpdatedAt);
+      if (!resolvedStamp) {
+        nextSession = markConflict(nextSession, child.template.id);
+      }
       updatedDerived.push({
         id: child.template.id,
         template: fresh,
@@ -645,6 +779,23 @@ export async function detachTemplateRequest({
   };
 }
 
+function readDerivedUpdatedAtHeader(res) {
+  const map = new Map();
+  const raw = res?.headers?.get?.('x-derived-updated-at');
+  if (!raw) return map;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (item?.id && item?.updatedAt) {
+          map.set(item.id, item.updatedAt);
+        }
+      }
+    }
+  } catch {}
+  return map;
+}
+
 function cleanEntry(template) {
   const saved = viewOf(template);
   return {
@@ -661,10 +812,6 @@ function put(session, id, entry) {
   return { byId: { ...(session?.byId || {}), [id]: entry } };
 }
 
-function clone(value) {
-  return JSON.parse(JSON.stringify(value));
-}
-
 function cloneView(view) {
   if (view.baseTemplateId) {
     return {
@@ -678,7 +825,7 @@ function cloneView(view) {
     name: view.name,
     description: view.description,
     baseTemplateId: null,
-    content: clone(view.content),
+    content: cloneJson(view.content),
   };
 }
 

@@ -13,10 +13,8 @@
     definedRuleTags,
     findProfilesUsingTemplate,
     findReferencesToOutbound,
-    findRulesUsingPolicyGroup,
     moveNodeGroup,
     moveUserPolicyGroup,
-    normalizeTemplateContent,
     referencedRuleTags,
     removeNodeGroup,
     removePolicyGroup as removePolicyGroupDoc,
@@ -30,15 +28,11 @@
   } from '../data/templateDocument.js';
   import {
     baseTemplateOf,
-    beginModuleOverride,
-    clearModuleOverride,
     findDerivedTemplates,
     isDerivedTemplate,
     isReadOnlyInheritedSubTab,
     normalizeOverlay,
     overriddenModuleMap,
-    setModuleOverride,
-    synthesizeTemplateContent,
   } from '../data/templateOverlay.js';
   import {
     buildTemplateDeleteConfirmOptions,
@@ -107,7 +101,7 @@
       typeof res === 'string'
         ? res
         : res.updatedCount > 0
-          ? `已将「${res.oldTag}」重命名为「${res.nextTag}」，同步更新 ${res.updatedCount} 处引用`
+          ? `已将「${res.oldTag}」重命名为「${res.nextTag}」，联动更新 ${res.updatedCount} 处引用`
           : '';
     if (!message) return;
     clearRenameNotice();
@@ -156,12 +150,8 @@
 
   $effect(() => {
     const tpl = store.selectedTemplate;
-    const loaded = store.templatesLoaded;
-    if (!tpl || !tpl.content || isDerivedTemplate(tpl)) return;
-    const normalized = normalizeTemplateContent(tpl.content);
-    const changed = JSON.stringify(normalized) !== JSON.stringify(tpl.content);
-    if (changed) tpl.content = normalized;
-    if (changed && store.isAuthenticated && loaded) store.noteProgrammaticRewrite(tpl.id);
+    const _loaded = store.templatesLoaded;
+    if (tpl) store.syncTemplateNormalization(tpl.id);
   });
 
   onMount(() => {
@@ -205,8 +195,8 @@
     let saveId = targetId;
     if (isDerivedTemplate(tpl) && baseTemplate && store.isTemplateDirty(baseTemplate.id)) {
       const syncOk = await store.confirm({
-        title: '同步保存基础模板与派生模板',
-        message: `基础模板「${baseTemplate.name || baseTemplate.id}」也有未保存修改，单独保存派生模板可能因引用未同步而校验失败。是否一并保存基础模板与所有受影响的派生模板？`,
+        title: '一并保存基础模板与派生模板',
+        message: `基础模板「${baseTemplate.name || baseTemplate.id}」也有未保存修改，单独保存派生模板可能因引用尚未保存而校验失败。是否一并保存基础模板与所有受影响的派生模板？`,
         tone: 'warning',
         confirmText: '一并保存',
       });
@@ -484,7 +474,7 @@
   async function handleRemovePolicyGroup(targetPg) {
     const tpl = store.selectedTemplate;
     if (targetPg?.type === 'direct' && directOutbounds.length <= 1) return;
-    const refs = findRulesUsingPolicyGroup(targetPg?.tag, tpl?.content);
+    const refs = findReferencesToOutbound(targetPg?.tag, tpl?.content);
     const impacts =
       refs.length > 0
         ? {
@@ -690,7 +680,7 @@
         title: '脱离后的影响',
         items: [
           '当前所有继承字段与模块覆写将一次性展开写入独立模板文件',
-          '此后基础模板的变更将不再自动同步到此模板',
+          '此后基础模板的变更将不再自动继承到此模板',
           ...(boundProfiles.length > 0
             ? [`已绑定的 ${boundProfiles.length} 个订阅将保留原访问 Token 与全部内容`]
             : []),
@@ -709,49 +699,33 @@
     }
   }
 
+  function finishProgrammaticMutation() {
+    savedNotice = false;
+    if (!store.isAuthenticated) showSavedNotice(false);
+  }
+
   function handleToggleModuleOverride(key) {
-    const tpl = store.selectedTemplate;
-    if (!tpl || !isDerivedTemplate(tpl)) return;
-    const baseContent = baseTemplate?.content ?? tpl.content ?? {};
-    tpl.overlay = beginModuleOverride(tpl.overlay, baseContent, key);
-    tpl.content = synthesizeTemplateContent(baseContent, tpl.overlay);
-    triggerUpdate();
+    if (store.applyModuleOverrideAction(store.selectedTemplateId, 'begin', key)) {
+      finishProgrammaticMutation();
+    }
   }
 
   function handleRestoreModuleInherit(key) {
-    const tpl = store.selectedTemplate;
-    if (!tpl || !isDerivedTemplate(tpl)) return;
-    const baseContent = baseTemplate?.content ?? tpl.content ?? {};
-    tpl.overlay = clearModuleOverride(tpl.overlay, key);
-    tpl.content = synthesizeTemplateContent(baseContent, tpl.overlay);
-    triggerUpdate();
+    if (store.applyModuleOverrideAction(store.selectedTemplateId, 'clear', key)) {
+      finishProgrammaticMutation();
+    }
   }
 
   function applyWholeModuleCommit(key, nextValue) {
-    const tpl = store.selectedTemplate;
-    if (!tpl) return;
-    if (isDerivedTemplate(tpl)) {
-      const baseContent = baseTemplate?.content ?? tpl.content ?? {};
-      tpl.overlay = setModuleOverride(tpl.overlay, key, nextValue);
-      tpl.content = synthesizeTemplateContent(baseContent, tpl.overlay);
-      triggerUpdate();
-      return;
+    if (store.applyModuleOverrideAction(store.selectedTemplateId, 'set', key, nextValue)) {
+      finishProgrammaticMutation();
     }
-    if (!tpl.content) tpl.content = {};
-    const content = { ...tpl.content };
-    if (nextValue == null) delete content[key];
-    else content[key] = nextValue;
-    tpl.content = content;
-    triggerUpdate();
   }
 
   function commitOverlay(nextOverlay) {
-    const tpl = store.selectedTemplate;
-    if (!tpl || !isDerivedTemplate(tpl)) return;
-    const baseContent = baseTemplate?.content ?? tpl.content ?? {};
-    tpl.overlay = normalizeOverlay(nextOverlay);
-    tpl.content = synthesizeTemplateContent(baseContent, tpl.overlay);
-    triggerUpdate();
+    if (store.applyDerivedOverlay(store.selectedTemplateId, nextOverlay)) {
+      finishProgrammaticMutation();
+    }
   }
 
   function commitDns(nextDns, rename = null) {
@@ -772,9 +746,7 @@
   function commitRoute(nextRoute) {
     const tpl = store.selectedTemplate;
     if (!tpl || isDerivedTemplate(tpl)) return;
-    if (!tpl.content) tpl.content = {};
-    tpl.content.route = nextRoute;
-    triggerUpdate();
+    applyWholeModuleCommit('route', nextRoute);
   }
 
   function commitInbounds(nextInbounds, rename = null) {
@@ -1040,7 +1012,7 @@
             type="button"
             onclick={clearRenameNotice}
             class="text-emerald-700 hover:text-emerald-700 p-0.5 rounded shrink-0 cursor-pointer"
-            aria-label="关闭同步提示"
+            aria-label="关闭联动提示"
           >
             <X size={12} aria-hidden="true" />
           </button>
@@ -1254,10 +1226,11 @@
             </div>
           {/if}
 
-          <fieldset disabled={isInheritedReadOnlyTab} class="min-w-0 border-0 p-0 m-0 space-y-3">
+          <div class="min-w-0 space-y-3">
             {#if currentSubTab === 'node_groups'}
               <NodeGroupsEditor
                 nodeGroups={store.selectedTemplate.content?.node_groups || []}
+                readonly={isInheritedReadOnlyTab}
                 {allAvailableTags}
                 onAdd={handleAddNodeGroup}
                 onUpdate={triggerUpdate}
@@ -1274,6 +1247,7 @@
               <PolicyGroupsEditor
                 {directOutbounds}
                 {userPolicyGroups}
+                readonly={isInheritedReadOnlyTab}
                 {policyCandidateOptions}
                 collidingTags={policyTagCollisions}
                 onAdd={handleAddPolicyGroup}
@@ -1290,6 +1264,7 @@
             {#if currentSubTab === 'rule_sets'}
               <RuleSetsEditor
                 bind:content={store.selectedTemplate.content}
+                readonly={isInheritedReadOnlyTab}
                 outboundTags={allOutboundTags}
                 {referencedRuleTagSet}
                 {collidingRuleTagSet}
@@ -1301,7 +1276,7 @@
                 }}
               />
             {/if}
-          </fieldset>
+          </div>
 
           {#if currentSubTab === 'route'}
             <RouteRules

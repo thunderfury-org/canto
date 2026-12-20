@@ -18,6 +18,15 @@ pub enum CantoError {
     #[error("Web Studio error: {0}")]
     Web(String),
 
+    #[error("{0}")]
+    InvalidInput(String),
+
+    #[error("{0}")]
+    NotFound(String),
+
+    #[error("{0}")]
+    Conflict(String),
+
     #[error("Process supervisor error: {0}")]
     Process(String),
 

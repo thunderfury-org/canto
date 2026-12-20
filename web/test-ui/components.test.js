@@ -26,6 +26,7 @@ import {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   store.confirmState = {
     open: false,
     title: '',
@@ -306,7 +307,7 @@ describe('TagRenameInput and TemplateEditor cascade rename', () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText('已将「AI」重命名为「OpenAI」，同步更新 3 处引用'),
+        screen.getByText('已将「AI」重命名为「OpenAI」，联动更新 3 处引用'),
       ).toBeInTheDocument();
     });
 
@@ -1469,5 +1470,120 @@ describe('Route and DNS Overlay UI (#82)', () => {
     expect(store.templates.find((t) => t.id === 'tpl_child').overlay.route.scalars.final).toBe(
       '香港节点',
     );
+  });
+
+  it('allows read-only browsing, search, and drawer inspection on inherited node_groups/policy_groups/rule_sets while disabling mutations (Spec #1)', async () => {
+    const { base, derived } = makeBaseAndDerived();
+    base.content.node_groups.push({ tag: '日本节点', type: 'selector', outbounds: ['{jp}'] });
+    base.content.rule_sets = [
+      {
+        name: 'GeoSite',
+        type: 'remote',
+        tag_prefix: 'geosite-',
+        tag: ['cn'],
+        format: 'binary',
+        url: 'https://example.com/{tag}.srs',
+      },
+    ];
+    derived.content = JSON.parse(JSON.stringify(base.content));
+    seedStoreTemplates(store, [base, derived], 'tpl_child', 'node_groups');
+
+    render(TemplateEditor);
+
+    // 1. node_groups: 继承 badge + search enabled + readonly drawer opens + mutation disabled
+    expect(screen.getAllByText('继承').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole('button', { name: '添加节点分组' })).toBeDisabled();
+    const ngSearch = screen.getByLabelText('搜索节点分组或正则');
+    expect(ngSearch).not.toBeDisabled();
+    await fireEvent.input(ngSearch, { target: { value: '日本' } });
+    expect(screen.queryByText('香港节点')).toBeNull();
+    expect(screen.getByText('日本节点')).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole('button', { name: '操作节点分组 日本节点' }));
+    await fireEvent.click(await screen.findByRole('menuitem', { name: '查看详情' }));
+    const ngTagInput = document.querySelector('#drawer-ng-tag');
+    expect(ngTagInput).not.toBeNull();
+    expect(ngTagInput).toBeDisabled();
+    await fireEvent.click(screen.getByRole('button', { name: '取消' }));
+
+    // 2. policy_groups: 继承 badge + add disabled + readonly drawer opens
+    await switchTemplateTab('policy_groups');
+    expect(screen.getAllByText('继承').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole('button', { name: '添加出站策略组' })).toBeDisabled();
+    await fireEvent.click(screen.getByRole('button', { name: '操作策略组 默认代理' }));
+    await fireEvent.click(await screen.findByRole('menuitem', { name: '查看详情' }));
+    const pgTagInput = document.querySelector('#drawer-pg-tag');
+    expect(pgTagInput).not.toBeNull();
+    expect(pgTagInput).toBeDisabled();
+    await fireEvent.click(screen.getByRole('button', { name: '取消' }));
+
+    // 3. rule_sets: 继承 badge + expand/collapse enabled + write controls disabled
+    await switchTemplateTab('rule_sets');
+    expect(screen.getAllByText('继承').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole('button', { name: '添加规则源' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '删除此规则源' })).toBeDisabled();
+    expect(screen.getByLabelText('规则源名称')).toBeDisabled();
+    const toggleExpandBtn = screen.getByRole('button', { name: '收起此源' });
+    expect(toggleExpandBtn).not.toBeDisabled();
+    await fireEvent.click(toggleExpandBtn);
+    expect(screen.getByRole('button', { name: '展开此源' })).toBeInTheDocument();
+  });
+
+  it('sends unsaved dirty baseContent in derived preview requests and re-synthesizes children on non-rename base edits (Spec #2)', async () => {
+    const { base, derived } = makeBaseAndDerived();
+    seedStoreTemplates(store, [base, derived], 'tpl_base', 'dns');
+
+    let capturedPreviewBody = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init) => {
+        if (url === '/api/templates/tpl_child/preview' && init?.method === 'POST') {
+          capturedPreviewBody = JSON.parse(init.body);
+          return new Response(
+            JSON.stringify({
+              config: { dns: { strategy: 'ipv4_only' } },
+              matchedMap: {},
+              totalNodes: 0,
+              usedCount: 0,
+              etag: 'e1',
+              singBoxCheck: { available: false, ok: true },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify([base, derived]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    render(TemplateEditor);
+
+    // 1. Non-rename edit on base (edit DNS server strategy via scalar control in DnsEditor)
+    const dnsFinalSelect = document.querySelector('select[name="dnsFinal"]');
+    expect(dnsFinalSelect).not.toBeNull();
+    // Add a second DNS server so changing base dns.rules re-synthesizes derived child immediately
+    await fireEvent.click(screen.getByRole('button', { name: '添加 DNS 服务器' }));
+    await fireEvent.input(document.querySelector('input[name="dnsServerTag"]'), {
+      target: { value: 'dns_backup' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: '完成' }));
+
+    expect(store.isTemplateDirty('tpl_base')).toBe(true);
+    expect(store.isTemplateDirty('tpl_child')).toBe(false);
+    expect(store.templates.find((t) => t.id === 'tpl_child').content.dns.servers).toHaveLength(2);
+
+    // 2. Preview derived template while base is dirty -> sends baseContent + renders dirty-base banner
+    store.selectedTemplateId = 'tpl_child';
+    await tick();
+    await fireEvent.click(screen.getByRole('button', { name: '预览编译' }));
+    await waitFor(() => {
+      expect(capturedPreviewBody).not.toBeNull();
+    });
+    expect(capturedPreviewBody.baseContent.dns.servers).toHaveLength(2);
+    expect(
+      screen.getByText(/当前正在基于基础模板「家庭主路由」未保存草稿实时预览合成效果/),
+    ).toBeInTheDocument();
   });
 });
