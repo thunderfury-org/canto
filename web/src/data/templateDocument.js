@@ -557,6 +557,8 @@ const NON_ADDRESS_DNS_SERVER_TYPES = new Set([
   'resolved',
 ]);
 
+// Backend mirror: src/web/studio/model/validate.rs & validate_refs.rs.
+// Note: rule.inbound is intentionally not blocked when absent from inbounds (derived empty-inbound templates inherit base rules).
 export function validateTemplateContentLocal(content) {
   const errors = [];
   if (!content || typeof content !== 'object' || Array.isArray(content)) {

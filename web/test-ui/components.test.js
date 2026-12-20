@@ -14,7 +14,14 @@ import ExperimentalEditor from '../src/views/ExperimentalEditor.svelte';
 import RouteRules from '../src/views/RouteRules.svelte';
 import { createTemplateSession } from '../src/data/templateDraft.js';
 import { store } from '../src/data/store.svelte.js';
-import { seedStoreTemplates } from './helpers.js';
+import {
+  closeActiveDrawer,
+  confirmActiveModal,
+  openDnsServerEditDrawer,
+  openNodeGroupEditDrawer,
+  seedStoreTemplates,
+  switchTemplateTab,
+} from './helpers.js';
 
 afterEach(() => {
   cleanup();
@@ -1313,13 +1320,11 @@ describe('Route and DNS Overlay UI (#82)', () => {
     render(TemplateEditor);
 
     // 1. Rename node group 香港节点 -> HK节点
-    await fireEvent.click(screen.getByRole('button', { name: '操作节点分组 香港节点' }));
-    await fireEvent.click(screen.getByRole('menuitem', { name: '编辑分组' }));
-    const ngTagInput = document.querySelector('#drawer-ng-tag');
+    const ngTagInput = await openNodeGroupEditDrawer('香港节点');
     expect(ngTagInput).not.toBeNull();
     await fireEvent.input(ngTagInput, { target: { value: 'HK节点' } });
     await fireEvent.blur(ngTagInput);
-    await fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    await closeActiveDrawer();
 
     expect(store.isTemplateDirty('tpl_base')).toBe(true);
     expect(store.isTemplateDirty('tpl_child_1')).toBe(true);
@@ -1334,7 +1339,7 @@ describe('Route and DNS Overlay UI (#82)', () => {
     expect(screen.getByText(/联动更新 1 个派生模板（「OpenWrt」）/)).toBeInTheDocument();
 
     // 2. Switch to rule_sets tab & rename inline corp-local -> office-local
-    await fireEvent.click(document.getElementById('template-tab-rule_sets'));
+    await switchTemplateTab('rule_sets');
     const rsTagInput = document.querySelector('#rule-inline-tag-0');
     expect(rsTagInput).not.toBeNull();
     await fireEvent.input(rsTagInput, { target: { value: 'office-local' } });
@@ -1344,9 +1349,8 @@ describe('Route and DNS Overlay UI (#82)', () => {
     ).toEqual(['office-local']);
 
     // 3. Switch to dns tab & rename dns_local -> dns_cn via drawer
-    await fireEvent.click(document.getElementById('template-tab-dns'));
-    await fireEvent.click(screen.getByRole('button', { name: '编辑此 DNS 服务器' }));
-    const srvTagInput = document.querySelector('input[name="dnsServerTag"]');
+    await switchTemplateTab('dns');
+    const srvTagInput = await openDnsServerEditDrawer();
     await fireEvent.input(srvTagInput, { target: { value: 'dns_cn' } });
     await fireEvent.click(screen.getByRole('button', { name: '完成' }));
 
@@ -1440,12 +1444,10 @@ describe('Route and DNS Overlay UI (#82)', () => {
     render(TemplateEditor);
 
     // 1. Trigger a cascade rename, verify child dirty, then save -> backend returns 400 naming derived template
-    await fireEvent.click(screen.getByRole('button', { name: '操作节点分组 香港节点' }));
-    await fireEvent.click(screen.getByRole('menuitem', { name: '编辑分组' }));
-    const ngTagInput = document.querySelector('#drawer-ng-tag');
+    const ngTagInput = await openNodeGroupEditDrawer('香港节点');
     await fireEvent.input(ngTagInput, { target: { value: 'HK' } });
     await fireEvent.blur(ngTagInput);
-    await fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    await closeActiveDrawer();
 
     expect(store.isTemplateDirty('tpl_base')).toBe(true);
     expect(store.isTemplateDirty('tpl_child')).toBe(true);
@@ -1459,7 +1461,7 @@ describe('Route and DNS Overlay UI (#82)', () => {
     // 2. Discarding base confirms and resets BOTH base and cascaded child drafts cleanly
     await fireEvent.click(screen.getByRole('button', { name: '放弃' }));
     expect(await screen.findByText(/放弃基础模板及联动派生草稿/)).toBeInTheDocument();
-    await fireEvent.click(screen.getByRole('button', { name: '一并放弃' }));
+    await confirmActiveModal('一并放弃');
     await waitFor(() => {
       expect(store.isTemplateDirty('tpl_base')).toBe(false);
     });

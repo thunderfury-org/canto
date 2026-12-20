@@ -1,5 +1,6 @@
 use serde_json::Value;
 
+// Frontend mirror: web/src/data/templateDocument.js#validateTemplateContentLocal
 pub fn validate_template_content(content: &Value) -> std::result::Result<(), String> {
     let Some(obj) = content.as_object() else {
         return Err("content must be a JSON object".to_string());

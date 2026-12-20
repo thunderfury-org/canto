@@ -1,3 +1,9 @@
+//! sing-box 1.14 module and rule reference validation helpers.
+//! Frontend mirror: `web/src/data/templateDocument.js#validateTemplateContentLocal`.
+//! Design boundary: `route.rules[].inbound` / `dns.rules[].inbound` deliberately does not assert
+//! existence against `inbounds`, because derived templates (e.g. OpenWrt with `modules.inbounds = []`)
+//! inherit base rules referencing base inbounds.
+
 use std::collections::HashSet;
 
 use serde_json::{Map, Value};

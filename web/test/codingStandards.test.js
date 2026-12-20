@@ -31,8 +31,23 @@ test('web/src never calls browser native window.confirm', () => {
 });
 
 test('web/src uses canonical template inheritance terminology from CONTEXT.md', () => {
-  const bannedTerms = ['变体模板', '父配置', '子配置', '母模板', '补丁模板', '覆写模板'];
-  const pattern = new RegExp(bannedTerms.join('|'));
+  const contextAvoidTerms = [
+    '父配置',
+    '子配置',
+    '母模板',
+    '补丁模板',
+    '覆写模板',
+    '补丁',
+    '配置档案',
+    '节点池',
+    '公共片段',
+  ];
+  const extraLegacyBannedTerms = ['变体模板'];
+  const contextDoc = readFileSync(join(srcRoot, '../../CONTEXT.md'), 'utf8');
+  for (const term of contextAvoidTerms) {
+    assert.ok(contextDoc.includes(term), `expected CONTEXT.md to list avoided term: ${term}`);
+  }
+  const pattern = new RegExp([...contextAvoidTerms, ...extraLegacyBannedTerms].join('|'));
 
   const hits = walkFiles(srcRoot, /\.(svelte|js)$/).flatMap((path) => {
     const lines = readFileSync(path, 'utf8').split('\n');
