@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const srcRoot = join(dirname(fileURLToPath(import.meta.url)), '../src');
+const testRoot = dirname(fileURLToPath(import.meta.url));
+const srcRoot = join(testRoot, '../src');
 
 function walkFiles(dir, pattern) {
   return readdirSync(dir).flatMap((name) => {
@@ -56,9 +57,8 @@ test('Svelte components delegate /api calls to store.svelte.js (except rulesets)
   assert.deepEqual(hits, []);
 });
 
-test('views import WHOLE_OVERRIDE_MODULES from templateOverlay.js instead of duplicating lists', () => {
-  const viewsDir = join(srcRoot, 'views');
-  const hits = walkFiles(viewsDir, /\.svelte$/).flatMap((path) => {
+test('svelte components import WHOLE_OVERRIDE_MODULES from templateOverlay.js instead of duplicating lists', () => {
+  const hits = walkFiles(srcRoot, /\.svelte$/).flatMap((path) => {
     const content = readFileSync(path, 'utf8');
     if (
       /['"]ntp['"][\s\S]{0,80}['"]certificate['"][\s\S]{0,80}['"]services['"]/.test(content) ||
@@ -72,11 +72,10 @@ test('views import WHOLE_OVERRIDE_MODULES from templateOverlay.js instead of dup
   assert.deepEqual(hits, []);
 });
 
-test('views rely on templateOverlay.js seam helpers instead of raw canonical or base rule primitives', () => {
-  const viewsDir = join(srcRoot, 'views');
+test('svelte components rely on templateOverlay.js seam helpers instead of raw canonical or base rule primitives', () => {
   const forbidden =
     /\b(?:canonicalJsonKey|canonicalizeJson|canonicalJsonEqual|getBaseRulesForScope|isBaseRuleSuppressed)\b/;
-  const hits = walkFiles(viewsDir, /\.svelte$/).flatMap((path) => {
+  const hits = walkFiles(srcRoot, /\.svelte$/).flatMap((path) => {
     const lines = readFileSync(path, 'utf8').split('\n');
     return lines.flatMap((line, index) =>
       forbidden.test(line) ? [`${relative(srcRoot, path)}:${index + 1}: ${line.trim()}`] : [],
@@ -84,4 +83,19 @@ test('views rely on templateOverlay.js seam helpers instead of raw canonical or 
   });
 
   assert.deepEqual(hits, []);
+});
+
+test('every web/src/data/*.js module has a matching web/test/<module>.test.js unit test', () => {
+  const dataDir = join(srcRoot, 'data');
+  const legacyTestNames = {
+    'confirm.js': 'confirmModal.test.js',
+  };
+  const missing = readdirSync(dataDir)
+    .filter((name) => name.endsWith('.js') && !name.endsWith('.svelte.js'))
+    .flatMap((name) => {
+      const expected = legacyTestNames[name] ?? `${name.slice(0, -3)}.test.js`;
+      return existsSync(join(testRoot, expected)) ? [] : [`data/${name} -> test/${expected}`];
+    });
+
+  assert.deepEqual(missing, []);
 });
