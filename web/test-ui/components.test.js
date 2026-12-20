@@ -780,15 +780,24 @@ describe('Route and DNS Overlay UI (#82)', () => {
     });
   });
 
-  it('keeps DNS servers/scalars inherited read-only while supporting dns.rules overlay & stale cleanup in DnsEditor', async () => {
+  it('supports dns.servers tag partial merge, scalar overrides, stale cleanup, and dns.rules overlay in DnsEditor', async () => {
     const baseContent = {
       dns: {
         servers: [
           { tag: 'dns_direct', type: 'local' },
-          { tag: 'dns_proxy', type: 'https', server: '1.1.1.1' },
+          { tag: 'dns_proxy', type: 'https', server: '1.1.1.1', path: '/dns-query' },
+          {
+            tag: 'dns_fakeip',
+            type: 'fakeip',
+            inet4_range: '198.18.0.0/15',
+            inet6_range: 'fc00::/18',
+          },
         ],
         strategy: 'prefer_ipv4',
         final: 'dns_direct',
+        disable_cache: false,
+        client_subnet: '114.114.114.114/24',
+        cache_capacity: 4096,
         rules: [
           { domain_keyword: ['stun.'], server: 'dns_direct' },
           { rule_set: ['cn'], server: 'dns_direct' },
@@ -798,6 +807,9 @@ describe('Route and DNS Overlay UI (#82)', () => {
     let overlay = {
       modules: {},
       dns: {
+        servers: {
+          suppress: ['gone_server'],
+        },
         rules: {
           prepend: [{ clash_mode: 'global', server: 'dns_proxy' }],
           append: [{ domain_suffix: ['lan'], server: 'dns_direct' }],
@@ -809,6 +821,7 @@ describe('Route and DNS Overlay UI (#82)', () => {
       overlay = next;
     });
 
+    render(ConfirmModal);
     const { rerender } = render(DnsEditor, {
       props: {
         dns: {
@@ -829,10 +842,13 @@ describe('Route and DNS Overlay UI (#82)', () => {
       },
     });
 
-    // Upstream servers & DNS globals remain read-only inherited
-    expect(screen.getByRole('button', { name: '添加 DNS 服务器' })).toBeDisabled();
+    // DNS scalars start inherited & disabled until explicitly overridden
+    expect(screen.getByRole('button', { name: '新增服务器' })).not.toBeDisabled();
     expect(document.querySelector('select[name="dnsStrategy"]')).toBeDisabled();
     expect(document.querySelector('select[name="dnsFinal"]')).toBeDisabled();
+    expect(document.querySelector('input[name="dnsFlag-disable_cache"]')).toBeDisabled();
+    expect(document.querySelector('input[name="dnsGlobalClientSubnet"]')).toBeDisabled();
+    expect(document.querySelector('input[name="dnsCacheCapacity"]')).toBeDisabled();
 
     // Execution order: prepend -> base -> base -> append
     const listItems = Array.from(document.querySelectorAll('[role="listitem"][data-rule-zone]'));
@@ -843,20 +859,129 @@ describe('Route and DNS Overlay UI (#82)', () => {
       'append',
     ]);
 
-    // Stale suppress cleanup
+    // Stale suppress cleanup (rules + servers)
     expect(screen.getByText(/失效屏蔽项：/)).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: '一键清理失效屏蔽项' }));
-    expect(onCommitOverlay).toHaveBeenCalledTimes(1);
     expect(overlay.dns.rules.suppress).toBeUndefined();
     await rerender({ overlay });
 
-    // Suppress base stun rule
-    const suppressBtns = screen.getAllByRole('button', { name: '屏蔽此基础规则' });
-    await fireEvent.click(suppressBtns[0]);
-    expect(onCommitOverlay).toHaveBeenCalledTimes(2);
-    expect(overlay.dns.rules.suppress).toEqual([
-      { domain_keyword: ['stun.'], server: 'dns_direct' },
+    expect(screen.getByText(/失效服务器 Overlay：/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: '一键清理失效服务器 Overlay' }));
+    expect(overlay.dns.servers).toBeUndefined();
+    await rerender({ overlay });
+
+    // Partial patch on dns_fakeip: tag is locked; clearing inet6_range writes null into patch
+    const patchBtns = screen.getAllByRole('button', { name: '局部覆写' });
+    await fireEvent.click(patchBtns[2]);
+    const tagInput = document.querySelector('input[name="dnsServerTag"]');
+    expect(tagInput).toBeDisabled();
+    expect(tagInput.value).toBe('dns_fakeip');
+    const inet4Input = document.querySelector('input[name="dnsServerInet4Range"]');
+    const inet6Input = document.querySelector('input[name="dnsServerInet6Range"]');
+    await fireEvent.input(inet4Input, { target: { value: '198.19.0.0/16' } });
+    await fireEvent.input(inet6Input, { target: { value: '' } });
+    await fireEvent.click(screen.getByRole('button', { name: '完成' }));
+
+    expect(overlay.dns.servers.patch.dns_fakeip).toEqual({
+      inet4_range: '198.19.0.0/16',
+      inet6_range: null,
+    });
+    await rerender({ overlay });
+    expect(document.querySelector('[data-dns-server-status="patched"]')).toBeInTheDocument();
+
+    // Restore inheritance on patched server clears patch
+    await fireEvent.click(screen.getByRole('button', { name: '恢复继承' }));
+    expect(overlay.dns.servers).toBeUndefined();
+    await rerender({ overlay });
+
+    // Adding a server with an unsuppressed base tag is blocked until that base server is suppressed
+    await fireEvent.click(screen.getByRole('button', { name: '新增服务器' }));
+    await fireEvent.input(document.querySelector('input[name="dnsServerTag"]'), {
+      target: { value: 'dns_direct' },
+    });
+    expect(screen.getByText(/与未屏蔽的基础 DNS 服务器 Tag「dns_direct」重名/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '完成' })).toBeDisabled();
+    await fireEvent.click(screen.getAllByRole('button', { name: '取消' })[0]);
+    await fireEvent.click(await screen.findByRole('button', { name: '放弃' }));
+
+    // Suppress base dns_direct, then replace it via + 新增服务器
+    const serverSuppressBtns = screen.getAllByRole('button', { name: '屏蔽' });
+    await fireEvent.click(serverSuppressBtns[0]);
+    expect(overlay.dns.servers.suppress).toEqual(['dns_direct']);
+    await rerender({ overlay });
+    expect(screen.getByText('已屏蔽')).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole('button', { name: '新增服务器' }));
+    await fireEvent.input(document.querySelector('input[name="dnsServerTag"]'), {
+      target: { value: 'dns_direct' },
+    });
+    await fireEvent.change(document.querySelector('select[name="dnsServerType"]'), {
+      target: { value: 'dhcp' },
+    });
+    await fireEvent.input(document.querySelector('input[name="dnsServerInterface"]'), {
+      target: { value: 'br-lan' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: '完成' }));
+    expect(overlay.dns.servers.add).toEqual([
+      { tag: 'dns_direct', type: 'dhcp', interface: 'br-lan' },
     ]);
+    await rerender({ overlay });
+    const rows = Array.from(document.querySelectorAll('[role="listitem"][data-dns-server-status]'));
+    expect(rows.some((r) => r.getAttribute('data-dns-server-status') === 'added')).toBe(true);
+
+    // DNS scalar overrides: strategy, client_subnet, cache_capacity, final
+    const scalarOverrideBtns = screen.getAllByRole('button', { name: '覆写' });
+    // First scalar button is dns.strategy, last is dns.final
+    await fireEvent.click(scalarOverrideBtns[0]);
+    await rerender({ overlay });
+    const strategySelect = document.querySelector('select[name="dnsStrategy"]');
+    expect(strategySelect).not.toBeDisabled();
+    await fireEvent.change(strategySelect, { target: { value: 'ipv4_only' } });
+    expect(overlay.dns.scalars.strategy).toBe('ipv4_only');
+    await rerender({ overlay });
+
+    const finalOverrideBtn = screen.getAllByRole('button', { name: '覆写' }).at(-1);
+    await fireEvent.click(finalOverrideBtn);
+    await rerender({ overlay });
+    const finalSelect = document.querySelector('select[name="dnsFinal"]');
+    expect(finalSelect).not.toBeDisabled();
+    await fireEvent.change(finalSelect, { target: { value: 'dns_proxy' } });
+    expect(overlay.dns.scalars.final).toBe('dns_proxy');
+    await rerender({ overlay });
+
+    // Scalar override: disable_cache flag, client_subnet, cache_capacity, then clear strategy
+    const allOverrideBtns = screen.getAllByRole('button', { name: '覆写' });
+    await fireEvent.click(allOverrideBtns[0]); // disable_cache
+    await rerender({ overlay });
+    const cacheCheck = document.querySelector('input[name="dnsFlag-disable_cache"]');
+    expect(cacheCheck).not.toBeDisabled();
+    await fireEvent.click(cacheCheck);
+    expect(overlay.dns.scalars.disable_cache).toBe(true);
+    await rerender({ overlay });
+
+    // client_subnet override + clear to null
+    const nextOverrideBtns = screen.getAllByRole('button', { name: '覆写' });
+    await fireEvent.click(nextOverrideBtns[2]); // client_subnet (after disable_expire, reverse_mapping)
+    await rerender({ overlay });
+    const subnetInput = document.querySelector('input[name="dnsGlobalClientSubnet"]');
+    expect(subnetInput).not.toBeDisabled();
+    await fireEvent.change(subnetInput, { target: { value: '' } });
+    expect(overlay.dns.scalars.client_subnet).toBeNull();
+    await rerender({ overlay });
+
+    // cache_capacity override
+    const capOverrideBtn = screen.getAllByRole('button', { name: '覆写' })[2];
+    await fireEvent.click(capOverrideBtn);
+    await rerender({ overlay });
+    const capInput = document.querySelector('input[name="dnsCacheCapacity"]');
+    expect(capInput).not.toBeDisabled();
+    await fireEvent.change(capInput, { target: { value: '8192' } });
+    expect(overlay.dns.scalars.cache_capacity).toBe(8192);
+    await rerender({ overlay });
+
+    // Clear strategy override -> restores inheritance
+    await fireEvent.click(screen.getAllByRole('button', { name: '恢复继承' })[0]);
+    expect(overlay.dns.scalars.strategy).toBeUndefined();
 
     // Standalone RouteRules smoke check
     cleanup();
@@ -875,6 +1000,119 @@ describe('Route and DNS Overlay UI (#82)', () => {
     expect(onRouteOverlay).toHaveBeenCalledWith({
       modules: {},
       route: { rules: { suppress: [{ action: 'sniff' }] } },
+    });
+  });
+
+  it('persists derived DNS servers patch and scalar overrides through TemplateEditor save & discard workflow', async () => {
+    const base = {
+      id: 'tpl_base',
+      name: '基础模板',
+      description: '',
+      updatedAt: '2026-12-10T01:00:00Z',
+      content: {
+        node_groups: [{ type: 'urltest', tag: 'HK', outbounds: ['{hk}'] }],
+        policy_groups: [
+          { type: 'direct', tag: '直连' },
+          { type: 'selector', tag: '默认代理', outbounds: ['HK', '直连'] },
+        ],
+        rule_sets: [{ type: 'inline', tag: 'cn', rules: [{ domain_suffix: ['cn'] }] }],
+        dns: {
+          strategy: 'prefer_ipv4',
+          final: 'dns_direct',
+          servers: [
+            { tag: 'dns_direct', type: 'udp', server: '223.5.5.5', detour: '直连' },
+            { tag: 'dns_proxy', type: 'https', server: '1.1.1.1', detour: '默认代理' },
+          ],
+          rules: [{ rule_set: ['cn'], server: 'dns_direct' }],
+        },
+        route: { final: '默认代理', rules: [{ action: 'sniff' }] },
+      },
+    };
+    const derived = {
+      id: 'tpl_child',
+      name: 'OpenWrt 网关 (派生)',
+      description: '',
+      updatedAt: '2026-12-10T02:00:00Z',
+      baseTemplateId: 'tpl_base',
+      overlay: { modules: {} },
+      content: JSON.parse(JSON.stringify(base.content)),
+    };
+
+    seedStoreTemplates(store, [base, derived], 'tpl_child', 'dns');
+
+    let savedBody = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init) => {
+        if (url === '/api/templates/tpl_child' && init?.method === 'PUT') {
+          savedBody = JSON.parse(init.body);
+          return new Response(
+            JSON.stringify({
+              ...derived,
+              updatedAt: '2026-12-10T03:00:00Z',
+              overlay: savedBody.overlay,
+              content: JSON.parse(JSON.stringify(store.selectedTemplate.content)),
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url === '/api/templates/tpl_child') {
+          return new Response(
+            JSON.stringify({
+              ...derived,
+              updatedAt: '2026-12-10T03:00:00Z',
+              overlay: savedBody ? savedBody.overlay : derived.overlay,
+              content: derived.content,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify([base, derived]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    render(ConfirmModal);
+    render(TemplateEditor);
+
+    // Patch dns_direct server address -> synthesized content & overlay update live
+    await fireEvent.click(screen.getAllByRole('button', { name: '局部覆写' })[0]);
+    await fireEvent.input(document.querySelector('input[name="dnsServerAddress"]'), {
+      target: { value: '119.29.29.29' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: '完成' }));
+    expect(store.selectedTemplate.overlay.dns.servers.patch.dns_direct).toEqual({
+      server: '119.29.29.29',
+    });
+    expect(store.selectedTemplate.content.dns.servers[0]).toEqual({
+      tag: 'dns_direct',
+      type: 'udp',
+      server: '119.29.29.29',
+      detour: '直连',
+    });
+    expect(store.isTemplateDirty('tpl_child')).toBe(true);
+
+    // Save sends overlay.dns.servers.patch
+    await fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(savedBody).not.toBeNull();
+    });
+    expect(savedBody.overlay.dns.servers.patch.dns_direct).toEqual({
+      server: '119.29.29.29',
+    });
+
+    // Clear patch -> marks dirty -> Discard restores saved patch
+    await fireEvent.click(screen.getByRole('button', { name: '恢复继承' }));
+    expect(store.selectedTemplate.overlay.dns).toBeUndefined();
+    expect(store.isTemplateDirty('tpl_child')).toBe(true);
+
+    await fireEvent.click(screen.getByRole('button', { name: '放弃' }));
+    await waitFor(() => {
+      expect(store.selectedTemplate.overlay.dns?.servers?.patch?.dns_direct).toEqual({
+        server: '119.29.29.29',
+      });
     });
   });
 });

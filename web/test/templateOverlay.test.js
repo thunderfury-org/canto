@@ -1,43 +1,64 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  DNS_OVERRIDE_SCALARS,
   READONLY_INHERITED_SUBTABS,
   ROUTE_OVERRIDE_SCALARS,
   WHOLE_OVERRIDE_MODULES,
+  addOverlayDnsServer,
   addOverlayRule,
   baseTemplateOf,
+  beginDnsScalarOverride,
   beginModuleOverride,
   beginRouteScalarOverride,
+  buildDerivedDnsServerRows,
   buildDerivedRuleRows,
   canonicalJsonEqual,
   canonicalJsonKey,
+  clearDnsScalarOverride,
+  clearDnsServerPatch,
   clearModuleOverride,
   clearRouteScalarOverride,
+  clearStaleDnsServerOverlays,
   clearStaleSuppressions,
+  computeDnsServerPatch,
   countDerivedTemplates,
   defaultDerivedName,
   findDerivedTemplates,
+  findStaleDnsServerOverlays,
   findStaleSuppressions,
   getOverlayRuleList,
+  isBaseDnsServerPatched,
+  isBaseDnsServerSuppressed,
   isBaseRuleSuppressed,
   isDerivedTemplate,
+  isDnsScalarOverridden,
   isModuleOverridden,
   isReadOnlyInheritedSubTab,
   isRouteScalarOverridden,
+  mergeDnsServerPatch,
   moveOverlayRule,
   normalizeOverlay,
   overriddenModuleMap,
   readDnsOverlay,
   readRouteOverlay,
+  removeOverlayDnsServer,
   removeOverlayRule,
   reorderOverlayRule,
+  replaceOverlayDnsServer,
   replaceOverlayRule,
+  resolveEffectiveDns,
   resolveEffectiveRoute,
+  setDnsScalarOverride,
+  setDnsServerPatch,
   setModuleOverride,
   setRouteScalarOverride,
+  suppressBaseDnsServer,
   suppressBaseRule,
   synthesizeTemplateContent,
+  unsuppressBaseDnsServer,
   unsuppressBaseRule,
+  validateDerivedDnsServerTag,
 } from '../src/data/templateOverlay.js';
 
 const baseContent = {
@@ -408,4 +429,238 @@ test('resolveEffectiveRoute and buildDerivedRuleRows compute effective scalars a
   );
   // Duplicate identical rules get distinct #1 / #2 deterministic keys
   assert.notEqual(rows[1].rowKey, rows[2].rowKey);
+});
+
+test('dns scalar overrides support begin, set, null-removal, clear, and resolveEffectiveDns', () => {
+  assert.deepEqual(DNS_OVERRIDE_SCALARS, [
+    'strategy',
+    'final',
+    'disable_cache',
+    'disable_expire',
+    'reverse_mapping',
+    'client_subnet',
+    'cache_capacity',
+  ]);
+
+  const richBase = {
+    ...baseContent,
+    dns: {
+      strategy: 'prefer_ipv4',
+      final: 'dns_proxy',
+      disable_cache: false,
+      disable_expire: false,
+      reverse_mapping: true,
+      client_subnet: '114.114.114.114/24',
+      cache_capacity: 4096,
+      servers: [
+        { tag: 'dns_direct', type: 'local' },
+        { tag: 'dns_proxy', type: 'https', server: '1.1.1.1' },
+      ],
+      rules: [{ rule_set: ['cn'], server: 'dns_direct' }],
+    },
+  };
+
+  let ov = normalizeOverlay({
+    dns: {
+      scalars: {},
+      servers: { suppress: [], patch: {}, add: [] },
+      rules: { prepend: [], append: [], suppress: [] },
+    },
+  });
+  assert.deepEqual(ov, { modules: {} });
+
+  ov = beginDnsScalarOverride(ov, richBase, 'strategy');
+  ov = beginDnsScalarOverride(ov, richBase, 'final');
+  ov = beginDnsScalarOverride(ov, richBase, 'reverse_mapping');
+  ov = beginDnsScalarOverride(ov, richBase, 'client_subnet');
+  ov = beginDnsScalarOverride(ov, richBase, 'cache_capacity');
+
+  assert.equal(isDnsScalarOverridden(ov, 'strategy'), true);
+  assert.equal(isDnsScalarOverridden(ov, 'disable_cache'), false);
+  assert.equal(readDnsOverlay(ov).scalars.cache_capacity, 4096);
+
+  ov = setDnsScalarOverride(ov, 'strategy', 'ipv4_only');
+  ov = setDnsScalarOverride(ov, 'final', 'dns_direct');
+  ov = setDnsScalarOverride(ov, 'reverse_mapping', false);
+  ov = setDnsScalarOverride(ov, 'client_subnet', null);
+  ov = setDnsScalarOverride(ov, 'cache_capacity', 8192);
+
+  const eff = resolveEffectiveDns(ov, richBase);
+  assert.equal(eff.strategy, 'ipv4_only');
+  assert.equal(eff.final, 'dns_direct');
+  assert.equal(eff.reverse_mapping, false);
+  assert.equal(Object.hasOwn(eff, 'client_subnet'), false);
+  assert.equal(eff.cache_capacity, 8192);
+
+  const syn = synthesizeTemplateContent(richBase, ov);
+  assert.equal(syn.dns.strategy, 'ipv4_only');
+  assert.equal(syn.dns.final, 'dns_direct');
+  assert.equal(syn.dns.reverse_mapping, false);
+  assert.equal(Object.hasOwn(syn.dns, 'client_subnet'), false);
+  assert.equal(syn.dns.cache_capacity, 8192);
+
+  // Restoring inheritance drops the override and tracks base changes again
+  ov = clearDnsScalarOverride(ov, 'client_subnet');
+  ov = clearDnsScalarOverride(ov, 'cache_capacity');
+  assert.equal(isDnsScalarOverridden(ov, 'client_subnet'), false);
+  const updatedBase = {
+    ...richBase,
+    dns: { ...richBase.dns, client_subnet: '223.5.5.5/32', cache_capacity: 2048 },
+  };
+  const synUpdated = synthesizeTemplateContent(updatedBase, ov);
+  assert.equal(synUpdated.dns.client_subnet, '223.5.5.5/32');
+  assert.equal(synUpdated.dns.cache_capacity, 2048);
+  assert.equal(synUpdated.dns.strategy, 'ipv4_only');
+});
+
+test('dns.servers tag merge supports suppress, patch with null removal, add, tag collision check, and base evolution', () => {
+  const richBase = {
+    ...baseContent,
+    dns: {
+      strategy: 'prefer_ipv4',
+      final: 'dns_proxy',
+      servers: [
+        { tag: 'dns_direct', type: 'udp', server: '223.5.5.5', detour: '直连' },
+        { tag: 'dns_proxy', type: 'https', server: '1.1.1.1', path: '/dns-query', detour: '默认' },
+        {
+          tag: 'dns_fakeip',
+          type: 'fakeip',
+          inet4_range: '198.18.0.0/15',
+          inet6_range: 'fc00::/18',
+        },
+      ],
+      rules: [{ rule_set: ['cn'], server: 'dns_direct' }],
+    },
+  };
+
+  // computeDnsServerPatch produces minimal diff with null for deleted keys and strips tag
+  const patchedFakeip = { tag: 'dns_fakeip', type: 'fakeip', inet4_range: '198.19.0.0/16' };
+  const diff = computeDnsServerPatch(richBase.dns.servers[2], patchedFakeip);
+  assert.deepEqual(diff, {
+    inet4_range: '198.19.0.0/16',
+    inet6_range: null,
+  });
+  assert.deepEqual(
+    computeDnsServerPatch(richBase.dns.servers[2], { ...richBase.dns.servers[2] }),
+    {},
+  );
+  assert.deepEqual(mergeDnsServerPatch(richBase.dns.servers[2], diff), patchedFakeip);
+
+  let ov = normalizeOverlay(null);
+  ov = setDnsServerPatch(ov, 'dns_fakeip', diff);
+  assert.equal(isBaseDnsServerPatched(ov, 'dns_fakeip'), true);
+
+  // Unpatched base keys (e.g. server_port / new fields) track base template updates automatically
+  ov = setDnsServerPatch(ov, 'dns_proxy', { server: '8.8.8.8', path: null });
+  const evolvedBase = {
+    ...richBase,
+    dns: {
+      ...richBase.dns,
+      servers: [
+        richBase.dns.servers[0],
+        {
+          tag: 'dns_proxy',
+          type: 'https',
+          server: '1.1.1.1',
+          server_port: 8443,
+          path: '/dns-query',
+          detour: '默认',
+        },
+        richBase.dns.servers[2],
+      ],
+    },
+  };
+
+  // Suppressing a server removes any patch on that tag
+  ov = setDnsServerPatch(ov, 'dns_direct', { server: '114.114.114.114' });
+  ov = suppressBaseDnsServer(ov, 'dns_direct');
+  assert.equal(isBaseDnsServerSuppressed(ov, 'dns_direct'), true);
+  assert.equal(isBaseDnsServerPatched(ov, 'dns_direct'), false);
+
+  // Tag validation: rejecting unsuppressed base collision, allowing suppressed base tag replacement
+  assert.equal(validateDerivedDnsServerTag(ov, evolvedBase, 'dns_proxy').ok, false);
+  assert.equal(validateDerivedDnsServerTag(ov, evolvedBase, 'dns_direct').ok, true);
+  assert.equal(validateDerivedDnsServerTag(ov, evolvedBase, 'dns_local_custom').ok, true);
+
+  ov = addOverlayDnsServer(ov, { tag: 'dns_direct', type: 'local' });
+  ov = addOverlayDnsServer(ov, { tag: 'dns_local_custom', type: 'dhcp', interface: 'br-lan' });
+  // Duplicate within add is rejected unless editing that exact add index
+  assert.equal(validateDerivedDnsServerTag(ov, evolvedBase, 'dns_local_custom', -1).ok, false);
+  assert.equal(validateDerivedDnsServerTag(ov, evolvedBase, 'dns_local_custom', 1).ok, true);
+
+  const syn = synthesizeTemplateContent(evolvedBase, ov);
+  assert.deepEqual(syn.dns.servers, [
+    {
+      tag: 'dns_proxy',
+      type: 'https',
+      server: '8.8.8.8',
+      server_port: 8443,
+      detour: '默认',
+    },
+    { tag: 'dns_fakeip', type: 'fakeip', inet4_range: '198.19.0.0/16' },
+    { tag: 'dns_direct', type: 'local' },
+    { tag: 'dns_local_custom', type: 'dhcp', interface: 'br-lan' },
+  ]);
+
+  // buildDerivedDnsServerRows and resolveEffectiveDns expose status & effective servers
+  const rows = buildDerivedDnsServerRows(ov, evolvedBase);
+  assert.deepEqual(
+    rows.map((r) => ({ tag: r.server.tag, status: r.status, zone: r.zone })),
+    [
+      { tag: 'dns_direct', status: 'suppressed', zone: 'base' },
+      { tag: 'dns_proxy', status: 'patched', zone: 'base' },
+      { tag: 'dns_fakeip', status: 'patched', zone: 'base' },
+      { tag: 'dns_direct', status: 'added', zone: 'add' },
+      { tag: 'dns_local_custom', status: 'added', zone: 'add' },
+    ],
+  );
+  assert.deepEqual(
+    resolveEffectiveDns(ov, evolvedBase).servers.map((s) => s.tag),
+    ['dns_proxy', 'dns_fakeip', 'dns_direct', 'dns_local_custom'],
+  );
+
+  // Replace / remove added, clear patch, unsuppress -> collapses cleanly
+  ov = replaceOverlayDnsServer(ov, 1, { tag: 'dns_local_custom', type: 'dhcp', interface: 'eth0' });
+  assert.equal(readDnsOverlay(ov).servers.add[1].interface, 'eth0');
+  ov = removeOverlayDnsServer(ov, 0);
+  ov = removeOverlayDnsServer(ov, 0);
+  ov = clearDnsServerPatch(ov, 'dns_fakeip');
+  ov = clearDnsServerPatch(ov, 'dns_proxy');
+  ov = unsuppressBaseDnsServer(ov, 'dns_direct');
+  assert.deepEqual(ov, { modules: {} });
+});
+
+test('stale dns server suppress/patch entries are detected and cleared cleanly', () => {
+  const base = {
+    dns: {
+      servers: [{ tag: 'dns_direct', type: 'local' }],
+    },
+  };
+  let ov = normalizeOverlay({
+    dns: {
+      servers: {
+        suppress: ['dns_direct', 'gone_sup'],
+        patch: {
+          gone_patch: { server: '9.9.9.9' },
+        },
+        add: [{ tag: 'dns_new', type: 'local' }],
+      },
+    },
+  });
+
+  assert.deepEqual(findStaleDnsServerOverlays(ov, base), {
+    suppress: ['gone_sup'],
+    patch: ['gone_patch'],
+  });
+  ov = clearStaleDnsServerOverlays(ov, base);
+  assert.deepEqual(findStaleDnsServerOverlays(ov, base), { suppress: [], patch: [] });
+  assert.deepEqual(ov, {
+    modules: {},
+    dns: {
+      servers: {
+        suppress: ['dns_direct'],
+        add: [{ tag: 'dns_new', type: 'local' }],
+      },
+    },
+  });
 });

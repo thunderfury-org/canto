@@ -20,6 +20,8 @@ import {
   serverDraftError,
   serverUsesAddress,
   summarizeDnsRule,
+  validateDnsCacheCapacityInput,
+  describeDnsServerDisplay,
   withDnsCacheCapacity,
   withDnsClientSubnet,
   withDnsFinal,
@@ -396,5 +398,48 @@ test('undefined server detour resolver and duplicate tags are reported', () => {
   assert.deepEqual(
     duplicateServerTags([{ tag: 'dns_direct' }, { tag: 'dns_direct' }, { tag: 'dns_proxy' }]),
     ['dns_direct'],
+  );
+});
+
+test('validateDnsCacheCapacityInput and describeDnsServerDisplay normalize validation and display state', () => {
+  assert.deepEqual(validateDnsCacheCapacityInput(''), { ok: true, value: null, error: '' });
+  assert.deepEqual(validateDnsCacheCapacityInput(' 4096 '), {
+    ok: true,
+    value: 4096,
+    error: '',
+  });
+  assert.equal(validateDnsCacheCapacityInput('-1').ok, false);
+  assert.equal(validateDnsCacheCapacityInput('abc').ok, false);
+
+  assert.deepEqual(
+    describeDnsServerDisplay({
+      type: 'https',
+      server: '1.1.1.1',
+      server_port: 8443,
+      path: '/dns-query',
+      domain_resolver: { server: 'dns_direct' },
+    }),
+    {
+      serverType: 'https',
+      usesAddress: true,
+      invalidServerField: false,
+      displayAddress: '1.1.1.1:8443/dns-query',
+      domainResolverLabel: 'dns_direct',
+    },
+  );
+
+  assert.deepEqual(
+    describeDnsServerDisplay({
+      type: 'fakeip',
+      inet4_range: '198.18.0.0/15',
+      server: '1.1.1.1',
+    }),
+    {
+      serverType: 'fakeip',
+      usesAddress: false,
+      invalidServerField: true,
+      displayAddress: '198.18.0.0/15',
+      domainResolverLabel: '',
+    },
   );
 });

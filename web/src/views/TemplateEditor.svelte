@@ -902,7 +902,7 @@
                 >
               </span>
               <span class="text-slate-500">
-                支持整块覆写「入站与端点」「运行与高级」及「路由/DNS」规则增量叠加；其余分区只读继承基础模板
+                支持整块覆写「入站与端点」「运行与高级」及「DNS/路由」局部覆写与增量叠加；其余分区只读继承
               </span>
             </div>
             <div class="flex flex-wrap items-center gap-2 shrink-0">
@@ -1165,7 +1165,7 @@
                 <span>
                   该分区当前只读并继承自基础模板「{baseTemplate?.name ||
                     store.selectedTemplate.baseTemplateId}」；可在「DNS
-                  服务器与分流」「路由分流规则」进行增量叠加，或在「入站与端点」「运行与高级」整块覆写，如需修改此分区请编辑基础模板或先脱离继承。
+                  服务器与分流」「路由分流规则」进行局部覆写与增量叠加，或在「入站与端点」「运行与高级」整块覆写，如需修改此分区请编辑基础模板或先脱离继承。
                 </span>
               </div>
               {#if baseTemplate}

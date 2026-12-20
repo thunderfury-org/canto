@@ -744,15 +744,54 @@ export function withDnsClientSubnet(dns, subnet) {
   return next;
 }
 
+export function validateDnsCacheCapacityInput(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return { ok: true, value: null, error: '' };
+  if (!/^[0-9]+$/.test(text)) {
+    return { ok: false, value: null, error: 'cache_capacity 必须为非负整数' };
+  }
+  return { ok: true, value: Number(text), error: '' };
+}
+
+export function describeDnsServerDisplay(server) {
+  const serverType = server?.type || 'https';
+  const usesAddress = serverUsesAddress(serverType);
+  const invalidServerField = Boolean(
+    !usesAddress &&
+    ((server?.server != null && String(server.server).trim() !== '') ||
+      server?.server_port != null),
+  );
+  let displayAddress = '无地址';
+  if (usesAddress) {
+    displayAddress = server?.server
+      ? `${server.server}${server.server_port ? `:${server.server_port}` : ''}${server.path || ''}`
+      : '无地址';
+  } else if (serverType === 'fakeip') {
+    displayAddress = server?.inet4_range || server?.inet6_range || 'fakeip';
+  } else if (serverType === 'dhcp') {
+    displayAddress = server?.interface || 'auto';
+  }
+  const domainResolverLabel =
+    typeof server?.domain_resolver === 'string'
+      ? server.domain_resolver
+      : server?.domain_resolver?.server || '';
+  return {
+    serverType,
+    usesAddress,
+    invalidServerField,
+    displayAddress,
+    domainResolverLabel,
+  };
+}
+
 export function withDnsCacheCapacity(dns, rawCapacity) {
   const next = dnsBase(dns);
-  const text = String(rawCapacity ?? '').trim();
-  if (!text) {
+  const check = validateDnsCacheCapacityInput(rawCapacity);
+  if (!check.ok) return next;
+  if (check.value === null) {
     delete next.cache_capacity;
-    return next;
-  }
-  if (/^[0-9]+$/.test(text) && Number(text) >= 0) {
-    next.cache_capacity = Number(text);
+  } else {
+    next.cache_capacity = check.value;
   }
   return next;
 }

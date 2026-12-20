@@ -1,4 +1,33 @@
 import { cloneJson } from './jsonUtils.js';
+import {
+  DNS_OVERRIDE_SCALARS,
+  applyDnsScalarsToTarget,
+  assertDnsScalarKey,
+  canonicalJsonEqual,
+  canonicalJsonKey,
+  canonicalizeJson,
+  compactDnsServers,
+  computeDnsServerPatch,
+  getBaseDnsServers,
+  initialDnsScalarOverrideValue,
+  isDnsScalarOverridden,
+  mergeDnsServerPatch,
+  normalizeDnsScalars,
+  normalizeDnsServerPatchEntry,
+  normalizeDnsServers,
+  synthesizeDnsServers,
+} from './templateOverlayDns.js';
+
+export {
+  DNS_OVERRIDE_SCALARS,
+  canonicalJsonEqual,
+  canonicalJsonKey,
+  canonicalizeJson,
+  computeDnsServerPatch,
+  getBaseDnsServers,
+  isDnsScalarOverridden,
+  mergeDnsServerPatch,
+};
 
 export const WHOLE_OVERRIDE_MODULES = [
   'inbounds',
@@ -23,34 +52,6 @@ const RULE_POSITIONS = new Set(['prepend', 'append']);
 
 function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
-}
-
-export function canonicalizeJson(value) {
-  if (Array.isArray(value)) {
-    return value.map(canonicalizeJson);
-  }
-  if (isPlainObject(value)) {
-    const out = {};
-    for (const key of Object.keys(value).sort()) {
-      const entry = value[key];
-      if (entry !== undefined) {
-        out[key] = canonicalizeJson(entry);
-      }
-    }
-    return out;
-  }
-  return value;
-}
-
-export function canonicalJsonKey(value) {
-  return JSON.stringify(canonicalizeJson(value));
-}
-
-export function canonicalJsonEqual(left, right) {
-  if (left === undefined || right === undefined) {
-    return left === right;
-  }
-  return canonicalJsonKey(left) === canonicalJsonKey(right);
 }
 
 function normalizeRuleList(raw) {
@@ -126,9 +127,21 @@ export function normalizeOverlay(overlay) {
 
   const rawDns = overlay?.dns;
   if (isPlainObject(rawDns)) {
+    const dnsOut = {};
+    const scalars = normalizeDnsScalars(rawDns.scalars);
+    if (Object.keys(scalars).length > 0) {
+      dnsOut.scalars = scalars;
+    }
+    const dnsServers = compactDnsServers(normalizeDnsServers(rawDns.servers));
+    if (Object.keys(dnsServers).length > 0) {
+      dnsOut.servers = dnsServers;
+    }
     const dnsRules = compactRuleList(normalizeRuleList(rawDns.rules));
     if (Object.keys(dnsRules).length > 0) {
-      out.dns = { rules: dnsRules };
+      dnsOut.rules = dnsRules;
+    }
+    if (Object.keys(dnsOut).length > 0) {
+      out.dns = dnsOut;
     }
   }
 
@@ -146,6 +159,8 @@ export function readRouteOverlay(overlay) {
 export function readDnsOverlay(overlay) {
   const normalized = normalizeOverlay(overlay);
   return {
+    scalars: normalized.dns?.scalars ? cloneJson(normalized.dns.scalars) : {},
+    servers: normalizeDnsServers(normalized.dns?.servers),
     rules: normalizeRuleList(normalized.dns?.rules),
   };
 }
@@ -249,6 +264,235 @@ export function clearRouteScalarOverride(overlay, key) {
   const scalars = { ...route.scalars };
   delete scalars[key];
   return withRouteOverlay(overlay, { ...route, scalars });
+}
+
+export function setDnsScalarOverride(overlay, key, value) {
+  assertDnsScalarKey(key);
+  const dns = readDnsOverlay(overlay);
+  return withDnsOverlay(overlay, {
+    ...dns,
+    scalars: {
+      ...dns.scalars,
+      [key]: value === null || value === undefined ? null : cloneJson(value),
+    },
+  });
+}
+
+export function beginDnsScalarOverride(overlay, baseContent, key) {
+  return setDnsScalarOverride(overlay, key, initialDnsScalarOverrideValue(baseContent, key));
+}
+
+export function clearDnsScalarOverride(overlay, key) {
+  assertDnsScalarKey(key);
+  const dns = readDnsOverlay(overlay);
+  if (!Object.hasOwn(dns.scalars, key)) {
+    return normalizeOverlay(overlay);
+  }
+  const scalars = { ...dns.scalars };
+  delete scalars[key];
+  return withDnsOverlay(overlay, { ...dns, scalars });
+}
+
+function updateDnsServers(overlay, updater) {
+  const dns = readDnsOverlay(overlay);
+  return withDnsOverlay(overlay, {
+    ...dns,
+    servers: updater(dns.servers),
+  });
+}
+
+export function isBaseDnsServerSuppressed(overlay, tag) {
+  const target = String(tag || '').trim();
+  if (!target) return false;
+  return readDnsOverlay(overlay).servers.suppress.includes(target);
+}
+
+export function isBaseDnsServerPatched(overlay, tag) {
+  const target = String(tag || '').trim();
+  if (!target) return false;
+  return Object.hasOwn(readDnsOverlay(overlay).servers.patch, target);
+}
+
+export function suppressBaseDnsServer(overlay, tag) {
+  const target = String(tag || '').trim();
+  if (!target) throw new Error('被屏蔽的 DNS 服务器 Tag 不能为空');
+  return updateDnsServers(overlay, (servers) => {
+    const patch = { ...servers.patch };
+    delete patch[target];
+    const suppress = servers.suppress.includes(target)
+      ? servers.suppress
+      : [...servers.suppress, target];
+    return { ...servers, suppress, patch };
+  });
+}
+
+export function unsuppressBaseDnsServer(overlay, tag) {
+  const target = String(tag || '').trim();
+  if (!target) return normalizeOverlay(overlay);
+  return updateDnsServers(overlay, (servers) => ({
+    ...servers,
+    suppress: servers.suppress.filter((item) => item !== target),
+  }));
+}
+
+export function setDnsServerPatch(overlay, tag, patchObj) {
+  const target = String(tag || '').trim();
+  if (!target) throw new Error('被局部覆写的 DNS 服务器 Tag 不能为空');
+  const cleaned = normalizeDnsServerPatchEntry(patchObj);
+  return updateDnsServers(overlay, (servers) => {
+    const patch = { ...servers.patch };
+    if (cleaned) patch[target] = cleaned;
+    else delete patch[target];
+    return {
+      ...servers,
+      suppress: servers.suppress.filter((item) => item !== target),
+      patch,
+    };
+  });
+}
+
+export function clearDnsServerPatch(overlay, tag) {
+  const target = String(tag || '').trim();
+  if (!target) return normalizeOverlay(overlay);
+  return updateDnsServers(overlay, (servers) => {
+    if (!Object.hasOwn(servers.patch, target)) return servers;
+    const patch = { ...servers.patch };
+    delete patch[target];
+    return { ...servers, patch };
+  });
+}
+
+export function addOverlayDnsServer(overlay, server) {
+  if (!isPlainObject(server)) throw new Error('DNS 服务器条目必须为 JSON 对象');
+  return updateDnsServers(overlay, (servers) => ({
+    ...servers,
+    add: [...servers.add, cloneJson(server)],
+  }));
+}
+
+export function replaceOverlayDnsServer(overlay, index, server) {
+  if (!isPlainObject(server)) throw new Error('DNS 服务器条目必须为 JSON 对象');
+  return updateDnsServers(overlay, (servers) => {
+    const add = [...servers.add];
+    if (index < 0 || index >= add.length) return servers;
+    add[index] = cloneJson(server);
+    return { ...servers, add };
+  });
+}
+
+export function removeOverlayDnsServer(overlay, index) {
+  return updateDnsServers(overlay, (servers) => {
+    const add = [...servers.add];
+    if (index < 0 || index >= add.length) return servers;
+    add.splice(index, 1);
+    return { ...servers, add };
+  });
+}
+
+export function validateDerivedDnsServerTag(overlay, baseContent, tag, editingAddIndex = -1) {
+  const nextTag = String(tag || '').trim();
+  if (!nextTag) {
+    return { ok: false, error: 'DNS 服务器 Tag 不能为空' };
+  }
+  const { suppress, add } = readDnsOverlay(overlay).servers;
+  const suppressedSet = new Set(suppress);
+  for (const baseServer of getBaseDnsServers(baseContent)) {
+    const baseTag = String(baseServer?.tag || '').trim();
+    if (baseTag === nextTag && !suppressedSet.has(baseTag)) {
+      return {
+        ok: false,
+        error: `与未屏蔽的基础 DNS 服务器 Tag「${nextTag}」重名（如需替换请先屏蔽原服务器）`,
+      };
+    }
+  }
+  for (let i = 0; i < add.length; i += 1) {
+    if (i === editingAddIndex) continue;
+    const addTag = String(add[i]?.tag || '').trim();
+    if (addTag === nextTag) {
+      return { ok: false, error: `与本端新增 DNS 服务器 Tag「${nextTag}」重名` };
+    }
+  }
+  return { ok: true, error: '' };
+}
+
+export function buildDerivedDnsServerRows(overlay, baseContent) {
+  const { suppress, patch, add } = readDnsOverlay(overlay).servers;
+  const suppressedSet = new Set(suppress);
+  const rows = [];
+  const counts = new Map();
+  const nextRowKey = (prefix, tag, idx) => {
+    const baseKey = `${prefix}:${tag || `#${idx}`}`;
+    const occ = (counts.get(baseKey) || 0) + 1;
+    counts.set(baseKey, occ);
+    return `${baseKey}#${occ}`;
+  };
+
+  getBaseDnsServers(baseContent).forEach((baseServer, index) => {
+    const tag = String(baseServer?.tag || '').trim();
+    const suppressed = Boolean(tag && suppressedSet.has(tag));
+    const patched = Boolean(!suppressed && tag && Object.hasOwn(patch, tag));
+    const server = patched ? mergeDnsServerPatch(baseServer, patch[tag]) : cloneJson(baseServer);
+    rows.push({
+      zone: 'base',
+      zoneIndex: index,
+      addIndex: -1,
+      status: suppressed ? 'suppressed' : patched ? 'patched' : 'inherited',
+      suppressed,
+      patched,
+      server,
+      baseServer: cloneJson(baseServer),
+      rowKey: nextRowKey('b', tag, index),
+    });
+  });
+
+  add.forEach((addServer, index) => {
+    const tag = String(addServer?.tag || '').trim();
+    rows.push({
+      zone: 'add',
+      zoneIndex: index,
+      addIndex: index,
+      status: 'added',
+      suppressed: false,
+      patched: false,
+      server: cloneJson(addServer),
+      baseServer: null,
+      rowKey: nextRowKey('a', tag, index),
+    });
+  });
+
+  return rows;
+}
+
+export function findStaleDnsServerOverlays(overlay, baseContent) {
+  const baseTags = new Set(
+    getBaseDnsServers(baseContent)
+      .map((srv) => String(srv?.tag || '').trim())
+      .filter(Boolean),
+  );
+  const { suppress, patch } = readDnsOverlay(overlay).servers;
+  return {
+    suppress: suppress.filter((tag) => !baseTags.has(tag)),
+    patch: Object.keys(patch).filter((tag) => !baseTags.has(tag)),
+  };
+}
+
+export function clearStaleDnsServerOverlays(overlay, baseContent) {
+  const baseTags = new Set(
+    getBaseDnsServers(baseContent)
+      .map((srv) => String(srv?.tag || '').trim())
+      .filter(Boolean),
+  );
+  return updateDnsServers(overlay, (servers) => {
+    const patch = {};
+    for (const [tag, value] of Object.entries(servers.patch)) {
+      if (baseTags.has(tag)) patch[tag] = value;
+    }
+    return {
+      ...servers,
+      suppress: servers.suppress.filter((tag) => baseTags.has(tag)),
+      patch,
+    };
+  });
 }
 
 export function getOverlayRuleList(overlay, scope) {
@@ -358,6 +602,17 @@ export function resolveEffectiveRoute(overlay, baseContent, fallbackRoute = null
   }
 
   return Object.keys(baseRouteObj).length > 0 ? baseRouteObj : fallbackRoute;
+}
+
+export function resolveEffectiveDns(overlay, baseContent, fallbackDns = null) {
+  const baseDnsObj = isPlainObject(baseContent?.dns) ? cloneJson(baseContent.dns) : {};
+  const { scalars, servers } = readDnsOverlay(overlay);
+
+  applyDnsScalarsToTarget(baseDnsObj, scalars, { coerceBooleans: true });
+
+  synthesizeDnsServers(baseDnsObj, servers, Boolean(normalizeOverlay(overlay).dns?.servers));
+
+  return Object.keys(baseDnsObj).length > 0 ? baseDnsObj : fallbackDns;
 }
 
 export function buildDerivedRuleRows(overlay, baseContent, scope) {
@@ -500,6 +755,9 @@ export function synthesizeTemplateContent(baseContent, overlay) {
     const hadDns = Object.hasOwn(next, 'dns');
     const dnsObj = isPlainObject(next.dns) ? cloneJson(next.dns) : {};
 
+    applyDnsScalarsToTarget(dnsObj, dnsOverlay.scalars);
+
+    synthesizeDnsServers(dnsObj, dnsOverlay.servers, Boolean(normalized.dns.servers));
     synthesizeScopeRules(dnsObj, 'dns', dnsOverlay.rules, Boolean(normalized.dns.rules));
 
     if (hadDns || Object.keys(dnsObj).length > 0) {

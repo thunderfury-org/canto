@@ -1,7 +1,5 @@
 <script>
   import {
-    ADDRESS_REQUIRED_SERVER_TYPES,
-    DNS_FLAGS,
     DNS_RESULT_MODES,
     STRATEGIES,
     applyDnsRuleDraft,
@@ -18,16 +16,12 @@
     missingTag,
     preferredDnsServer,
     rcodeOptions,
-    resolverIssue,
-    resolverOptions,
     selectDnsResultMode,
-    selectServerType,
     serverDraftError,
-    serverTypeOptions,
-    serverUsesAddress,
     strategyOptions,
     summarizeDnsRule,
     tagOptions,
+    validateDnsCacheCapacityInput,
     withDnsCacheCapacity,
     withDnsClientSubnet,
     withDnsFinal,
@@ -54,17 +48,35 @@
     validateTagValue,
   } from '../data/templateDocument.js';
   import {
+    DNS_OVERRIDE_SCALARS,
+    addOverlayDnsServer,
     addOverlayRule,
+    beginDnsScalarOverride,
+    buildDerivedDnsServerRows,
     buildDerivedRuleRows,
+    clearDnsScalarOverride,
+    clearDnsServerPatch,
+    clearStaleDnsServerOverlays,
     clearStaleSuppressions,
+    computeDnsServerPatch,
+    findStaleDnsServerOverlays,
     findStaleSuppressions,
+    isDnsScalarOverridden,
     moveOverlayRule,
     readDnsOverlay,
+    removeOverlayDnsServer,
     removeOverlayRule,
     reorderOverlayRule,
+    replaceOverlayDnsServer,
     replaceOverlayRule,
+    resolveEffectiveDns,
+    setDnsScalarOverride,
+    setDnsServerPatch,
+    suppressBaseDnsServer,
     suppressBaseRule,
+    unsuppressBaseDnsServer,
     unsuppressBaseRule,
+    validateDerivedDnsServerTag,
   } from '../data/templateOverlay.js';
   import { flip } from 'svelte/animate';
   import { cubicOut } from 'svelte/easing';
@@ -73,9 +85,13 @@
   import { store } from '../data/store.svelte.js';
   import Drawer from '../components/Drawer.svelte';
   import ActionMenu from '../components/ActionMenu.svelte';
+  import DerivedDnsServers from '../components/DerivedDnsServers.svelte';
   import DerivedRuleRows from '../components/DerivedRuleRows.svelte';
+  import DnsScalarControl from '../components/DnsScalarControl.svelte';
+  import DnsScalarsBar from '../components/DnsScalarsBar.svelte';
+  import DnsServerDrawerFields from '../components/DnsServerDrawerFields.svelte';
+  import DnsServersTable from '../components/DnsServersTable.svelte';
   import StaleSuppressionsBanner from '../components/StaleSuppressionsBanner.svelte';
-  import Radio from 'lucide-svelte/icons/radio';
   import Plus from 'lucide-svelte/icons/plus';
   import Trash2 from 'lucide-svelte/icons/trash-2';
   import ArrowUp from 'lucide-svelte/icons/arrow-up';
@@ -103,23 +119,51 @@
   let cacheCapacityError = $state('');
 
   $effect(() => {
-    dns?.cache_capacity;
+    effectiveDns?.cache_capacity;
     cacheCapacityError = '';
   });
 
-  function commitCacheCapacityInput(raw) {
-    const text = String(raw ?? '').trim();
-    if (!text) {
+  function commitDnsScalar(key, rawValue) {
+    if (key === 'cache_capacity') {
+      const check = validateDnsCacheCapacityInput(rawValue);
+      if (!check.ok) {
+        cacheCapacityError = check.error;
+        return;
+      }
       cacheCapacityError = '';
-      onCommit(withDnsCacheCapacity(baseDns(), ''));
+      if (isDerived) {
+        onCommitOverlay(setDnsScalarOverride(overlay, 'cache_capacity', check.value));
+      } else {
+        onCommit(withDnsCacheCapacity(baseDns(), rawValue));
+      }
       return;
     }
-    if (!/^[0-9]+$/.test(text)) {
-      cacheCapacityError = 'cache_capacity 必须为非负整数';
+    if (key === 'strategy' || key === 'final') {
+      if (isDerived) {
+        onCommitOverlay(setDnsScalarOverride(overlay, key, rawValue || null));
+      } else {
+        onCommit(
+          key === 'strategy'
+            ? withDnsStrategy(baseDns(), rawValue)
+            : withDnsFinal(baseDns(), rawValue),
+        );
+      }
       return;
     }
-    cacheCapacityError = '';
-    onCommit(withDnsCacheCapacity(baseDns(), text));
+    if (key === 'client_subnet') {
+      const text = String(rawValue ?? '').trim();
+      if (isDerived) {
+        onCommitOverlay(setDnsScalarOverride(overlay, 'client_subnet', text || null));
+      } else {
+        onCommit(withDnsClientSubnet(baseDns(), text));
+      }
+      return;
+    }
+    if (isDerived) {
+      onCommitOverlay(setDnsScalarOverride(overlay, key, Boolean(rawValue)));
+    } else {
+      onCommit(withDnsFlag(baseDns(), key, Boolean(rawValue)));
+    }
   }
 
   const TONE_CLASS = {
@@ -131,28 +175,12 @@
     none: 'text-slate-500 bg-white border-slate-200',
   };
 
-  const TYPE_LABEL = {
-    https: 'https (DoH)',
-    h3: 'h3 (HTTP/3)',
-    tls: 'tls (DoT)',
-    quic: 'quic (DoQ)',
-    tcp: 'tcp',
-    udp: 'udp',
-    local: 'local (本地)',
-    hosts: 'hosts (静态表)',
-    dhcp: 'dhcp',
-    fakeip: 'fakeip',
-    tailscale: 'tailscale',
-    resolved: 'resolved',
-  };
-
   const dnsMatchFields = matchFieldsFor('dns');
 
-  const getServerKey = createStableKeyResolver('dns_server');
   const getRuleKey = createStableKeyResolver('dns_rule');
   const reducedMotion = prefersReducedMotion();
 
-  let effectiveDns = $derived(isDerived ? (baseContent?.dns ?? dns) : dns);
+  let effectiveDns = $derived(isDerived ? resolveEffectiveDns(overlay, baseContent, dns) : dns);
   let servers = $derived(Array.isArray(effectiveDns?.servers) ? effectiveDns.servers : []);
   let rules = $derived(Array.isArray(dns?.rules) ? dns.rules : []);
   let dnsOverlay = $derived(readDnsOverlay(overlay));
@@ -161,7 +189,20 @@
   let staleSuppressions = $derived(
     isDerived ? findStaleSuppressions(overlay, 'dns', baseContent) : [],
   );
+  let staleServerOverlays = $derived(
+    isDerived ? findStaleDnsServerOverlays(overlay, baseContent) : { suppress: [], patch: [] },
+  );
+  let scalarOverriddenMap = $derived.by(() => {
+    const map = {};
+    for (const key of DNS_OVERRIDE_SCALARS) {
+      map[key] = isDerived ? isDnsScalarOverridden(overlay, key) : false;
+    }
+    return map;
+  });
 
+  let derivedServerRows = $derived(
+    isDerived ? buildDerivedDnsServerRows(overlay, baseContent) : [],
+  );
   let derivedRows = $derived(isDerived ? buildDerivedRuleRows(overlay, baseContent, 'dns') : []);
 
   function describeDerivedDnsRule(rule) {
@@ -183,6 +224,9 @@
   let drawerTitle = $derived.by(() => {
     if (!drawer) return '';
     if (drawer.kind === 'server') {
+      if (drawer.mode === 'patch') return `局部覆写 DNS 服务器「${drawer.baseTag}」`;
+      if (drawer.mode === 'add-create') return '新增派生 DNS 服务器';
+      if (drawer.mode === 'add-edit') return '编辑新增 DNS 服务器';
       return drawer.mode === 'create' ? '新建 DNS 服务器' : '编辑 DNS 服务器';
     }
     if (isDerived && drawer.zone) {
@@ -201,6 +245,16 @@
     if (drawer.kind === 'server') {
       const baseErr = serverDraftError(drawer.draft);
       if (baseErr) return baseErr;
+      if (drawer.mode === 'patch') return '';
+      if (drawer.mode === 'add-create' || drawer.mode === 'add-edit') {
+        const check = validateDerivedDnsServerTag(
+          overlay,
+          baseContent,
+          drawer.draft.tag,
+          drawer.mode === 'add-edit' ? drawer.addIndex : -1,
+        );
+        return check.ok ? '' : check.error;
+      }
       const check = validateTagValue(templateContent || { dns: { servers } }, {
         namespace: TAG_NAMESPACES.DNS_SERVER,
         section: 'dns.servers',
@@ -256,9 +310,34 @@
   function openServerCreate() {
     drawer = {
       kind: 'server',
-      mode: 'create',
+      mode: isDerived ? 'add-create' : 'create',
       index: -1,
-      draft: createNewServerDraft(serverTags),
+      addIndex: -1,
+      draft: createNewServerDraft(namedServerTags),
+    };
+    initialDraftJson = JSON.stringify(drawer.draft);
+  }
+
+  function openDerivedServerPatch(row) {
+    if (!row || row.suppressed) return;
+    drawer = {
+      kind: 'server',
+      mode: 'patch',
+      baseTag: String(row.baseServer?.tag || row.server?.tag || '').trim(),
+      baseServer: cloneData(row.baseServer),
+      draft: createServerDraft(cloneData(row.server)),
+    };
+    initialDraftJson = JSON.stringify(drawer.draft);
+  }
+
+  function openDerivedAddedServerEdit(addIndex) {
+    const source = dnsOverlay.servers.add[addIndex];
+    if (!source) return;
+    drawer = {
+      kind: 'server',
+      mode: 'add-edit',
+      addIndex,
+      draft: createServerDraft(cloneData(source)),
     };
     initialDraftJson = JSON.stringify(drawer.draft);
   }
@@ -324,6 +403,27 @@
       } catch {
         return;
       }
+      if (drawer.mode === 'patch') {
+        const patch = computeDnsServerPatch(drawer.baseServer, server);
+        const nextOverlay =
+          Object.keys(patch).length > 0
+            ? setDnsServerPatch(overlay, drawer.baseTag, patch)
+            : clearDnsServerPatch(overlay, drawer.baseTag);
+        drawer = null;
+        onCommitOverlay(nextOverlay);
+        return;
+      }
+      if (drawer.mode === 'add-create') {
+        drawer = null;
+        onCommitOverlay(addOverlayDnsServer(overlay, server));
+        return;
+      }
+      if (drawer.mode === 'add-edit') {
+        const nextOverlay = replaceOverlayDnsServer(overlay, drawer.addIndex, server);
+        drawer = null;
+        onCommitOverlay(nextOverlay);
+        return;
+      }
       const rename =
         drawer.mode === 'edit'
           ? {
@@ -361,12 +461,10 @@
     onCommit(withDnsRules(baseDns(), next));
   }
 
-  async function removeServer(index) {
-    const server = servers[index];
-    const serverTag = server?.tag || '';
+  async function confirmDnsServerRemoval(serverTag, { title, message, fallbackDns }) {
     const refs = findRulesUsingDnsServer(
       serverTag,
-      templateContent || store.selectedTemplate?.content || { dns: baseDns() },
+      templateContent || store.selectedTemplate?.content || { dns: fallbackDns },
     );
     const impacts =
       refs.length > 0
@@ -376,16 +474,37 @@
             warning: '删除后可能导致 DNS 查询失败！',
           }
         : null;
-    const ok = await store.confirm({
-      title: '删除 DNS 服务器',
-      message: `确定删除 DNS 服务器「${serverTag || '此服务器'}」吗？`,
+    return store.confirm({
+      title,
+      message,
       impacts,
       tone: 'danger',
       confirmText: '删除',
     });
+  }
+
+  async function removeServer(index) {
+    const serverTag = servers[index]?.tag || '';
+    const ok = await confirmDnsServerRemoval(serverTag, {
+      title: '删除 DNS 服务器',
+      message: `确定删除 DNS 服务器「${serverTag || '此服务器'}」吗？`,
+      fallbackDns: baseDns(),
+    });
     if (!ok) return;
     onCommit(withDnsServers(baseDns(), removeRule(servers, index)));
     if (drawer?.kind === 'server' && drawer.mode === 'edit') forceCancelDrawer();
+  }
+
+  async function removeAddedDerivedServer(addIndex) {
+    const serverTag = dnsOverlay.servers.add[addIndex]?.tag || '';
+    const ok = await confirmDnsServerRemoval(serverTag, {
+      title: '删除新增 DNS 服务器',
+      message: `确定删除本端新增 DNS 服务器「${serverTag || '此服务器'}」吗？`,
+      fallbackDns: effectiveDns || {},
+    });
+    if (!ok) return;
+    onCommitOverlay(removeOverlayDnsServer(overlay, addIndex));
+    if (drawer?.kind === 'server' && drawer.mode === 'add-edit') forceCancelDrawer();
   }
 
   function commitRules(nextRules) {
@@ -471,152 +590,36 @@
   function onRemoveCondition(field) {
     drawer.draft = removeCondition(cloneData(drawer.draft), field);
   }
-
-  function typeLabel(type) {
-    return TYPE_LABEL[type] || type || 'https';
-  }
 </script>
 
 <div class="space-y-4">
-  <fieldset disabled={isDerived} class="min-w-0 border-0 p-0 m-0">
-    <div class="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
-      <div class="flex items-center justify-between border-b border-slate-200 pb-3 gap-3">
-        <div>
-          <h3 class="text-sm font-semibold text-slate-800 flex items-center gap-1.5">
-            <Radio size={15} class="text-slate-500" aria-hidden="true" />
-            <span>上游 DNS 服务器</span>
-            {#if isDerived}
-              <span
-                class="text-[10px] font-medium px-1.5 py-0.5 rounded border bg-slate-100 border-slate-200 text-slate-600"
-              >
-                继承
-              </span>
-            {/if}
-          </h3>
-          <span class="text-xs text-slate-500">
-            {isDerived
-              ? '由基础模板继承（只读）；当前支持在下方对 DNS 分流规则进行增量叠加'
-              : '配置协议、上游地址、出站 detour 和域名解析'}
-          </span>
-        </div>
-        <button type="button" onclick={openServerCreate} class="btn btn-secondary shrink-0">
-          <Plus size={13} aria-hidden="true" />
-          <span>添加 DNS 服务器</span>
-        </button>
-      </div>
-
-      <div class="border border-slate-200 rounded-lg overflow-hidden bg-slate-50">
-        <div
-          class="hidden md:flex items-center gap-3 px-3 py-2 bg-slate-50 border-b border-slate-200 text-[11px] text-slate-500"
-        >
-          <span class="w-36 shrink-0">标签</span>
-          <span class="w-28 shrink-0">协议</span>
-          <span class="flex-1 min-w-0">地址</span>
-          <span class="w-36 shrink-0">Detour</span>
-          <span class="w-40 shrink-0">域名解析</span>
-          <span class="w-10 shrink-0 text-right">操作</span>
-        </div>
-        {#if servers.length === 0}
-          <div class="py-8 text-center text-xs text-slate-500">还没有 DNS 服务器</div>
-        {/if}
-        <div class="divide-y divide-slate-200">
-          {#each servers as server, index (getServerKey(server, index))}
-            {@const resolverState = resolverIssue(server, namedServerTags)}
-            {@const detourMissing = missingTag(server?.detour, outboundTags)}
-            {@const serverType = server?.type || 'https'}
-            {@const usesAddress = serverUsesAddress(serverType)}
-            {@const invalidServerField =
-              !usesAddress &&
-              ((server?.server != null && String(server.server).trim() !== '') ||
-                server?.server_port != null)}
-            {@const displayAddress = usesAddress
-              ? server?.server
-                ? `${server.server}${server.server_port ? ':' + server.server_port : ''}${server.path || ''}`
-                : '无地址'
-              : serverType === 'fakeip'
-                ? server?.inet4_range || server?.inet6_range || 'fakeip'
-                : serverType === 'dhcp'
-                  ? server?.interface || 'auto'
-                  : '无地址'}
-            {@const domainResolverLabel =
-              typeof server?.domain_resolver === 'string'
-                ? server.domain_resolver
-                : server?.domain_resolver?.server || ''}
-            <div
-              class="group flex items-center gap-3 px-3 py-2.5 bg-white hover:bg-slate-50 transition-colors"
-            >
-              <button
-                type="button"
-                aria-label="编辑此 DNS 服务器"
-                class="flex-1 min-w-0 grid grid-cols-2 md:flex md:items-center gap-x-3 gap-y-1 text-left cursor-pointer bg-transparent border-0 p-0"
-                onclick={() => openServerEdit(index)}
-              >
-                <span class="w-full md:w-36 md:shrink-0 min-w-0">
-                  <span
-                    class="block truncate font-mono text-xs font-semibold text-slate-900 group-hover:text-brand-600 transition-colors"
-                    >{server?.tag || '未命名'}</span
-                  >
-                  {#if server?.tag && duplicatedTags.has(server.tag)}
-                    <span class="text-[10px] text-amber-700">标签重复</span>
-                  {/if}
-                </span>
-                <span class="font-mono text-[11px] text-slate-700 md:w-28 md:shrink-0"
-                  >{server?.type || 'https'}</span
-                >
-                <span class="col-span-2 md:col-span-1 md:flex-1 min-w-0">
-                  <span class="block truncate font-mono text-xs text-slate-700"
-                    >{displayAddress}</span
-                  >
-                  {#if invalidServerField}
-                    <span class="text-[10px] text-amber-700"
-                      >不支持 server 字段（编辑保存后可清理）</span
-                    >
-                  {/if}
-                </span>
-                <span class="min-w-0 md:w-36 md:shrink-0">
-                  <span class="block truncate font-mono text-xs text-slate-700"
-                    >{server?.detour || '无'}</span
-                  >
-                  {#if detourMissing}
-                    <span class="text-[10px] text-amber-700">未定义</span>
-                  {/if}
-                </span>
-                <span class="min-w-0 md:w-40 md:shrink-0">
-                  <span class="block truncate font-mono text-xs text-slate-700"
-                    >{domainResolverLabel || '无'}</span
-                  >
-                  {#if resolverState === 'self'}
-                    <span class="text-[10px] text-amber-700">指向自身</span>
-                  {:else if resolverState === 'missing'}
-                    <span class="text-[10px] text-amber-700">未定义</span>
-                  {/if}
-                </span>
-              </button>
-              <div class="w-10 flex items-center justify-end shrink-0">
-                <ActionMenu
-                  ariaLabel="操作 DNS 服务器 {server?.tag || index + 1}"
-                  items={[
-                    {
-                      label: '编辑',
-                      icon: Pencil,
-                      onclick: () => openServerEdit(index),
-                    },
-                    {
-                      label: '删除服务器',
-                      icon: Trash2,
-                      danger: true,
-                      dividerBefore: true,
-                      onclick: () => removeServer(index),
-                    },
-                  ]}
-                />
-              </div>
-            </div>
-          {/each}
-        </div>
-      </div>
-    </div>
-  </fieldset>
+  {#if isDerived}
+    <DerivedDnsServers
+      rows={derivedServerRows}
+      {namedServerTags}
+      {duplicatedTags}
+      {outboundTags}
+      {staleServerOverlays}
+      onCreate={openServerCreate}
+      onPatch={openDerivedServerPatch}
+      onClearPatch={(tag) => onCommitOverlay(clearDnsServerPatch(overlay, tag))}
+      onSuppress={(tag) => onCommitOverlay(suppressBaseDnsServer(overlay, tag))}
+      onUnsuppress={(tag) => onCommitOverlay(unsuppressBaseDnsServer(overlay, tag))}
+      onEditAdded={openDerivedAddedServerEdit}
+      onRemoveAdded={removeAddedDerivedServer}
+      onClearStaleServers={() => onCommitOverlay(clearStaleDnsServerOverlays(overlay, baseContent))}
+    />
+  {:else}
+    <DnsServersTable
+      {servers}
+      {namedServerTags}
+      {duplicatedTags}
+      {outboundTags}
+      onCreate={openServerCreate}
+      onEdit={openServerEdit}
+      onRemove={removeServer}
+    />
+  {/if}
 
   <div class="bg-white border border-slate-200 rounded-lg p-4 space-y-3.5">
     <div class="flex items-center justify-between border-b border-slate-200 pb-3 gap-3">
@@ -663,79 +666,16 @@
       />
     {/if}
 
-    <fieldset
-      disabled={isDerived}
-      class="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs m-0"
-    >
-      {#if isDerived}
-        <span
-          class="text-[10px] font-medium px-1.5 py-0.5 rounded border bg-slate-100 border-slate-200 text-slate-600"
-        >
-          继承
-        </span>
-      {/if}
-      <label class="flex items-center gap-2 text-slate-500">
-        <span class="text-slate-500">解析策略</span>
-        <select
-          name="dnsStrategy"
-          class="bg-white border border-slate-200 rounded px-2 py-0.5 text-xs font-mono text-slate-800 cursor-pointer"
-          value={effectiveDns?.strategy || ''}
-          onchange={(event) => onCommit(withDnsStrategy(baseDns(), event.currentTarget.value))}
-        >
-          <option value="">(未设置)</option>
-          {#each strategies as option}
-            <option value={option.value}
-              >{option.known ? option.label : `${option.label}（未识别）`}</option
-            >
-          {/each}
-        </select>
-      </label>
-      {#each DNS_FLAGS as flag}
-        <label class="flex items-center gap-2 text-slate-700 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            name="dnsFlag-{flag.key}"
-            class="rounded border-slate-300 bg-white text-slate-700 focus:ring-0 focus:ring-offset-0 cursor-pointer"
-            checked={effectiveDns?.[flag.key] === true}
-            onchange={(event) =>
-              onCommit(withDnsFlag(baseDns(), flag.key, event.currentTarget.checked))}
-          />
-          <span>{flag.label}</span>
-        </label>
-      {/each}
-      <label class="flex items-center gap-1.5 text-slate-500">
-        <span class="text-slate-500">全局 client_subnet</span>
-        <input
-          type="text"
-          name="dnsGlobalClientSubnet"
-          autocomplete="off"
-          spellcheck="false"
-          placeholder="可选 IP/CIDR…"
-          value={effectiveDns?.client_subnet || ''}
-          onchange={(event) => onCommit(withDnsClientSubnet(baseDns(), event.currentTarget.value))}
-          class="field w-32 px-2 py-0.5 text-xs font-mono"
-        />
-      </label>
-      <div class="flex flex-col gap-0.5">
-        <label class="flex items-center gap-1.5 text-slate-500">
-          <span class="text-slate-500">cache_capacity</span>
-          <input
-            type="number"
-            name="dnsCacheCapacity"
-            inputmode="numeric"
-            placeholder="默认…"
-            value={effectiveDns?.cache_capacity ?? ''}
-            onchange={(event) => commitCacheCapacityInput(event.currentTarget.value)}
-            class="field w-24 px-2 py-0.5 text-xs font-mono {cacheCapacityError
-              ? 'border-rose-600'
-              : ''}"
-          />
-        </label>
-        {#if cacheCapacityError}
-          <span aria-live="polite" class="text-[10px] text-rose-700">{cacheCapacityError}</span>
-        {/if}
-      </div>
-    </fieldset>
+    <DnsScalarsBar
+      {isDerived}
+      {effectiveDns}
+      {strategies}
+      {cacheCapacityError}
+      overriddenMap={scalarOverriddenMap}
+      onBeginScalar={(key) => onCommitOverlay(beginDnsScalarOverride(overlay, baseContent, key))}
+      onClearScalar={(key) => onCommitOverlay(clearDnsScalarOverride(overlay, key))}
+      onCommitScalar={commitDnsScalar}
+    />
 
     <div class="border border-slate-200 rounded-lg overflow-hidden bg-slate-50">
       <div
@@ -909,13 +849,6 @@
         </div>
         <div class="flex-1 min-w-0 flex flex-wrap items-center gap-2">
           <span class="text-slate-700 font-medium">兜底服务器</span>
-          {#if isDerived}
-            <span
-              class="text-[10px] font-medium px-1.5 py-0.5 rounded border bg-slate-100 border-slate-200 text-slate-600"
-            >
-              继承
-            </span>
-          {/if}
           <span class="text-slate-500 text-[11px] hidden sm:inline"
             >未命中上方任何规则时使用的 DNS 服务器</span
           >
@@ -925,15 +858,15 @@
           <select
             name="dnsFinal"
             aria-label="兜底 DNS 服务器"
-            disabled={isDerived}
-            class="bg-white border border-slate-200 rounded px-2.5 py-1 text-xs font-mono cursor-pointer {missingTag(
+            disabled={isDerived && !scalarOverriddenMap.final}
+            class="bg-white border border-slate-200 rounded px-2.5 py-1 text-xs font-mono cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed {missingTag(
               effectiveDns?.final,
               namedServerTags,
             )
               ? 'text-rose-700'
               : 'text-slate-800'}"
             value={effectiveDns?.final || ''}
-            onchange={(event) => onCommit(withDnsFinal(baseDns(), event.currentTarget.value))}
+            onchange={(event) => commitDnsScalar('final', event.currentTarget.value)}
           >
             <option value="">(未设置)</option>
             {#each tagOptions(namedServerTags, effectiveDns?.final || '') as option}
@@ -943,7 +876,19 @@
             {/each}
           </select>
         </div>
-        <div class="hidden md:block {isDerived ? 'md:w-32' : 'md:w-56'} shrink-0"></div>
+        <div
+          class="{isDerived
+            ? 'md:w-44 flex items-center justify-end gap-1.5'
+            : 'hidden md:block md:w-56'} shrink-0"
+        >
+          {#if isDerived}
+            <DnsScalarControl
+              overridden={Boolean(scalarOverriddenMap.final)}
+              onBegin={() => onCommitOverlay(beginDnsScalarOverride(overlay, baseContent, 'final'))}
+              onClear={() => onCommitOverlay(clearDnsScalarOverride(overlay, 'final'))}
+            />
+          {/if}
+        </div>
       </div>
     </div>
   </div>
@@ -960,150 +905,12 @@
     onconfirm={finishDrawer}
   >
     {#if drawer.kind === 'server'}
-      <label class="block space-y-1">
-        <span class="text-xs text-slate-700">标签</span>
-        <input
-          type="text"
-          name="dnsServerTag"
-          autocomplete="off"
-          spellcheck="false"
-          bind:value={drawer.draft.tag}
-          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-900"
-        />
-      </label>
-      <label class="block space-y-1">
-        <span class="text-xs text-slate-700">协议</span>
-        <select
-          name="dnsServerType"
-          value={drawer.draft.type}
-          onchange={(event) => {
-            drawer.draft = selectServerType(cloneData(drawer.draft), event.currentTarget.value);
-          }}
-          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
-        >
-          {#each serverTypeOptions(drawer.draft.type) as option}
-            <option value={option.value}
-              >{option.known ? typeLabel(option.value) : `${option.value}（未识别）`}</option
-            >
-          {/each}
-        </select>
-      </label>
-      {#if ADDRESS_REQUIRED_SERVER_TYPES.has(drawer.draft.type)}
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <label class="block space-y-1 sm:col-span-2">
-            <span class="text-xs text-slate-700">服务器地址 (server)</span>
-            <input
-              type="text"
-              name="dnsServerAddress"
-              autocomplete="off"
-              spellcheck="false"
-              bind:value={drawer.draft.server}
-              placeholder="如 1.1.1.1 或 dns.google…"
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
-            />
-          </label>
-          <label class="block space-y-1">
-            <span class="text-xs text-slate-700">端口 (可选)</span>
-            <input
-              type="text"
-              name="dnsServerPort"
-              inputmode="numeric"
-              autocomplete="off"
-              bind:value={drawer.draft.serverPort}
-              placeholder="默认…"
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
-            />
-          </label>
-        </div>
-      {/if}
-      {#if drawer.draft.type === 'https' || drawer.draft.type === 'h3'}
-        <label class="block space-y-1">
-          <span class="text-xs text-slate-700">DoH 路径 (path，可选)</span>
-          <input
-            type="text"
-            name="dnsServerPath"
-            autocomplete="off"
-            spellcheck="false"
-            bind:value={drawer.draft.path}
-            placeholder="/dns-query…"
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
-          />
-        </label>
-      {:else if drawer.draft.type === 'dhcp'}
-        <label class="block space-y-1">
-          <span class="text-xs text-slate-700">网络接口 (interface，可选)</span>
-          <input
-            type="text"
-            name="dnsServerInterface"
-            autocomplete="off"
-            spellcheck="false"
-            bind:value={drawer.draft.interfaceName}
-            placeholder="留空自动检测…"
-            class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
-          />
-        </label>
-      {:else if drawer.draft.type === 'fakeip'}
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <label class="block space-y-1">
-            <span class="text-xs text-slate-700">IPv4 网段 (inet4_range)</span>
-            <input
-              type="text"
-              name="dnsServerInet4Range"
-              autocomplete="off"
-              spellcheck="false"
-              bind:value={drawer.draft.inet4Range}
-              placeholder="198.18.0.0/15…"
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
-            />
-          </label>
-          <label class="block space-y-1">
-            <span class="text-xs text-slate-700">IPv6 网段 (inet6_range)</span>
-            <input
-              type="text"
-              name="dnsServerInet6Range"
-              autocomplete="off"
-              spellcheck="false"
-              bind:value={drawer.draft.inet6Range}
-              placeholder="fc00::/18…"
-              class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
-            />
-          </label>
-        </div>
-      {/if}
-      <label class="block space-y-1">
-        <span class="text-xs text-slate-700">Detour</span>
-        <select
-          name="dnsServerDetour"
-          bind:value={drawer.draft.detour}
-          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
-        >
-          <option value="">(无)</option>
-          {#each tagOptions(outboundTags, drawer.draft.detour) as option}
-            <option value={option.value}
-              >{option.defined ? option.value : `${option.value}（未定义）`}</option
-            >
-          {/each}
-        </select>
-      </label>
-      <label class="block space-y-1">
-        <span class="text-xs text-slate-700">域名解析</span>
-        <select
-          name="dnsServerDomainResolver"
-          bind:value={drawer.draft.domainResolver}
-          class="field w-full px-2 py-1.5 text-xs font-mono text-slate-800"
-        >
-          <option value="">(无)</option>
-          {#each resolverOptions(namedServerTags, drawer.draft.tag, drawer.draft.domainResolver) as option}
-            <option value={option.value}>
-              {option.self
-                ? `${option.value}（指向自身）`
-                : option.defined
-                  ? option.value
-                  : `${option.value}（未定义）`}
-            </option>
-          {/each}
-        </select>
-      </label>
+      <DnsServerDrawerFields
+        bind:draft={drawer.draft}
+        lockTag={drawer.mode === 'patch'}
+        {outboundTags}
+        {namedServerTags}
+      />
     {:else}
       {#if isDerived && drawer.mode === 'create'}
         <div class="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 text-xs">

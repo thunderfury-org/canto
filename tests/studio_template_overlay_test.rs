@@ -416,3 +416,320 @@ async fn test_derived_template_route_and_dns_overlay_canonical_suppress_preview_
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn test_derived_template_dns_servers_tag_merge_scalars_preview_and_compile() {
+    let (state, dir) = test_state(test_settings());
+    let app = create_app(state);
+
+    // 1. Create base template with DNS scalars and servers
+    let base_body = json!({
+        "name": "基础 DNS 网关",
+        "content": {
+            "policy_groups": [
+                { "type": "selector", "tag": "默认策略", "outbounds": ["直连"] },
+                { "type": "direct", "tag": "直连" }
+            ],
+            "dns": {
+                "strategy": "prefer_ipv4",
+                "disable_cache": false,
+                "disable_expire": false,
+                "reverse_mapping": true,
+                "client_subnet": "114.114.114.114",
+                "cache_capacity": 4096,
+                "final": "dns_direct",
+                "servers": [
+                    { "tag": "dns_direct", "type": "local" },
+                    { "tag": "dns_proxy", "type": "https", "server": "1.1.1.1", "detour": "默认策略", "domain_resolver": "dns_direct" },
+                    { "tag": "dns_fakeip", "type": "fakeip", "inet4_range": "198.18.0.0/15", "inet6_range": "fc00::/18" },
+                    { "tag": "dns_legacy", "type": "udp", "server": "8.8.8.8" }
+                ],
+                "rules": [
+                    { "domain_suffix": ["cn"], "server": "dns_direct" }
+                ]
+            },
+            "route": { "final": "默认策略" }
+        }
+    });
+
+    let (status, base_tpl) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "POST",
+                "/api/templates",
+                Body::from(base_body.to_string()),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{base_tpl}");
+    let base_id = base_tpl["id"].as_str().unwrap().to_string();
+
+    // 2. Reject invalid dns scalars, invalid patch/add, duplicate tag with unsuppressed base, and broken 1.14 refs
+    for bad_overlay in [
+        json!({ "dns": { "scalars": { "servers": [] } } }),
+        json!({ "dns": { "scalars": { "disable_cache": "yes" } } }),
+        json!({ "dns": { "scalars": { "cache_capacity": -10 } } }),
+        json!({ "dns": { "scalars": { "final": "dns_missing" } } }),
+        json!({ "dns": { "servers": { "patch": { "dns_proxy": { "tag": "renamed" } } } } }),
+        json!({ "dns": { "servers": { "add": [{ "tag": "dns_proxy", "type": "local" }] } } }),
+        json!({ "dns": { "servers": { "add": [{ "tag": "dns_bad_detour", "type": "https", "server": "8.8.4.4", "detour": "不存在" }] } } }),
+    ] {
+        let (status, err) = json_body(
+            app.clone()
+                .oneshot(auth_req(
+                    "POST",
+                    "/api/templates",
+                    Body::from(
+                        json!({
+                            "name": "非法 DNS 派生",
+                            "baseTemplateId": base_id,
+                            "overlay": bad_overlay
+                        })
+                        .to_string(),
+                    ),
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+    }
+
+    // 3. Create derived template with dns scalar overrides, patch (with null removal), suppress, and add
+    let derived_body = json!({
+        "name": "终端 DNS 派生",
+        "baseTemplateId": base_id,
+        "overlay": {
+            "dns": {
+                "scalars": {
+                    "strategy": "ipv4_only",
+                    "final": "dns_local",
+                    "disable_cache": true,
+                    "client_subnet": null,
+                    "cache_capacity": 8192
+                },
+                "servers": {
+                    "suppress": ["dns_legacy"],
+                    "patch": {
+                        "dns_fakeip": {
+                            "inet4_range": "198.19.0.0/16",
+                            "inet6_range": null
+                        },
+                        "dns_proxy": {
+                            "server": "9.9.9.9"
+                        }
+                    },
+                    "add": [
+                        { "tag": "dns_local", "type": "dhcp", "interface": "eth0" }
+                    ]
+                }
+            }
+        }
+    });
+
+    let (status, derived_tpl) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "POST",
+                "/api/templates",
+                Body::from(derived_body.to_string()),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{derived_tpl}");
+    let derived_id = derived_tpl["id"].as_str().unwrap().to_string();
+
+    assert_eq!(derived_tpl["content"]["dns"]["strategy"], "ipv4_only");
+    assert_eq!(derived_tpl["content"]["dns"]["final"], "dns_local");
+    assert_eq!(derived_tpl["content"]["dns"]["disable_cache"], true);
+    assert_eq!(derived_tpl["content"]["dns"]["reverse_mapping"], true);
+    assert!(derived_tpl["content"]["dns"].get("client_subnet").is_none());
+    assert_eq!(derived_tpl["content"]["dns"]["cache_capacity"], 8192);
+
+    let servers = derived_tpl["content"]["dns"]["servers"].as_array().unwrap();
+    assert_eq!(servers.len(), 4);
+    assert_eq!(servers[0]["tag"], "dns_direct");
+    assert_eq!(servers[1]["tag"], "dns_proxy");
+    assert_eq!(servers[1]["server"], "9.9.9.9");
+    assert_eq!(servers[1]["detour"], "默认策略");
+    assert_eq!(servers[1]["domain_resolver"], "dns_direct");
+    assert_eq!(servers[2]["tag"], "dns_fakeip");
+    assert_eq!(servers[2]["inet4_range"], "198.19.0.0/16");
+    assert!(servers[2].get("inet6_range").is_none());
+    assert_eq!(servers[3]["tag"], "dns_local");
+
+    // 4. Updating unpatched fields in base server flows automatically to derived template
+    let mut updated_base = base_tpl["content"].clone();
+    updated_base["dns"]["servers"][1]["path"] = json!("/dns-query-v2");
+    updated_base["dns"]["reverse_mapping"] = json!(false);
+    let (status, _) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "PUT",
+                &format!("/api/templates/{base_id}"),
+                Body::from(json!({ "content": updated_base }).to_string()),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, refreshed_derived) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "GET",
+                &format!("/api/templates/{derived_id}"),
+                Body::empty(),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        refreshed_derived["content"]["dns"]["reverse_mapping"],
+        false
+    );
+    assert_eq!(
+        refreshed_derived["content"]["dns"]["servers"][1]["path"],
+        "/dns-query-v2"
+    );
+    assert_eq!(
+        refreshed_derived["content"]["dns"]["servers"][1]["server"],
+        "9.9.9.9"
+    );
+
+    // 5. Draft preview & subscription compilation reflect merged dns servers and scalars
+    let (status, src) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "POST",
+                "/api/sources",
+                Body::from(
+                    json!({
+                        "name": "DNS 编译源",
+                        "type": "manual",
+                        "nodes": [
+                            { "type": "vless", "tag": "HK-01", "server": "hk.example.com", "server_port": 443, "uuid": "11111111-1111-1111-1111-111111111111" }
+                        ]
+                    })
+                    .to_string(),
+                ),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let src_id = src["id"].as_str().unwrap().to_string();
+
+    let (status, preview_res) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "POST",
+                &format!("/api/templates/{derived_id}/preview"),
+                Body::from(
+                    json!({
+                        "overlay": {
+                            "dns": {
+                                "scalars": { "strategy": "prefer_ipv6" },
+                                "servers": {
+                                    "suppress": ["dns_legacy"],
+                                    "add": [{ "tag": "dns_legacy", "type": "local" }]
+                                }
+                            }
+                        },
+                        "sourceIds": [src_id]
+                    })
+                    .to_string(),
+                ),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview_res}");
+    assert_eq!(preview_res["config"]["dns"]["strategy"], "prefer_ipv6");
+    let preview_servers = preview_res["config"]["dns"]["servers"].as_array().unwrap();
+    assert!(
+        preview_servers
+            .iter()
+            .any(|s| s["tag"] == "dns_legacy" && s["type"] == "local")
+    );
+
+    let (status, profile) = json_body(
+        app.clone()
+            .oneshot(auth_req(
+                "POST",
+                "/api/profiles",
+                Body::from(
+                    json!({
+                        "name": "DNS 派生订阅",
+                        "templateId": derived_id,
+                        "sourceIds": [src_id]
+                    })
+                    .to_string(),
+                ),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let token = profile["token"].as_str().unwrap().to_string();
+
+    let sub_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/sub/{token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sub_resp.status(), StatusCode::OK);
+    let (_, sub_json) = json_body(sub_resp).await;
+    assert_eq!(sub_json["dns"]["strategy"], "ipv4_only");
+    assert_eq!(sub_json["dns"]["final"], "dns_local");
+    assert_eq!(sub_json["dns"]["servers"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        sub_json["dns"]["servers"][2]["inet4_range"],
+        "198.19.0.0/16"
+    );
+    assert!(sub_json["dns"]["servers"][2].get("inet6_range").is_none());
+
+    // 6. Reload from disk and detach -> materializes dns.json cleanly
+    let derived_dir = dir.join("studio").join("templates").join(&derived_id);
+    let reloaded_app = create_app(WebState::new(test_settings(), dir.clone()));
+    let (status, detached) = json_body(
+        reloaded_app
+            .oneshot(auth_req(
+                "POST",
+                &format!("/api/templates/{derived_id}/detach"),
+                Body::empty(),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detached}");
+    assert!(!derived_dir.join("canto.overlay.json").exists());
+    assert!(derived_dir.join("dns.json").is_file());
+    assert_eq!(detached["content"]["dns"]["strategy"], "ipv4_only");
+    assert_eq!(detached["content"]["dns"]["final"], "dns_local");
+    assert_eq!(
+        detached["content"]["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
