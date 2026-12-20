@@ -8,6 +8,7 @@
     title = undefined,
     inputClass = '',
     hasExternalCollision = false,
+    disabled = false,
     validate = null,
     onCommit = () => ({ ok: true }),
   } = $props();
@@ -73,6 +74,7 @@
   }
 
   function commitDraft() {
+    if (disabled) return true;
     const current = String(value ?? '');
     const trimmedCurrent = current.trim();
     const trimmedDraft = String(draft ?? '').trim();
@@ -148,6 +150,7 @@
     }}
     aria-label={ariaLabel}
     aria-invalid={hasError ? 'true' : undefined}
+    {disabled}
     {placeholder}
     {title}
     class="{inputClass} {hasError ? 'border-rose-300 text-rose-700' : ''}"

@@ -30,6 +30,9 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Check file line budgets
+        run: ./scripts/check-file-lines.sh
+
       - name: Check code formatting
         run: cargo fmt --all -- --check
 
@@ -98,8 +101,14 @@ jobs:
       - name: Check formatting
         run: npm run format:check
 
+      - name: Typecheck Svelte and JS
+        run: npm run check
+
       - name: Run unit tests
         run: npm test
+
+      - name: Run UI component tests
+        run: npm run test:ui
 
       - name: Build
         run: npm run build

@@ -14,3 +14,20 @@ if (typeof HTMLDialogElement !== 'undefined') {
     };
   }
 }
+
+if (typeof Element !== 'undefined') {
+  if (!Element.prototype.getAnimations) {
+    Element.prototype.getAnimations = () => [];
+  }
+  if (!Element.prototype.animate) {
+    Element.prototype.animate = () => ({
+      cancel() {},
+      finish() {},
+      play() {},
+      pause() {},
+      reverse() {},
+      finished: Promise.resolve(),
+      onfinish: null,
+    });
+  }
+}

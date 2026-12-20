@@ -1,13 +1,19 @@
 <script>
   import ActionMenu from './ActionMenu.svelte';
   import EmptyState from './EmptyState.svelte';
-  import TruncatedText from './TruncatedText.svelte';
+  import {
+    baseTemplateOf,
+    countDerivedTemplates,
+    isDerivedTemplate,
+  } from '../data/templateOverlay.js';
   import FileCode2 from 'lucide-svelte/icons/file-code-2';
   import Plus from 'lucide-svelte/icons/plus';
   import Copy from 'lucide-svelte/icons/copy';
   import Pencil from 'lucide-svelte/icons/pencil';
   import Trash2 from 'lucide-svelte/icons/trash-2';
   import Boxes from 'lucide-svelte/icons/boxes';
+  import GitBranch from 'lucide-svelte/icons/git-branch';
+  import GitBranchPlus from 'lucide-svelte/icons/git-branch-plus';
 
   let {
     templates = [],
@@ -18,6 +24,7 @@
     isMissing = () => false,
     onCreateTemplate = () => {},
     onSelectTemplate = () => {},
+    onDeriveTemplate = () => {},
     onCloneTemplate = () => {},
     onDeleteTemplate = () => {},
   } = $props();
@@ -86,6 +93,9 @@
         {@const dirty = isDirty(tpl.id)}
         {@const stale = isStale(tpl.id)}
         {@const missing = isMissing(tpl.id)}
+        {@const derived = isDerivedTemplate(tpl)}
+        {@const baseTpl = derived ? baseTemplateOf(tpl, templates) : null}
+        {@const derivedCount = derived ? 0 : countDerivedTemplates(tpl.id, templates)}
         {@const prows = boundProfiles(tpl.id)}
         {@const rulesN = routeRulesCount(tpl)}
         {@const pgN = userPolicyGroupsCount(tpl)}
@@ -109,6 +119,22 @@
               >
                 {tpl.name || '未命名模板'}
               </span>
+
+              {#if derived}
+                <span
+                  class="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700"
+                >
+                  <GitBranch size={11} aria-hidden="true" />
+                  <span>派生自 {baseTpl?.name || tpl.baseTemplateId}</span>
+                </span>
+              {:else if derivedCount > 0}
+                <span
+                  class="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-brand-50 border border-brand-200 text-brand-700"
+                >
+                  <GitBranch size={11} aria-hidden="true" />
+                  <span>被 {derivedCount} 个模板继承</span>
+                </span>
+              {/if}
 
               {#if dirty}
                 <span
@@ -180,6 +206,15 @@
                   icon: Pencil,
                   onclick: () => onSelectTemplate(tpl.id),
                 },
+                ...(!derived
+                  ? [
+                      {
+                        label: '从此模板派生',
+                        icon: GitBranchPlus,
+                        onclick: () => onDeriveTemplate(tpl),
+                      },
+                    ]
+                  : []),
                 {
                   label: '克隆副本',
                   icon: Copy,

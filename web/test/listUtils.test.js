@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   createListKeyTracker,
   createStableKeyResolver,
+  createZonedDragHandlers,
   formatDateTime,
   formatLocalDateTime,
 } from '../src/data/listUtils.js';
@@ -67,4 +68,34 @@ test('formatDateTime formats ISO strings and falls back for empty values', () =>
     formatLocalDateTime('2026-09-16T14:15:30.123Z'),
     /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/,
   );
+});
+
+test('createZonedDragHandlers gates drops by zone when zoned and resets on end', () => {
+  let state = { dragFrom: -1, dragOver: -1, dragZone: '' };
+  const reordered = [];
+  const handlers = createZonedDragHandlers({
+    getState: () => state,
+    setState: (patch) => {
+      state = { ...state, ...patch };
+    },
+    isZoned: () => true,
+    onReorder: (from, to, zone) => reordered.push({ from, to, zone }),
+  });
+
+  state = { dragFrom: 1, dragOver: -1, dragZone: 'prepend' };
+  let prevented = false;
+  handlers.onDrop({ preventDefault: () => (prevented = true) }, 0, 'append');
+  assert.equal(prevented, false);
+  assert.deepEqual(reordered, []);
+
+  handlers.onOver = undefined;
+  const dt = { dropEffect: '' };
+  handlers.onDragOver({ preventDefault: () => (prevented = true), dataTransfer: dt }, 2, 'prepend');
+  assert.equal(prevented, true);
+  assert.equal(dt.dropEffect, 'move');
+  assert.equal(state.dragOver, 2);
+
+  handlers.onDrop({ preventDefault: () => {} }, 2, 'prepend');
+  assert.deepEqual(reordered, [{ from: 1, to: 2, zone: 'prepend' }]);
+  assert.deepEqual(state, { dragFrom: -1, dragOver: -1, dragZone: '' });
 });

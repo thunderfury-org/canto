@@ -1,13 +1,16 @@
+pub use super::api_templates::{
+    CreateTemplateRequest, DetachTemplateRequest, PreviewTemplateRequest, UpdateTemplateRequest,
+    create_template, delete_template, detach_template, get_template, list_templates,
+    preview_template, update_template,
+};
 use crate::web::state::WebState;
 use crate::web::studio::compiler::CompileError;
 use crate::web::studio::manager::is_http_url;
 use crate::web::studio::model::{
-    NodeSource, Profile, RenameRule, SourceKind, Template, new_profile_id, new_source_id,
-    new_template_id, normalize_custom_tags, normalize_pattern, normalize_prefix,
-    normalize_protocols, normalize_rename_rules, now_rfc3339, validate_filter_regex,
-    validate_rename_regex, validate_template_content,
+    NodeSource, Profile, RenameRule, SourceKind, new_profile_id, new_source_id,
+    normalize_custom_tags, normalize_pattern, normalize_prefix, normalize_protocols,
+    normalize_rename_rules, now_rfc3339, validate_filter_regex, validate_rename_regex,
 };
-use crate::web::studio::store::TemplateWrite;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -66,18 +69,19 @@ pub struct UpdateSourceRequest {
     #[serde(
         default,
         alias = "refresh_interval_secs",
-        deserialize_with = "deserialize_optional_nullable_u64"
+        deserialize_with = "deserialize_optional_nullable"
     )]
     pub refresh_interval_secs: Option<Option<u64>>,
 }
 
-fn deserialize_optional_nullable_u64<'de, D>(
+pub(super) fn deserialize_optional_nullable<'de, T, D>(
     deserializer: D,
-) -> std::result::Result<Option<Option<u64>>, D::Error>
+) -> std::result::Result<Option<Option<T>>, D::Error>
 where
+    T: Deserialize<'de>,
     D: serde::Deserializer<'de>,
 {
-    Option::<u64>::deserialize(deserializer).map(Some)
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 pub async fn list_sources(State(state): State<WebState>) -> Response {
@@ -364,145 +368,6 @@ pub async fn refresh_source(State(state): State<WebState>, Path(id): Path<String
     }
 }
 
-fn normalize_optional(value: Option<String>) -> Option<String> {
-    value.and_then(|raw| {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    })
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateTemplateRequest {
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    pub content: Value,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateTemplateRequest {
-    pub name: Option<String>,
-    pub description: Option<String>,
-    pub content: Option<Value>,
-    /// Baseline `updatedAt` the editor loaded. When set and different from the
-    /// stored template, the update is rejected unless `force` is true.
-    /// Omitted means replace unconditionally, for callers that predate drafts.
-    pub base_updated_at: Option<String>,
-    #[serde(default)]
-    pub force: bool,
-}
-
-pub async fn list_templates(State(state): State<WebState>) -> Response {
-    (StatusCode::OK, Json(state.templates.list().await)).into_response()
-}
-
-pub async fn get_template(State(state): State<WebState>, Path(id): Path<String>) -> Response {
-    match state.templates.get(&id).await {
-        Some(template) => (StatusCode::OK, Json(template)).into_response(),
-        None => json_error(StatusCode::NOT_FOUND, "template not found"),
-    }
-}
-
-pub async fn create_template(
-    State(state): State<WebState>,
-    Json(req): Json<CreateTemplateRequest>,
-) -> Response {
-    let name = req.name.trim();
-    if name.is_empty() {
-        return json_error(StatusCode::BAD_REQUEST, "name is required");
-    }
-    if let Err(err) = validate_template_content(&req.content) {
-        return json_error(StatusCode::BAD_REQUEST, &err);
-    }
-
-    let template = Template {
-        id: new_template_id(),
-        name: name.to_string(),
-        description: req.description.trim().to_string(),
-        updated_at: Some(now_rfc3339()),
-        content: req.content,
-    };
-
-    match state.templates.insert(template).await {
-        Ok(saved) => (StatusCode::CREATED, Json(saved)).into_response(),
-        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
-    }
-}
-
-pub async fn update_template(
-    State(state): State<WebState>,
-    Path(id): Path<String>,
-    Json(req): Json<UpdateTemplateRequest>,
-) -> Response {
-    let Some(mut template) = state.templates.get(&id).await else {
-        return json_error(StatusCode::NOT_FOUND, "template not found");
-    };
-
-    if let Some(name) = req.name.as_deref()
-        && name.trim().is_empty()
-    {
-        return json_error(StatusCode::BAD_REQUEST, "name is required");
-    }
-    if let Some(content) = req.content.as_ref()
-        && let Err(err) = validate_template_content(content)
-    {
-        return json_error(StatusCode::BAD_REQUEST, &err);
-    }
-    if let Some(name) = req.name {
-        template.name = name.trim().to_string();
-    }
-    if let Some(description) = req.description {
-        template.description = description.trim().to_string();
-    }
-    if let Some(content) = req.content {
-        template.content = content;
-    }
-    template.updated_at = Some(now_rfc3339());
-
-    match state
-        .templates
-        .replace_matching(template, req.base_updated_at.as_deref(), req.force)
-        .await
-    {
-        Ok(TemplateWrite::Saved(saved)) => (StatusCode::OK, Json(saved)).into_response(),
-        Ok(TemplateWrite::Missing) => json_error(StatusCode::NOT_FOUND, "template not found"),
-        Ok(TemplateWrite::Conflict) => json_error(
-            StatusCode::CONFLICT,
-            "template was updated since it was loaded",
-        ),
-        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
-    }
-}
-
-pub async fn delete_template(State(state): State<WebState>, Path(id): Path<String>) -> Response {
-    let used_by = state.profiles.find_by_template(&id).await;
-    if !used_by.is_empty() {
-        let names: Vec<String> = used_by
-            .into_iter()
-            .map(|p| format!("\"{}\"", p.name))
-            .collect();
-        return json_error(
-            StatusCode::CONFLICT,
-            &format!(
-                "cannot delete template: currently in use by profile(s): {}",
-                names.join(", ")
-            ),
-        );
-    }
-
-    match state.templates.delete(&id).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => json_error(StatusCode::NOT_FOUND, "template not found"),
-        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
-    }
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateProfileRequest {
@@ -657,62 +522,6 @@ pub async fn get_profile(State(state): State<WebState>, Path(id): Path<String>) 
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PreviewTemplateRequest {
-    pub content: Option<Value>,
-    #[serde(default)]
-    pub source_ids: Vec<String>,
-    #[serde(default)]
-    pub check: bool,
-}
-
-pub async fn preview_template(
-    State(state): State<WebState>,
-    Path(id): Path<String>,
-    Json(req): Json<PreviewTemplateRequest>,
-) -> Response {
-    let content = match req.content {
-        Some(content) => content,
-        None => {
-            let Some(template) = state.templates.get(&id).await else {
-                return json_error(StatusCode::NOT_FOUND, "template not found");
-            };
-            template.content
-        }
-    };
-    if let Err(err) = validate_template_content(&content) {
-        return json_error(StatusCode::BAD_REQUEST, &err);
-    }
-
-    let source_ids = unique_ids(&req.source_ids);
-    let compiled = match state.compiler.preview_template(&content, &source_ids).await {
-        Ok(compiled) => compiled,
-        Err(err) => {
-            let (status, msg) = compile_error_response(err);
-            return json_error(status, &msg);
-        }
-    };
-    let sing_box_check = if req.check {
-        Some(run_sing_box_check(&compiled.raw_bytes).await)
-    } else {
-        None
-    };
-
-    (
-        StatusCode::OK,
-        Json(json!({
-            "config": compiled.config,
-            "matchedMap": compiled.matched_map,
-            "totalNodes": compiled.total_nodes,
-            "usedCount": compiled.used_count,
-            "etag": compiled.etag,
-            "singBoxCheck": sing_box_check,
-        })),
-    )
-        .into_response()
-}
-
 pub async fn get_profile_compiled(
     State(state): State<WebState>,
     Path(id): Path<String>,
@@ -847,7 +656,7 @@ fn validate_and_normalize_nodes(nodes: Vec<Value>) -> Result<Vec<Value>, String>
     Ok(out)
 }
 
-async fn run_sing_box_check(raw_bytes: &[u8]) -> Value {
+pub(super) async fn run_sing_box_check(raw_bytes: &[u8]) -> Value {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -894,7 +703,7 @@ async fn run_sing_box_check(raw_bytes: &[u8]) -> Value {
     }
 }
 
-fn compile_error_response(err: CompileError) -> (StatusCode, String) {
+pub(super) fn compile_error_response(err: CompileError) -> (StatusCode, String) {
     match err {
         CompileError::TokenNotFound(_) => {
             (StatusCode::NOT_FOUND, "subscription not found".to_string())
@@ -917,7 +726,7 @@ fn compile_error_response(err: CompileError) -> (StatusCode, String) {
     }
 }
 
-fn unique_ids(ids: &[String]) -> Vec<String> {
+pub(super) fn unique_ids(ids: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for id in ids {
         let id = id.trim();
@@ -929,6 +738,17 @@ fn unique_ids(ids: &[String]) -> Vec<String> {
     out
 }
 
-fn json_error(status: StatusCode, message: &str) -> Response {
+fn normalize_optional(value: Option<String>) -> Option<String> {
+    value.and_then(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    })
+}
+
+pub(super) fn json_error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
 }

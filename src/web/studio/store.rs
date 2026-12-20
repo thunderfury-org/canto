@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -8,8 +9,11 @@ use tracing::{info, warn};
 
 use crate::error::{CantoError, Result};
 use crate::web::studio::model::{
-    NodeSource, Profile, SourceKind, Template, TemplateMeta, is_safe_id, validate_template_content,
+    NodeSource, Profile, SourceKind, Template, TemplateMeta, TemplateOverlay, is_safe_id,
+    normalize_template_overlay, synthesize_template_content, validate_single_layer_base,
+    validate_template_content, validate_template_overlay,
 };
+use crate::web::studio::template_cascade::{DerivedTemplateUpdate, prepare_base_dependents_update};
 use serde_json::Value;
 
 #[derive(Debug, Serialize, Deserialize, Default)]
@@ -308,11 +312,21 @@ fn persist_profiles(path: &Path, profiles: &[Profile]) -> Result<()> {
     persist_json_pretty(path, &file, "profiles")
 }
 
-#[derive(Debug)]
-pub enum TemplateWrite {
-    Saved(Template),
-    Missing,
-    Conflict,
+#[derive(Debug, Default)]
+pub struct TemplateUpdatePatch {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub base_template_id: Option<Option<String>>,
+    pub overlay: Option<Option<TemplateOverlay>>,
+    pub content: Option<Value>,
+    pub derived_updates: Option<Vec<DerivedTemplateUpdate>>,
+}
+
+#[derive(Debug, Default)]
+pub struct TemplateDetachPatch {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub overlay: Option<TemplateOverlay>,
 }
 
 #[derive(Debug)]
@@ -351,6 +365,16 @@ impl TemplateStore {
             .cloned()
     }
 
+    pub async fn find_by_base(&self, base_id: &str) -> Vec<Template> {
+        self.inner
+            .read()
+            .await
+            .iter()
+            .filter(|template| template.base_template_id.as_deref() == Some(base_id))
+            .cloned()
+            .collect()
+    }
+
     pub async fn insert(&self, template: Template) -> Result<Template> {
         if !is_safe_id(&template.id) {
             return Err(CantoError::Web(format!(
@@ -370,43 +394,309 @@ impl TemplateStore {
         Ok(template)
     }
 
-    pub async fn replace(&self, template: Template) -> Result<Option<Template>> {
-        match self.replace_matching(template, None, false).await? {
-            TemplateWrite::Saved(saved) => Ok(Some(saved)),
-            TemplateWrite::Missing => Ok(None),
-            TemplateWrite::Conflict => Ok(None),
-        }
-    }
-
-    /// Compare `base_updated_at` and write while holding the same lock.
-    /// `force` skips the baseline check. An omitted baseline still replaces.
-    pub async fn replace_matching(
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_checked(
         &self,
-        template: Template,
-        base_updated_at: Option<&str>,
-        force: bool,
-    ) -> Result<TemplateWrite> {
-        if !is_safe_id(&template.id) {
-            return Err(CantoError::Web(format!(
-                "invalid template id '{}'",
-                template.id
+        id: String,
+        name: String,
+        description: String,
+        updated_at: String,
+        base_template_id: Option<String>,
+        overlay: Option<TemplateOverlay>,
+        content: Option<Value>,
+    ) -> Result<Template> {
+        if !is_safe_id(&id) {
+            return Err(CantoError::InvalidInput(format!(
+                "invalid template id '{id}'"
             )));
         }
         let mut guard = self.inner.write().await;
-        let Some(existing) = guard.iter_mut().find(|item| item.id == template.id) else {
-            return Ok(TemplateWrite::Missing);
+        if guard.iter().any(|item| item.id == id) {
+            return Err(CantoError::Conflict(format!(
+                "template '{id}' already exists"
+            )));
+        }
+
+        let template = match base_template_id {
+            Some(raw_base_id) => {
+                let base_id = raw_base_id.trim().to_string();
+                if base_id.is_empty() {
+                    return Err(CantoError::InvalidInput(
+                        "baseTemplateId cannot be empty".to_string(),
+                    ));
+                }
+                if base_id == id {
+                    return Err(CantoError::InvalidInput(
+                        "template cannot derive from itself".to_string(),
+                    ));
+                }
+                let base = validate_single_layer_base(
+                    guard.iter().find(|item| item.id == base_id),
+                    &base_id,
+                )
+                .map_err(CantoError::InvalidInput)?;
+                let overlay = normalize_template_overlay(overlay.unwrap_or_default());
+                validate_template_overlay(&overlay).map_err(CantoError::InvalidInput)?;
+                let synthesized = synthesize_template_content(&base.content, &overlay);
+                validate_template_content(&synthesized).map_err(CantoError::InvalidInput)?;
+                Template {
+                    id,
+                    name,
+                    description,
+                    updated_at: Some(updated_at),
+                    base_template_id: Some(base_id),
+                    overlay: Some(overlay),
+                    content: synthesized,
+                }
+            }
+            None => {
+                if overlay.is_some() {
+                    return Err(CantoError::InvalidInput(
+                        "overlay requires baseTemplateId".to_string(),
+                    ));
+                }
+                let Some(content) = content else {
+                    return Err(CantoError::InvalidInput("content is required".to_string()));
+                };
+                validate_template_content(&content).map_err(CantoError::InvalidInput)?;
+                Template {
+                    id,
+                    name,
+                    description,
+                    updated_at: Some(updated_at),
+                    base_template_id: None,
+                    overlay: None,
+                    content,
+                }
+            }
+        };
+
+        persist_template(&self.dir, &template)?;
+        guard.push(template.clone());
+        Ok(template)
+    }
+
+    pub async fn update_checked(
+        &self,
+        id: &str,
+        patch: TemplateUpdatePatch,
+        base_updated_at: Option<&str>,
+        force: bool,
+    ) -> Result<(Template, Vec<Template>)> {
+        if !is_safe_id(id) {
+            return Err(CantoError::InvalidInput(format!(
+                "invalid template id '{id}'"
+            )));
+        }
+        let mut guard = self.inner.write().await;
+        let Some(existing_idx) = guard.iter().position(|item| item.id == id) else {
+            return Err(CantoError::NotFound("template not found".to_string()));
+        };
+
+        if !force
+            && let Some(base) = base_updated_at
+            && guard[existing_idx].updated_at.as_deref() != Some(base)
+        {
+            return Err(CantoError::Conflict(
+                "template was updated since it was loaded".to_string(),
+            ));
+        }
+
+        let existing = guard[existing_idx].clone();
+        let next_name = patch.name.unwrap_or_else(|| existing.name.clone());
+        let next_description = patch
+            .description
+            .unwrap_or_else(|| existing.description.clone());
+
+        let next_base_id = match patch.base_template_id {
+            None => existing.base_template_id.clone(),
+            Some(None) => None,
+            Some(Some(raw_base)) => {
+                let trimmed = raw_base.trim().to_string();
+                if trimmed.is_empty() {
+                    return Err(CantoError::InvalidInput(
+                        "baseTemplateId cannot be empty".to_string(),
+                    ));
+                }
+                if trimmed == id {
+                    return Err(CantoError::InvalidInput(
+                        "template cannot derive from itself".to_string(),
+                    ));
+                }
+                Some(trimmed)
+            }
+        };
+
+        let next_template = match next_base_id {
+            Some(base_id) => {
+                if guard
+                    .iter()
+                    .any(|item| item.id != id && item.base_template_id.as_deref() == Some(id))
+                {
+                    return Err(CantoError::InvalidInput(
+                        "cannot convert a base template with derived templates into a derived template"
+                            .to_string(),
+                    ));
+                }
+                let base = validate_single_layer_base(
+                    guard.iter().find(|item| item.id == base_id),
+                    &base_id,
+                )
+                .map_err(CantoError::InvalidInput)?;
+                let next_overlay = normalize_template_overlay(match patch.overlay {
+                    Some(Some(ov)) => ov,
+                    Some(None) => TemplateOverlay::default(),
+                    None => existing.overlay.clone().unwrap_or_default(),
+                });
+                validate_template_overlay(&next_overlay).map_err(CantoError::InvalidInput)?;
+                let synthesized = synthesize_template_content(&base.content, &next_overlay);
+                validate_template_content(&synthesized).map_err(CantoError::InvalidInput)?;
+                Template {
+                    id: existing.id.clone(),
+                    name: next_name,
+                    description: next_description,
+                    updated_at: Some(distinct_stamp(existing.updated_at.as_deref())),
+                    base_template_id: Some(base_id),
+                    overlay: Some(next_overlay),
+                    content: synthesized,
+                }
+            }
+            None => {
+                if matches!(patch.overlay, Some(Some(_))) {
+                    return Err(CantoError::InvalidInput(
+                        "overlay requires baseTemplateId".to_string(),
+                    ));
+                }
+                let next_content = patch.content.unwrap_or_else(|| existing.content.clone());
+                validate_template_content(&next_content).map_err(CantoError::InvalidInput)?;
+                Template {
+                    id: existing.id.clone(),
+                    name: next_name,
+                    description: next_description,
+                    updated_at: Some(distinct_stamp(existing.updated_at.as_deref())),
+                    base_template_id: None,
+                    overlay: None,
+                    content: next_content,
+                }
+            }
+        };
+
+        let updated_children = match next_template.base_template_id {
+            Some(_) => {
+                if patch
+                    .derived_updates
+                    .as_ref()
+                    .is_some_and(|list| !list.is_empty())
+                {
+                    return Err(CantoError::InvalidInput(
+                        "derivedUpdates can only be specified when updating a base template"
+                            .to_string(),
+                    ));
+                }
+                Vec::new()
+            }
+            None => prepare_base_dependents_update(
+                &guard,
+                id,
+                &next_template.content,
+                patch.derived_updates.as_deref(),
+                force,
+                distinct_stamp,
+            )?,
+        };
+
+        let mut backups: Vec<Template> = Vec::with_capacity(1 + updated_children.len());
+        persist_template(&self.dir, &next_template)?;
+        backups.push(existing);
+        for (idx, child) in &updated_children {
+            if let Err(err) = persist_template(&self.dir, child) {
+                for prev in backups.into_iter().rev() {
+                    let _ = persist_template(&self.dir, &prev);
+                }
+                return Err(err);
+            }
+            backups.push(guard[*idx].clone());
+        }
+        guard[existing_idx] = next_template.clone();
+        let saved_children: Vec<Template> = updated_children
+            .iter()
+            .map(|(_, child)| child.clone())
+            .collect();
+        for (idx, child) in updated_children {
+            guard[idx] = child;
+        }
+        if next_template.base_template_id.is_none() {
+            resynthesize_dependents(&mut guard, id, &next_template.content);
+        }
+        Ok((next_template, saved_children))
+    }
+
+    pub async fn detach_checked(
+        &self,
+        id: &str,
+        patch: TemplateDetachPatch,
+        base_updated_at: Option<&str>,
+        force: bool,
+    ) -> Result<Template> {
+        if !is_safe_id(id) {
+            return Err(CantoError::InvalidInput(format!(
+                "invalid template id '{id}'"
+            )));
+        }
+        let mut guard = self.inner.write().await;
+        let Some(existing_idx) = guard.iter().position(|item| item.id == id) else {
+            return Err(CantoError::NotFound("template not found".to_string()));
+        };
+        let existing = guard[existing_idx].clone();
+        let Some(ref base_id) = existing.base_template_id else {
+            return Err(CantoError::InvalidInput(
+                "template is not a derived template".to_string(),
+            ));
         };
         if !force
             && let Some(base) = base_updated_at
             && existing.updated_at.as_deref() != Some(base)
         {
-            return Ok(TemplateWrite::Conflict);
+            return Err(CantoError::Conflict(
+                "template was updated since it was loaded".to_string(),
+            ));
         }
-        let mut template = template;
-        template.updated_at = Some(distinct_stamp(existing.updated_at.as_deref()));
-        persist_template(&self.dir, &template)?;
-        *existing = template.clone();
-        Ok(TemplateWrite::Saved(template))
+
+        let had_patch_overlay = patch.overlay.is_some();
+        let effective_overlay = normalize_template_overlay(
+            patch
+                .overlay
+                .or_else(|| existing.overlay.clone())
+                .unwrap_or_default(),
+        );
+        validate_template_overlay(&effective_overlay).map_err(CantoError::InvalidInput)?;
+
+        let content = if let Some(base) = guard.iter().find(|item| &item.id == base_id) {
+            synthesize_template_content(&base.content, &effective_overlay)
+        } else if !had_patch_overlay {
+            existing.content.clone()
+        } else {
+            return Err(CantoError::InvalidInput(format!(
+                "base template '{base_id}' not found"
+            )));
+        };
+        validate_template_content(&content).map_err(CantoError::InvalidInput)?;
+
+        let next_template = Template {
+            id: existing.id.clone(),
+            name: patch.name.unwrap_or_else(|| existing.name.clone()),
+            description: patch
+                .description
+                .unwrap_or_else(|| existing.description.clone()),
+            updated_at: Some(distinct_stamp(existing.updated_at.as_deref())),
+            base_template_id: None,
+            overlay: None,
+            content,
+        };
+
+        persist_template(&self.dir, &next_template)?;
+        guard[existing_idx] = next_template.clone();
+        Ok(next_template)
     }
 
     pub async fn delete(&self, id: &str) -> Result<bool> {
@@ -424,6 +714,15 @@ impl TemplateStore {
         }
         guard.retain(|template| template.id != id);
         Ok(true)
+    }
+}
+
+fn resynthesize_dependents(guard: &mut [Template], base_id: &str, base_content: &Value) {
+    for child in guard.iter_mut() {
+        if child.base_template_id.as_deref() == Some(base_id) {
+            let overlay = child.overlay.clone().unwrap_or_default();
+            child.content = synthesize_template_content(base_content, &overlay);
+        }
     }
 }
 
@@ -473,6 +772,7 @@ fn module_key_from_filename(filename: &str) -> Option<String> {
         || filename.starts_with('.')
         || filename == "meta.json"
         || filename == "outbounds.json"
+        || filename == "canto.overlay.json"
     {
         return None;
     }
@@ -491,12 +791,27 @@ fn module_key_from_filename(filename: &str) -> Option<String> {
     }
 }
 
+struct PendingDerivedTemplate {
+    meta: TemplateMeta,
+    base_template_id: String,
+    overlay: TemplateOverlay,
+    dir: PathBuf,
+}
+
+enum LoadedTemplateDir {
+    Standalone(Template),
+    Derived(PendingDerivedTemplate),
+}
+
 fn load_templates(dir: &Path) -> Result<Vec<Template>> {
     if !dir.exists() {
         return Ok(Vec::new());
     }
-    let mut templates = Vec::new();
-    let mut seen_ids = std::collections::HashSet::new();
+    let mut standalone_templates = Vec::new();
+    let mut base_map: HashMap<String, Template> = HashMap::new();
+    let mut pending_derived = Vec::new();
+    let mut seen_ids = HashSet::new();
+
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -508,7 +823,7 @@ fn load_templates(dir: &Path) -> Result<Vec<Template>> {
         }
         if path.is_dir() {
             match load_template_dir(&path) {
-                Ok(template) => {
+                Ok(LoadedTemplateDir::Standalone(template)) => {
                     if !seen_ids.insert(template.id.clone()) {
                         warn!(
                             "Skipping duplicate template id '{}' in {}",
@@ -517,7 +832,19 @@ fn load_templates(dir: &Path) -> Result<Vec<Template>> {
                         );
                         continue;
                     }
-                    templates.push(template);
+                    base_map.insert(template.id.clone(), template.clone());
+                    standalone_templates.push(template);
+                }
+                Ok(LoadedTemplateDir::Derived(pending)) => {
+                    if !seen_ids.insert(pending.meta.id.clone()) {
+                        warn!(
+                            "Skipping duplicate template id '{}' in {}",
+                            pending.meta.id,
+                            path.display()
+                        );
+                        continue;
+                    }
+                    pending_derived.push(pending);
                 }
                 Err(err) => {
                     warn!(
@@ -528,11 +855,57 @@ fn load_templates(dir: &Path) -> Result<Vec<Template>> {
             }
         }
     }
+
+    let pending_ids: HashSet<String> = pending_derived
+        .iter()
+        .map(|item| item.meta.id.clone())
+        .collect();
+    let mut templates = standalone_templates;
+
+    for pending in pending_derived {
+        let Some(base) = base_map.get(&pending.base_template_id) else {
+            if pending_ids.contains(&pending.base_template_id) {
+                warn!(
+                    "Skipping derived template '{}' in {}: single-layer inheritance violated (base '{}' is also derived)",
+                    pending.meta.id,
+                    pending.dir.display(),
+                    pending.base_template_id
+                );
+            } else {
+                warn!(
+                    "Skipping derived template '{}' in {}: missing base template '{}'",
+                    pending.meta.id,
+                    pending.dir.display(),
+                    pending.base_template_id
+                );
+            }
+            continue;
+        };
+        let synthesized = synthesize_template_content(&base.content, &pending.overlay);
+        if let Err(err) = validate_template_content(&synthesized) {
+            warn!(
+                "Skipping derived template '{}' in {}: synthesized content failed validation ({err})",
+                pending.meta.id,
+                pending.dir.display()
+            );
+            continue;
+        }
+        templates.push(Template {
+            id: pending.meta.id,
+            name: pending.meta.name,
+            description: pending.meta.description,
+            updated_at: pending.meta.updated_at,
+            base_template_id: Some(pending.base_template_id),
+            overlay: Some(pending.overlay),
+            content: synthesized,
+        });
+    }
+
     templates.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
     Ok(templates)
 }
 
-fn load_template_dir(dir: &Path) -> Result<Template> {
+fn load_template_dir(dir: &Path) -> Result<LoadedTemplateDir> {
     let stem = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let meta_path = dir.join("meta.json");
     let mut meta: TemplateMeta = if meta_path.exists() {
@@ -544,6 +917,7 @@ fn load_template_dir(dir: &Path) -> Result<Template> {
             name: stem.to_string(),
             description: String::new(),
             updated_at: None,
+            base_template_id: None,
         }
     };
     if meta.id.is_empty() {
@@ -553,6 +927,46 @@ fn load_template_dir(dir: &Path) -> Result<Template> {
         return Err(CantoError::Web(format!(
             "invalid template id '{}'",
             meta.id
+        )));
+    }
+
+    let overlay_path = dir.join("canto.overlay.json");
+    if let Some(raw_base_id) = meta.base_template_id.clone() {
+        let base_id = raw_base_id.trim().to_string();
+        if base_id.is_empty() {
+            return Err(CantoError::Web(
+                "baseTemplateId cannot be empty".to_string(),
+            ));
+        }
+        if base_id == meta.id {
+            return Err(CantoError::Web(format!(
+                "derived template '{}' cannot reference itself as base",
+                meta.id
+            )));
+        }
+        let overlay: TemplateOverlay = normalize_template_overlay(if overlay_path.exists() {
+            let text = fs::read_to_string(&overlay_path)?;
+            serde_json::from_str(&text).map_err(|err| {
+                CantoError::Web(format!("failed to parse {}: {err}", overlay_path.display()))
+            })?
+        } else {
+            TemplateOverlay::default()
+        });
+        if let Err(err) = validate_template_overlay(&overlay) {
+            return Err(CantoError::Web(err));
+        }
+        return Ok(LoadedTemplateDir::Derived(PendingDerivedTemplate {
+            meta,
+            base_template_id: base_id,
+            overlay,
+            dir: dir.to_path_buf(),
+        }));
+    }
+
+    if overlay_path.exists() {
+        return Err(CantoError::Web(format!(
+            "found {} without baseTemplateId in meta.json",
+            overlay_path.display()
         )));
     }
 
@@ -582,13 +996,15 @@ fn load_template_dir(dir: &Path) -> Result<Template> {
         return Err(CantoError::Web(err));
     }
 
-    Ok(Template {
+    Ok(LoadedTemplateDir::Standalone(Template {
         id: meta.id,
         name: meta.name,
         description: meta.description,
         updated_at: meta.updated_at,
+        base_template_id: None,
+        overlay: None,
         content,
-    })
+    }))
 }
 
 fn persist_template(dir: &Path, template: &Template) -> Result<()> {
@@ -611,10 +1027,14 @@ fn persist_template(dir: &Path, template: &Template) -> Result<()> {
         name: template.name.clone(),
         description: template.description.clone(),
         updated_at: template.updated_at.clone(),
+        base_template_id: template.base_template_id.clone(),
     };
     write_pretty_json(&tmp_dir.join("meta.json"), &meta)?;
 
-    if let Some(obj) = template.content.as_object() {
+    if template.base_template_id.is_some() {
+        let overlay = template.overlay.clone().unwrap_or_default();
+        write_pretty_json(&tmp_dir.join("canto.overlay.json"), &overlay)?;
+    } else if let Some(obj) = template.content.as_object() {
         for (key, val) in obj {
             if val.is_null() {
                 continue;
@@ -715,199 +1135,5 @@ fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::web::studio::model::{SourceKind, SourceStatus};
-    use serde_json::json;
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "canto_sources_{name}_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&path).unwrap();
-        path
-    }
-
-    fn sample_source(id: &str) -> NodeSource {
-        let mut source = NodeSource {
-            id: id.to_string(),
-            name: "manual".to_string(),
-            kind: SourceKind::Manual,
-            url: None,
-            content: Some("vless://uuid@example.com:443#n".to_string()),
-            status: SourceStatus::Active,
-            last_updated: Some("2026-01-01T00:00:00Z".to_string()),
-            last_error: None,
-            node_count: 0,
-            nodes: vec![json!({"type":"vless","tag":"n","server":"example.com","server_port":443})],
-            exclude_protocols: Vec::new(),
-            include_pattern: None,
-            exclude_pattern: None,
-            rename_rules: Vec::new(),
-            prefix: None,
-            custom_tags: Default::default(),
-            refresh_interval_secs: None,
-        };
-        source.sync_counts();
-        source
-    }
-
-    #[tokio::test]
-    async fn test_atomic_roundtrip() {
-        let dir = temp_dir("roundtrip");
-        let store = SourceStore::load(&dir).unwrap();
-        assert!(store.list().await.is_empty());
-
-        store.insert(sample_source("src_a")).await.unwrap();
-        let path = dir.join("studio").join("sources.json");
-        assert!(path.exists());
-        let persisted = fs::read_to_string(&path).unwrap();
-        assert!(persisted.contains("\"sources\""));
-        assert!(persisted.contains("src_a"));
-
-        let reloaded = SourceStore::load(&dir).unwrap();
-        let listed = reloaded.list().await;
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].id, "src_a");
-        assert_eq!(listed[0].node_count, 1);
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[tokio::test]
-    async fn test_corrupt_file_is_backed_up() {
-        let dir = temp_dir("corrupt");
-        let path = dir.join("studio");
-        fs::create_dir_all(&path).unwrap();
-        let file = path.join("sources.json");
-        fs::write(&file, "not-json").unwrap();
-        let store = SourceStore::load(&dir).unwrap();
-        assert!(store.list().await.is_empty());
-        assert!(path.join("sources.json.bak").exists());
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    fn sample_template(id: &str) -> Template {
-        Template {
-            id: id.to_string(),
-            name: "网关模板".to_string(),
-            description: "tproxy".to_string(),
-            updated_at: Some("2026-01-01T00:00:00Z".to_string()),
-            content: json!({
-                "node_groups": [{
-                    "type": "urltest",
-                    "tag": "香港节点",
-                    "outbounds": ["{(?i)(港|hk)}"]
-                }],
-                "policy_groups": [
-                    { "type": "direct", "tag": "direct" },
-                    {
-                        "type": "selector",
-                        "tag": "默认策略",
-                        "outbounds": ["香港节点", "direct"]
-                    }
-                ]
-            }),
-        }
-    }
-
-    #[tokio::test]
-    async fn test_template_directory_roundtrip() {
-        let dir = temp_dir("templates");
-        let store = TemplateStore::load(&dir).unwrap();
-        assert!(store.list().await.is_empty());
-
-        store.insert(sample_template("tpl_a")).await.unwrap();
-        let target_dir = dir.join("studio").join("templates").join("tpl_a");
-        assert!(target_dir.is_dir());
-        assert!(target_dir.join("meta.json").is_file());
-        assert!(target_dir.join("canto.node_groups.json").is_file());
-        assert!(target_dir.join("canto.policy_groups.json").is_file());
-        assert!(!target_dir.join("outbounds.json").exists());
-
-        let persisted = fs::read_to_string(target_dir.join("canto.node_groups.json")).unwrap();
-        assert!(persisted.contains("{(?i)(港|hk)}"));
-
-        let reloaded = TemplateStore::load(&dir).unwrap();
-        let listed = reloaded.list().await;
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].id, "tpl_a");
-        assert_eq!(listed[0].name, "网关模板");
-        assert_eq!(
-            listed[0].content["node_groups"][0]["outbounds"][0],
-            "{(?i)(港|hk)}"
-        );
-
-        assert!(reloaded.delete("tpl_a").await.unwrap());
-        assert!(!target_dir.exists());
-        assert!(reloaded.list().await.is_empty());
-
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    fn sample_profile(id: &str) -> Profile {
-        Profile {
-            id: id.to_string(),
-            name: "家庭网关".to_string(),
-            description: "tproxy".to_string(),
-            template_id: "tpl_a".to_string(),
-            source_ids: vec!["src_a".to_string()],
-            token: "tok_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
-            updated_at: Some("2026-01-01T00:00:00Z".to_string()),
-            public_url: Some("http://example/sub/tok_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()),
-        }
-    }
-
-    #[tokio::test]
-    async fn test_corrupt_profile_file_is_backed_up() {
-        let dir = temp_dir("corrupt_profile");
-        let path = dir.join("studio");
-        fs::create_dir_all(&path).unwrap();
-        let file = path.join("profiles.json");
-        fs::write(&file, "not-json").unwrap();
-        let store = ProfileStore::load(&dir).unwrap();
-        assert!(store.list().await.is_empty());
-        assert!(path.join("profiles.json.bak").exists());
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[tokio::test]
-    async fn test_profile_file_roundtrip_strips_public_url() {
-        let dir = temp_dir("profiles");
-        let store = ProfileStore::load(&dir).unwrap();
-        assert!(store.list().await.is_empty());
-
-        store.insert(sample_profile("prof_a")).await.unwrap();
-        let path = dir.join("studio").join("profiles.json");
-        let persisted = fs::read_to_string(&path).unwrap();
-        assert!(persisted.contains("profiles"));
-        assert!(persisted.contains("prof_a"));
-        assert!(persisted.contains("tok_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
-        assert!(!persisted.contains("publicUrl"));
-
-        let reloaded = ProfileStore::load(&dir).unwrap();
-        let listed = reloaded.list().await;
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].id, "prof_a");
-        assert_eq!(listed[0].template_id, "tpl_a");
-        assert_eq!(listed[0].source_ids, vec!["src_a".to_string()]);
-        assert_eq!(listed[0].public_url, None);
-
-        // unbind_source refreshes updated_at when a source is removed
-        let mut multi = sample_profile("prof_b");
-        multi.token = "tok_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string();
-        multi.source_ids = vec!["src_a".to_string(), "src_b".to_string()];
-        multi.updated_at = Some("2020-01-01T00:00:00Z".to_string());
-        store.insert(multi).await.unwrap();
-        store.unbind_source("src_b").await.unwrap();
-        let updated = store.get("prof_b").await.unwrap();
-        assert_eq!(updated.source_ids, vec!["src_a".to_string()]);
-        assert_ne!(updated.updated_at.as_deref(), Some("2020-01-01T00:00:00Z"));
-
-        fs::remove_dir_all(&dir).ok();
-    }
-}
+#[path = "store_tests.rs"]
+mod tests;

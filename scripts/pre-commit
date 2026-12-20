@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+cargo fmt --all -- --check
+npm --prefix web run format:check
+npm --prefix web run check
+./scripts/check-file-lines.sh
+node --test web/test/codingStandards.test.js web/test/consoleSurface.test.js

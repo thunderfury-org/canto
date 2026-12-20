@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-fn main() {
+fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=web/package.json");
     println!("cargo:rerun-if-changed=web/vite.config.js");
@@ -22,7 +22,7 @@ fn main() {
 
         if !built || !index_html.exists() {
             // Fallback stub for environments without node/npm (e.g. cross-compilation)
-            fs::create_dir_all(dist_dir).expect("failed to create web/dist directory");
+            fs::create_dir_all(dist_dir)?;
             fs::write(
                 &index_html,
                 r##"<!doctype html>
@@ -46,8 +46,7 @@ fn main() {
   </div>
 </body>
 </html>"##,
-            )
-            .expect("failed to write fallback index.html");
+            )?;
 
             let favicon = dist_dir.join("favicon.svg");
             if !favicon.exists() {
@@ -66,4 +65,6 @@ fn main() {
             }
         }
     }
+
+    Ok(())
 }

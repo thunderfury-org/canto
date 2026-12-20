@@ -524,10 +524,6 @@ export function findReferencesToOutbound(targetTag, content) {
   return findTagReferences(content, TAG_NAMESPACES.OUTBOUND, targetTag);
 }
 
-export function findRulesUsingPolicyGroup(policyGroupTag, content) {
-  return findReferencesToOutbound(policyGroupTag, content);
-}
-
 export function findRulesUsingInbound(inboundTag, content) {
   return findTagReferences(content, TAG_NAMESPACES.INBOUND, inboundTag);
 }
@@ -557,6 +553,8 @@ const NON_ADDRESS_DNS_SERVER_TYPES = new Set([
   'resolved',
 ]);
 
+// Backend mirror: src/web/studio/model/validate.rs & validate_refs.rs.
+// Note: rule.inbound is intentionally not blocked when absent from inbounds (derived empty-inbound templates inherit base rules).
 export function validateTemplateContentLocal(content) {
   const errors = [];
   if (!content || typeof content !== 'object' || Array.isArray(content)) {
@@ -763,10 +761,44 @@ export function validateTemplateContentLocal(content) {
       if (rule?.outbound && !outboundTargets.has(rule.outbound)) {
         errors.push(`第 ${idx + 1} 条路由规则引用了未定义出站「${rule.outbound}」`);
       }
+      const prefList = Array.isArray(rule?.preferred_by)
+        ? rule.preferred_by
+        : typeof rule?.preferred_by === 'string' && rule.preferred_by
+          ? [rule.preferred_by]
+          : [];
+      for (const pref of prefList) {
+        if (pref && !outboundTargets.has(pref)) {
+          errors.push(`第 ${idx + 1} 条路由规则 preferred_by 引用了未定义出站「${pref}」`);
+        }
+      }
       if (action === 'resolve' && rule?.server && !dnsServerTags.has(rule.server)) {
         errors.push(`第 ${idx + 1} 条路由 resolve 规则引用了未定义 DNS「${rule.server}」`);
       }
     });
+  }
+
+  for (const [label, item] of [
+    ...(Array.isArray(content.endpoints) ? content.endpoints : []).map((ep, i) => [
+      `端点「${ep?.tag || `第 ${i + 1} 项`}」`,
+      ep,
+    ]),
+    ...(content.ntp ? [['NTP', content.ntp]] : []),
+    ...(Array.isArray(content.services) ? content.services : []).map((svc, i) => [
+      `服务「${svc?.tag || `第 ${i + 1} 项`}」`,
+      svc,
+    ]),
+  ]) {
+    if (item?.detour && !outboundTargets.has(item.detour)) {
+      errors.push(`${label} detour 引用了未定义出站「${item.detour}」`);
+    }
+    const resolver = domainResolverServerTag(item?.domain_resolver);
+    if (resolver && !dnsServerTags.has(resolver)) {
+      errors.push(`${label} domain_resolver 引用了未定义 DNS「${resolver}」`);
+    }
+  }
+  const uiDetour = content.experimental?.clash_api?.external_ui_download_detour;
+  if (uiDetour && !outboundTargets.has(uiDetour)) {
+    errors.push(`Clash API external_ui_download_detour 引用了未定义出站「${uiDetour}」`);
   }
 
   walkRules(content.dns?.rules, (rule, idx) => {

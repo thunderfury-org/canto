@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cloneJson, readOther } from '../src/data/jsonUtils.js';
+import { asObject, cloneJson, isPlainObject, readOther } from '../src/data/jsonUtils.js';
 
 test('cloneJson handles primitives and edge cases', () => {
   assert.equal(cloneJson(undefined), undefined);
@@ -77,4 +77,17 @@ test('readOther throws when parsed JSON is not a plain object', () => {
   assert.throws(() => readOther('null'), {
     message: '其他字段必须是 JSON 对象',
   });
+});
+
+test('isPlainObject and asObject distinguish plain objects from primitives and arrays', () => {
+  assert.equal(isPlainObject({ a: 1 }), true);
+  assert.equal(isPlainObject([]), false);
+  assert.equal(isPlainObject(null), false);
+  assert.equal(isPlainObject('str'), false);
+
+  const obj = { tag: 'x' };
+  assert.equal(asObject(obj), obj);
+  assert.equal(asObject([]), null);
+  assert.equal(asObject(null), null);
+  assert.equal(asObject('text'), null);
 });

@@ -35,6 +35,7 @@
   import Pencil from 'lucide-svelte/icons/pencil';
   import Drawer from '../components/Drawer.svelte';
   import ActionMenu from '../components/ActionMenu.svelte';
+  import ModuleOverrideControl from '../components/ModuleOverrideControl.svelte';
 
   const getInboundKey = createStableKeyResolver('inbound');
   const getEndpointKey = createStableKeyResolver('endpoint');
@@ -44,12 +45,25 @@
     endpoints = [],
     outboundTags = [],
     templateContent = null,
+    isDerived = false,
+    inboundsOverridden = false,
+    endpointsOverridden = false,
+    onToggleOverride = () => {},
+    onRestoreInherit = () => {},
     onCommitInbounds = () => {},
     onCommitEndpoints = () => {},
   } = $props();
 
+  let inboundsReadOnly = $derived(isDerived && !inboundsOverridden);
+  let endpointsReadOnly = $derived(isDerived && !endpointsOverridden);
+
   let drawer = $state(null);
   let initialDraftJson = $state('');
+
+  $effect(() => {
+    if (inboundsReadOnly && drawer?.kind === 'inbound') drawer = null;
+    if (endpointsReadOnly && drawer?.kind === 'endpoint') drawer = null;
+  });
 
   let inboundItems = $derived(Array.isArray(inbounds) ? inbounds : []);
   let endpointItems = $derived(Array.isArray(endpoints) ? endpoints : []);
@@ -252,21 +266,37 @@
 
 <div class="space-y-4">
   <div class="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
-    <div class="flex items-center justify-between border-b border-slate-200 pb-3 gap-3">
+    <div class="flex flex-wrap items-center justify-between border-b border-slate-200 pb-3 gap-3">
       <div>
-        <h3 class="text-sm font-semibold text-slate-800 flex items-center gap-1.5">
+        <h3 class="text-sm font-semibold text-slate-800 flex items-center gap-1.5 flex-wrap">
           <Cable size={15} class="text-slate-500" aria-hidden="true" />
           <span>入站</span>
+          <ModuleOverrideControl part="badge" {isDerived} overridden={inboundsOverridden} />
         </h3>
         <span class="text-xs text-slate-500">
           网关运行时会用 canto.toml 里的 mixed / tproxy / dns 入站替换模板入站。端点、日志和 Clash
           API 仍会进入运行配置。
         </span>
       </div>
-      <button type="button" onclick={openInboundCreate} class="btn btn-secondary shrink-0">
-        <Plus size={13} aria-hidden="true" />
-        <span>添加入站</span>
-      </button>
+      <div class="flex items-center gap-2 shrink-0">
+        <ModuleOverrideControl
+          part="button"
+          {isDerived}
+          overridden={inboundsOverridden}
+          moduleKey="inbounds"
+          {onToggleOverride}
+          {onRestoreInherit}
+        />
+        <button
+          type="button"
+          onclick={openInboundCreate}
+          disabled={inboundsReadOnly}
+          class="btn btn-secondary shrink-0"
+        >
+          <Plus size={13} aria-hidden="true" />
+          <span>添加入站</span>
+        </button>
+      </div>
     </div>
 
     <div class="border border-slate-200 rounded-lg overflow-hidden bg-slate-50">
@@ -285,16 +315,23 @@
         {#each inboundItems as inbound, index (getInboundKey(inbound, index))}
           {@const summary = summarizeInbound(inbound)}
           <div
-            class="group flex items-center gap-3 px-3 py-2.5 bg-white hover:bg-slate-50 transition-colors"
+            class="group flex items-center gap-3 px-3 py-2.5 bg-white {inboundsReadOnly
+              ? ''
+              : 'hover:bg-slate-50'} transition-colors"
           >
             <button
               type="button"
-              class="flex-1 min-w-0 grid grid-cols-2 md:flex md:items-center gap-x-3 gap-y-1 text-left cursor-pointer bg-transparent border-0 p-0"
+              disabled={inboundsReadOnly}
+              class="flex-1 min-w-0 grid grid-cols-2 md:flex md:items-center gap-x-3 gap-y-1 text-left bg-transparent border-0 p-0 {inboundsReadOnly
+                ? 'cursor-default opacity-80'
+                : 'cursor-pointer'}"
               onclick={() => openInboundEdit(index)}
             >
               <span class="w-full md:w-36 md:shrink-0 min-w-0">
                 <span
-                  class="block truncate font-mono text-xs font-semibold text-slate-900 group-hover:text-brand-600 transition-colors"
+                  class="block truncate font-mono text-xs font-semibold text-slate-900 {inboundsReadOnly
+                    ? ''
+                    : 'group-hover:text-brand-600'} transition-colors"
                   >{summary.tag || '未命名'}</span
                 >
                 {#if summary.tag && inboundDupes.has(summary.tag)}
@@ -309,23 +346,27 @@
               >
             </button>
             <div class="w-10 flex items-center justify-end shrink-0">
-              <ActionMenu
-                ariaLabel="操作入站 {summary.tag || index + 1}"
-                items={[
-                  {
-                    label: '编辑入站',
-                    icon: Pencil,
-                    onclick: () => openInboundEdit(index),
-                  },
-                  {
-                    label: '删除入站',
-                    icon: Trash2,
-                    danger: true,
-                    dividerBefore: true,
-                    onclick: () => removeInbound(index),
-                  },
-                ]}
-              />
+              {#if inboundsReadOnly}
+                <span class="text-[11px] text-slate-400">只读</span>
+              {:else}
+                <ActionMenu
+                  ariaLabel="操作入站 {summary.tag || index + 1}"
+                  items={[
+                    {
+                      label: '编辑入站',
+                      icon: Pencil,
+                      onclick: () => openInboundEdit(index),
+                    },
+                    {
+                      label: '删除入站',
+                      icon: Trash2,
+                      danger: true,
+                      dividerBefore: true,
+                      onclick: () => removeInbound(index),
+                    },
+                  ]}
+                />
+              {/if}
             </div>
           </div>
         {/each}
@@ -334,17 +375,33 @@
   </div>
 
   <div class="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
-    <div class="flex items-center justify-between border-b border-slate-200 pb-3 gap-3">
+    <div class="flex flex-wrap items-center justify-between border-b border-slate-200 pb-3 gap-3">
       <div>
-        <h3 class="text-sm font-semibold text-slate-800 flex items-center gap-1.5">
+        <h3 class="text-sm font-semibold text-slate-800 flex items-center gap-1.5 flex-wrap">
           <Waypoints size={15} class="text-slate-500" aria-hidden="true" />
           <span>端点</span>
+          <ModuleOverrideControl part="badge" {isDerived} overridden={endpointsOverridden} />
         </h3>
       </div>
-      <button type="button" onclick={openEndpointCreate} class="btn btn-secondary shrink-0">
-        <Plus size={13} aria-hidden="true" />
-        <span>添加端点</span>
-      </button>
+      <div class="flex items-center gap-2 shrink-0">
+        <ModuleOverrideControl
+          part="button"
+          {isDerived}
+          overridden={endpointsOverridden}
+          moduleKey="endpoints"
+          {onToggleOverride}
+          {onRestoreInherit}
+        />
+        <button
+          type="button"
+          onclick={openEndpointCreate}
+          disabled={endpointsReadOnly}
+          class="btn btn-secondary shrink-0"
+        >
+          <Plus size={13} aria-hidden="true" />
+          <span>添加端点</span>
+        </button>
+      </div>
     </div>
 
     <div class="border border-slate-200 rounded-lg overflow-hidden bg-slate-50">
@@ -363,16 +420,23 @@
         {#each endpointItems as endpoint, index (getEndpointKey(endpoint, index))}
           {@const summary = summarizeEndpoint(endpoint)}
           <div
-            class="group flex items-center gap-3 px-3 py-2.5 bg-white hover:bg-slate-50 transition-colors"
+            class="group flex items-center gap-3 px-3 py-2.5 bg-white {endpointsReadOnly
+              ? ''
+              : 'hover:bg-slate-50'} transition-colors"
           >
             <button
               type="button"
-              class="flex-1 min-w-0 grid grid-cols-2 md:flex md:items-center gap-x-3 gap-y-1 text-left cursor-pointer bg-transparent border-0 p-0"
+              disabled={endpointsReadOnly}
+              class="flex-1 min-w-0 grid grid-cols-2 md:flex md:items-center gap-x-3 gap-y-1 text-left bg-transparent border-0 p-0 {endpointsReadOnly
+                ? 'cursor-default opacity-80'
+                : 'cursor-pointer'}"
               onclick={() => openEndpointEdit(index)}
             >
               <span class="w-full md:w-36 md:shrink-0 min-w-0">
                 <span
-                  class="block truncate font-mono text-xs font-semibold text-slate-900 group-hover:text-brand-600 transition-colors"
+                  class="block truncate font-mono text-xs font-semibold text-slate-900 {endpointsReadOnly
+                    ? ''
+                    : 'group-hover:text-brand-600'} transition-colors"
                   >{summary.tag || '未命名'}</span
                 >
                 {#if summary.tag && endpointDupes.has(summary.tag)}
@@ -387,23 +451,27 @@
               >
             </button>
             <div class="w-10 flex items-center justify-end shrink-0">
-              <ActionMenu
-                ariaLabel="操作端点 {summary.tag || index + 1}"
-                items={[
-                  {
-                    label: '编辑端点',
-                    icon: Pencil,
-                    onclick: () => openEndpointEdit(index),
-                  },
-                  {
-                    label: '删除端点',
-                    icon: Trash2,
-                    danger: true,
-                    dividerBefore: true,
-                    onclick: () => removeEndpoint(index),
-                  },
-                ]}
-              />
+              {#if endpointsReadOnly}
+                <span class="text-[11px] text-slate-400">只读</span>
+              {:else}
+                <ActionMenu
+                  ariaLabel="操作端点 {summary.tag || index + 1}"
+                  items={[
+                    {
+                      label: '编辑端点',
+                      icon: Pencil,
+                      onclick: () => openEndpointEdit(index),
+                    },
+                    {
+                      label: '删除端点',
+                      icon: Trash2,
+                      danger: true,
+                      dividerBefore: true,
+                      onclick: () => removeEndpoint(index),
+                    },
+                  ]}
+                />
+              {/if}
             </div>
           </div>
         {/each}

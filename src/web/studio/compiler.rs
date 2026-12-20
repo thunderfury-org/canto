@@ -201,6 +201,8 @@ mod tests {
             name: "Main Template".to_string(),
             description: "Test".to_string(),
             updated_at: None,
+            base_template_id: None,
+            overlay: None,
             content: json!({
                 "policy_groups": [
                     { "type": "direct", "tag": "direct" },
@@ -304,6 +306,8 @@ mod tests {
             name: "Tpl".to_string(),
             description: "".to_string(),
             updated_at: None,
+            base_template_id: None,
+            overlay: None,
             content: json!({}),
         };
         templates.insert(template).await.unwrap();
@@ -384,6 +388,8 @@ mod tests {
             name: "Main Template".to_string(),
             description: "Test".to_string(),
             updated_at: None,
+            base_template_id: None,
+            overlay: None,
             content: json!({
                 "policy_groups": [
                     { "type": "direct", "tag": "直连" },
