@@ -37,9 +37,12 @@ pub fn validate_template_content(content: &Value) -> std::result::Result<(), Str
     outbound_targets.extend(endpoint_tags);
 
     validate_inbounds(obj)?;
-    validate_experimental(obj)?;
     let defined_rule_set_tags = validate_rule_sets(obj, &outbound_targets)?;
     let dns_server_tags = validate_dns(obj, &outbound_targets, &defined_rule_set_tags)?;
+    super::validate_refs::validate_experimental(obj, &outbound_targets)?;
+    super::validate_refs::validate_endpoints_refs(obj, &outbound_targets, &dns_server_tags)?;
+    super::validate_refs::validate_ntp_refs(obj, &outbound_targets, &dns_server_tags)?;
+    super::validate_refs::validate_services_refs(obj, &outbound_targets, &dns_server_tags)?;
     validate_route(
         obj,
         &outbound_targets,
@@ -347,22 +350,6 @@ fn validate_inbounds(obj: &serde_json::Map<String, Value>) -> std::result::Resul
             return Err(format!(
                 "inbound '{tag}' uses removed sing-box field 'tls.acme'"
             ));
-        }
-    }
-    Ok(())
-}
-
-fn validate_experimental(obj: &serde_json::Map<String, Value>) -> std::result::Result<(), String> {
-    let Some(exp) = obj.get("experimental").and_then(Value::as_object) else {
-        return Ok(());
-    };
-    if let Some(cache_file) = exp.get("cache_file").and_then(Value::as_object) {
-        for removed in ["store_rdrc", "rdrc_timeout"] {
-            if cache_file.contains_key(removed) {
-                return Err(format!(
-                    "experimental.cache_file uses removed sing-box 1.14 field '{removed}'"
-                ));
-            }
         }
     }
     Ok(())
@@ -708,6 +695,7 @@ fn validate_route(
             if let Some(target_rs) = rule_obj.get("rule_set") {
                 validate_rule_set_reference(target_rs, defined_rule_set_tags, "route rule")?;
             }
+            super::validate_refs::validate_route_preferred_by(rule_obj, outbound_targets)?;
             let action = rule_obj
                 .get("action")
                 .and_then(Value::as_str)
@@ -790,9 +778,14 @@ where
         let Some(rule_obj) = rule.as_object() else {
             return Err("logical sub-rule entries must be objects".to_string());
         };
-        if let Some(target_rs) = rule_obj.get("rule_set") {
+        if rule_obj.get("rule_set").is_some() || rule_obj.get("preferred_by").is_some() {
             let mut proxy = serde_json::Map::new();
-            proxy.insert("rule_set".to_string(), target_rs.clone());
+            if let Some(target_rs) = rule_obj.get("rule_set") {
+                proxy.insert("rule_set".to_string(), target_rs.clone());
+            }
+            if let Some(preferred_by) = rule_obj.get("preferred_by") {
+                proxy.insert("preferred_by".to_string(), preferred_by.clone());
+            }
             proxy.insert(
                 "action".to_string(),
                 Value::String("route-options".to_string()),
@@ -809,7 +802,10 @@ where
     Ok(())
 }
 
-fn extract_domain_resolver_tag(val: &Value, scope: &str) -> std::result::Result<String, String> {
+pub(super) fn extract_domain_resolver_tag(
+    val: &Value,
+    scope: &str,
+) -> std::result::Result<String, String> {
     if let Some(s) = val.as_str() {
         if s.trim().is_empty() {
             return Err(format!("{scope} domain_resolver cannot be empty"));

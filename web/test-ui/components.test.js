@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { tick } from 'svelte';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import MultiSelect from '../src/components/MultiSelect.svelte';
 import ConfirmModal from '../src/components/ConfirmModal.svelte';
@@ -1114,5 +1115,357 @@ describe('Route and DNS Overlay UI (#82)', () => {
         server: '119.29.29.29',
       });
     });
+  });
+
+  it('shows derived template + profile impacts when deleting base template from list or edit page and surfaces 409 error', async () => {
+    const base = {
+      id: 'tpl_base',
+      name: '网关基础模板',
+      description: '基础',
+      updatedAt: '2026-12-10T01:00:00Z',
+      content: {
+        node_groups: [{ type: 'urltest', tag: 'HK', outbounds: ['{hk}'] }],
+        policy_groups: [{ type: 'direct', tag: '直连' }],
+      },
+    };
+    const childA = {
+      id: 'tpl_child_a',
+      name: 'OpenWrt 变体',
+      description: '',
+      updatedAt: '2026-12-10T02:00:00Z',
+      baseTemplateId: 'tpl_base',
+      overlay: { modules: { log: { level: 'debug' } } },
+      content: JSON.parse(JSON.stringify(base.content)),
+    };
+    const childB = {
+      id: 'tpl_child_b',
+      name: 'AppleTV 变体',
+      description: '',
+      updatedAt: '2026-12-10T03:00:00Z',
+      baseTemplateId: 'tpl_base',
+      overlay: { modules: {} },
+      content: JSON.parse(JSON.stringify(base.content)),
+    };
+
+    seedStoreTemplates(store, [base, childA, childB], null, 'node_groups');
+    store.profiles = [{ id: 'prof_1', name: '客厅路由器', templateId: 'tpl_base', sourceIds: [] }];
+
+    const deleteCalls = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init) => {
+        if (init?.method === 'DELETE') {
+          deleteCalls.push(url);
+          if (url === '/api/templates/tpl_base') {
+            return new Response(
+              JSON.stringify({
+                error:
+                  "cannot delete base template '网关基础模板': inherited by derived templates 'OpenWrt 变体', 'AppleTV 变体'",
+              }),
+              { status: 409, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return new Response(null, { status: 204 });
+        }
+        return new Response(JSON.stringify([base, childA, childB]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    render(ConfirmModal);
+    render(TemplateEditor);
+
+    // 1. Delete from card list view
+    await fireEvent.click(screen.getByRole('button', { name: '更多操作：网关基础模板' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: '删除模板' }));
+    expect(await screen.findByText(/存在 2 个派生模板继承与 1 个订阅引用/)).toBeInTheDocument();
+    expect(screen.getByText(/派生模板：OpenWrt 变体/)).toBeInTheDocument();
+    expect(screen.getByText(/派生模板：AppleTV 变体/)).toBeInTheDocument();
+    expect(screen.getByText(/订阅：客厅路由器/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    await waitFor(() => {
+      expect(deleteCalls).toContain('/api/templates/tpl_base');
+    });
+    expect(
+      await screen.findByText(/cannot delete base template '网关基础模板'/),
+    ).toBeInTheDocument();
+
+    // 2. Delete from TemplateEditor edit page
+    store.selectedTemplateId = 'tpl_base';
+    await tick();
+    await fireEvent.click(screen.getByRole('button', { name: '删除模板' }));
+    expect(await screen.findByText(/存在 2 个派生模板继承与 1 个订阅引用/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: '取消' }));
+
+    // 3. Delete unprotected derived template from edit page navigates back
+    store.selectedTemplateId = 'tpl_child_b';
+    await tick();
+    await fireEvent.click(screen.getByRole('button', { name: '删除模板' }));
+    expect(await screen.findByText(/确定删除配置模板「AppleTV 变体」吗/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    await waitFor(() => {
+      expect(store.selectedTemplateId).toBeNull();
+    });
+  });
+
+  it('cascades base template tag renames across derived template overlays and saves atomically with derivedUpdates', async () => {
+    const base = {
+      id: 'tpl_base',
+      name: '基础网关',
+      description: '',
+      updatedAt: '2026-12-10T01:00:00Z',
+      content: {
+        node_groups: [{ type: 'urltest', tag: '香港节点', outbounds: ['{hk}'] }],
+        policy_groups: [
+          { type: 'direct', tag: '直连' },
+          {
+            type: 'selector',
+            tag: '默认代理',
+            outbounds: ['香港节点', '直连'],
+            default: '香港节点',
+          },
+        ],
+        rule_sets: [
+          { type: 'inline', tag: 'corp-local', rules: [{ domain_suffix: ['corp.internal'] }] },
+        ],
+        dns: {
+          final: 'dns_local',
+          servers: [{ tag: 'dns_local', type: 'udp', server: '223.5.5.5', detour: '直连' }],
+          rules: [{ rule_set: ['corp-local'], server: 'dns_local' }],
+        },
+        route: {
+          final: '默认代理',
+          rules: [{ rule_set: ['corp-local'], outbound: '香港节点' }],
+        },
+      },
+    };
+    const childAffected = {
+      id: 'tpl_child_1',
+      name: 'OpenWrt',
+      description: '',
+      updatedAt: '2026-12-10T02:00:00Z',
+      baseTemplateId: 'tpl_base',
+      overlay: {
+        modules: {},
+        route: {
+          scalars: { final: '香港节点' },
+          rules: {
+            prepend: [{ domain: ['a.example'], outbound: '香港节点', rule_set: ['corp-local'] }],
+            suppress: [{ outbound: '香港节点', rule_set: ['corp-local'] }],
+          },
+        },
+        dns: {
+          servers: {
+            patch: { dns_local: { detour: '香港节点' } },
+          },
+          rules: {
+            suppress: [{ rule_set: ['corp-local'], server: 'dns_local' }],
+          },
+        },
+      },
+      content: {},
+    };
+    const childClean = {
+      id: 'tpl_child_2',
+      name: '旁路由',
+      description: '',
+      updatedAt: '2026-12-10T03:00:00Z',
+      baseTemplateId: 'tpl_base',
+      overlay: { modules: { log: { level: 'debug' } } },
+      content: {},
+    };
+
+    seedStoreTemplates(store, [base, childAffected, childClean], 'tpl_base', 'node_groups');
+
+    let putBody = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init) => {
+        if (url === '/api/templates/tpl_base' && init?.method === 'PUT') {
+          putBody = JSON.parse(init.body);
+          return new Response(
+            JSON.stringify({
+              ...base,
+              updatedAt: '2026-12-10T05:00:00Z',
+              content: putBody.content,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify([
+            { ...base, updatedAt: '2026-12-10T05:00:00Z' },
+            {
+              ...childAffected,
+              updatedAt: '2026-12-10T05:00:01Z',
+              overlay: putBody?.derivedUpdates?.[0]?.overlay ?? childAffected.overlay,
+            },
+            childClean,
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }),
+    );
+
+    render(ConfirmModal);
+    render(TemplateEditor);
+
+    // 1. Rename node group 香港节点 -> HK节点
+    await fireEvent.click(screen.getByRole('button', { name: '操作节点分组 香港节点' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: '编辑分组' }));
+    const ngTagInput = document.querySelector('#drawer-ng-tag');
+    expect(ngTagInput).not.toBeNull();
+    await fireEvent.input(ngTagInput, { target: { value: 'HK节点' } });
+    await fireEvent.blur(ngTagInput);
+    await fireEvent.click(screen.getByRole('button', { name: '取消' }));
+
+    expect(store.isTemplateDirty('tpl_base')).toBe(true);
+    expect(store.isTemplateDirty('tpl_child_1')).toBe(true);
+    expect(store.isTemplateDirty('tpl_child_2')).toBe(false);
+    expect(store.templates.find((t) => t.id === 'tpl_child_1').overlay.route.scalars.final).toBe(
+      'HK节点',
+    );
+    expect(
+      store.templates.find((t) => t.id === 'tpl_child_1').overlay.dns.servers.patch.dns_local
+        .detour,
+    ).toBe('HK节点');
+    expect(screen.getByText(/联动更新 1 个派生模板（「OpenWrt」）/)).toBeInTheDocument();
+
+    // 2. Switch to rule_sets tab & rename inline corp-local -> office-local
+    await fireEvent.click(document.getElementById('template-tab-rule_sets'));
+    const rsTagInput = document.querySelector('#rule-inline-tag-0');
+    expect(rsTagInput).not.toBeNull();
+    await fireEvent.input(rsTagInput, { target: { value: 'office-local' } });
+    await fireEvent.blur(rsTagInput);
+    expect(
+      store.templates.find((t) => t.id === 'tpl_child_1').overlay.route.rules.suppress[0].rule_set,
+    ).toEqual(['office-local']);
+
+    // 3. Switch to dns tab & rename dns_local -> dns_cn via drawer
+    await fireEvent.click(document.getElementById('template-tab-dns'));
+    await fireEvent.click(screen.getByRole('button', { name: '编辑此 DNS 服务器' }));
+    const srvTagInput = document.querySelector('input[name="dnsServerTag"]');
+    await fireEvent.input(srvTagInput, { target: { value: 'dns_cn' } });
+    await fireEvent.click(screen.getByRole('button', { name: '完成' }));
+
+    const updatedOverlay = store.templates.find((t) => t.id === 'tpl_child_1').overlay;
+    expect(updatedOverlay.dns.servers.patch.dns_local).toBeUndefined();
+    expect(updatedOverlay.dns.servers.patch.dns_cn).toEqual({ detour: 'HK节点' });
+    expect(updatedOverlay.dns.rules.suppress[0].server).toBe('dns_cn');
+
+    // 4. Save base sends single atomic PUT with derivedUpdates and clears dirty on both
+    await fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(putBody).not.toBeNull();
+    });
+    expect(putBody.derivedUpdates).toHaveLength(1);
+    expect(putBody.derivedUpdates[0].id).toBe('tpl_child_1');
+    expect(putBody.derivedUpdates[0].overlay.route.scalars.final).toBe('HK节点');
+    expect(putBody.derivedUpdates[0].overlay.dns.servers.patch.dns_cn).toEqual({
+      detour: 'HK节点',
+    });
+    await waitFor(() => {
+      expect(store.isTemplateDirty('tpl_base')).toBe(false);
+    });
+    expect(store.isTemplateDirty('tpl_child_1')).toBe(false);
+  });
+
+  it('displays server 400 error when base template save breaks derived closed loop, and discards cascaded drafts cleanly', async () => {
+    const base = {
+      id: 'tpl_base',
+      name: '基础网关',
+      description: '',
+      updatedAt: '2026-12-10T01:00:00Z',
+      content: {
+        node_groups: [{ type: 'urltest', tag: '香港节点', outbounds: ['{hk}'] }],
+        policy_groups: [
+          { type: 'direct', tag: '直连' },
+          {
+            type: 'selector',
+            tag: '默认代理',
+            outbounds: ['香港节点', '直连'],
+            default: '香港节点',
+          },
+        ],
+        dns: { servers: [{ tag: 'dns_direct', type: 'local' }] },
+        route: { final: '默认代理', rules: [{ action: 'sniff' }] },
+      },
+    };
+    const child = {
+      id: 'tpl_child',
+      name: 'OpenWrt 派生',
+      description: '',
+      updatedAt: '2026-12-10T02:00:00Z',
+      baseTemplateId: 'tpl_base',
+      overlay: { modules: {}, route: { scalars: { final: '香港节点' } } },
+      content: JSON.parse(JSON.stringify(base.content)),
+    };
+
+    seedStoreTemplates(store, [base, child], 'tpl_base', 'node_groups');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init) => {
+        if (url === '/api/templates/tpl_base' && init?.method === 'PUT') {
+          return new Response(
+            JSON.stringify({
+              error:
+                'cannot save base template: derived template "OpenWrt 派生": route.final references undefined outbound "香港节点"',
+            }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url === '/api/templates/tpl_base') {
+          return new Response(JSON.stringify(base), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url === '/api/templates/tpl_child') {
+          return new Response(JSON.stringify(child), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify([base, child]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    render(ConfirmModal);
+    render(TemplateEditor);
+
+    // 1. Trigger a cascade rename, verify child dirty, then save -> backend returns 400 naming derived template
+    await fireEvent.click(screen.getByRole('button', { name: '操作节点分组 香港节点' }));
+    await fireEvent.click(screen.getByRole('menuitem', { name: '编辑分组' }));
+    const ngTagInput = document.querySelector('#drawer-ng-tag');
+    await fireEvent.input(ngTagInput, { target: { value: 'HK' } });
+    await fireEvent.blur(ngTagInput);
+    await fireEvent.click(screen.getByRole('button', { name: '取消' }));
+
+    expect(store.isTemplateDirty('tpl_base')).toBe(true);
+    expect(store.isTemplateDirty('tpl_child')).toBe(true);
+
+    await fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(
+      await screen.findByText(/cannot save base template: derived template "OpenWrt 派生"/),
+    ).toBeInTheDocument();
+    expect(store.isTemplateDirty('tpl_base')).toBe(true);
+
+    // 2. Discarding base confirms and resets BOTH base and cascaded child drafts cleanly
+    await fireEvent.click(screen.getByRole('button', { name: '放弃' }));
+    expect(await screen.findByText(/放弃基础模板及联动派生草稿/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: '一并放弃' }));
+    await waitFor(() => {
+      expect(store.isTemplateDirty('tpl_base')).toBe(false);
+    });
+    expect(store.isTemplateDirty('tpl_child')).toBe(false);
+    expect(store.templates.find((t) => t.id === 'tpl_child').overlay.route.scalars.final).toBe(
+      '香港节点',
+    );
   });
 });

@@ -1,4 +1,5 @@
 pub mod api;
+mod api_templates;
 pub mod compiler;
 pub mod expand;
 pub mod manager;
@@ -6,6 +7,7 @@ pub mod model;
 pub mod parser;
 pub mod ruleset;
 pub mod store;
+pub mod template_cascade;
 
 pub use compiler::{CompileError, CompiledProfile, ProfileCompiler};
 pub use expand::{Expansion, expand_profile};

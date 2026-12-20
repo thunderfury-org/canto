@@ -544,3 +544,177 @@ test('route and dns overlay edits participate in draft dirty detection, save pay
     { protocol: 'dns', action: 'hijack-dns' },
   ]);
 });
+
+test('commitTemplateSave bundles dirty derivedTemplates into derivedUpdates and updates session for all', async () => {
+  const base = template({
+    id: 'tpl_base',
+    name: '基础模板',
+    updatedAt: '2026-01-01T00:00:00Z',
+    content: {
+      node_groups: [{ tag: 'HK', outbounds: ['{hk}'] }],
+    },
+  });
+  const child = derivedTemplate({
+    id: 'tpl_child',
+    name: 'OpenWrt',
+    baseTemplateId: 'tpl_base',
+    updatedAt: '2026-01-02T00:00:00Z',
+    overlay: { modules: {}, route: { scalars: { final: 'HK' } } },
+  });
+  let session = adoptTemplate(
+    createTemplateSession(),
+    template({
+      id: 'tpl_base',
+      name: '基础模板',
+      updatedAt: '2026-01-01T00:00:00Z',
+      content: { node_groups: [{ tag: '香港', outbounds: ['{hk}'] }] },
+    }),
+  );
+  session = adoptTemplate(
+    session,
+    derivedTemplate({
+      id: 'tpl_child',
+      name: 'OpenWrt',
+      baseTemplateId: 'tpl_base',
+      updatedAt: '2026-01-02T00:00:00Z',
+      overlay: { modules: {}, route: { scalars: { final: '香港' } } },
+    }),
+  );
+  session = noteUserEdit(session, base);
+  session = noteUserEdit(session, child);
+
+  let sentBody;
+  let listCalls = 0;
+  const result = await commitTemplateSave({
+    fetchImpl: async (url, init) => {
+      if (init?.method === 'PUT') {
+        assert.equal(url, '/api/templates/tpl_base');
+        sentBody = JSON.parse(init.body);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ...base,
+            updatedAt: '2026-02-01T00:00:00Z',
+          }),
+        };
+      }
+      assert.equal(url, '/api/templates');
+      listCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [
+          { ...base, updatedAt: '2026-02-01T00:00:00Z' },
+          { ...child, updatedAt: '2026-02-01T00:00:01Z' },
+        ],
+      };
+    },
+    session,
+    template: base,
+    derivedTemplates: [child],
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(listCalls, 1);
+  assert.equal(sentBody.derivedUpdates.length, 1);
+  assert.equal(sentBody.derivedUpdates[0].id, 'tpl_child');
+  assert.equal(sentBody.derivedUpdates[0].baseUpdatedAt, '2026-01-02T00:00:00Z');
+  assert.deepEqual(sentBody.derivedUpdates[0].overlay, {
+    modules: {},
+    route: { scalars: { final: 'HK' } },
+  });
+  assert.equal(isDirty(result.session, base), false);
+  assert.equal(isDirty(result.session, child), false);
+  assert.equal(result.session.byId.tpl_child.baseUpdatedAt, '2026-02-01T00:00:01Z');
+});
+
+test('commitTemplateSave marks bundled derived children stale on 409 conflict', async () => {
+  const base = template({ id: 'tpl_base', name: '改' });
+  const child = derivedTemplate({ id: 'tpl_child', baseTemplateId: 'tpl_base' });
+  let session = adoptTemplate(createTemplateSession(), template({ id: 'tpl_base' }));
+  session = adoptTemplate(session, child);
+  session = noteUserEdit(session, base);
+  child.overlay = { modules: { log: { level: 'error' } } };
+  session = noteUserEdit(session, child);
+
+  const conflict = await commitTemplateSave({
+    fetchImpl: async () => ({ ok: false, status: 409, json: async () => ({ error: 'stale' }) }),
+    session,
+    template: base,
+    derivedTemplates: [child],
+  });
+
+  assert.equal(conflict.ok, false);
+  assert.equal(conflict.status, 409);
+  assert.equal(isStale(conflict.session, 'tpl_base'), true);
+  assert.equal(isStale(conflict.session, 'tpl_child'), true);
+});
+
+test('saveAllDrafts bundles dirty derived child with dirty base into one atomic PUT', async () => {
+  const base = template({
+    id: 'tpl_base',
+    name: '基础模板',
+    updatedAt: '2026-01-01T00:00:00Z',
+    content: { node_groups: [{ tag: 'HK', outbounds: ['{hk}'] }] },
+  });
+  const child = derivedTemplate({
+    id: 'tpl_child',
+    name: 'OpenWrt',
+    baseTemplateId: 'tpl_base',
+    updatedAt: '2026-01-02T00:00:00Z',
+    overlay: { modules: {}, route: { scalars: { final: 'HK' } } },
+  });
+  let session = adoptTemplate(
+    createTemplateSession(),
+    template({
+      id: 'tpl_base',
+      name: '基础模板',
+      updatedAt: '2026-01-01T00:00:00Z',
+      content: { node_groups: [{ tag: '香港', outbounds: ['{hk}'] }] },
+    }),
+  );
+  session = adoptTemplate(
+    session,
+    derivedTemplate({
+      id: 'tpl_child',
+      name: 'OpenWrt',
+      baseTemplateId: 'tpl_base',
+      updatedAt: '2026-01-02T00:00:00Z',
+      overlay: { modules: {}, route: { scalars: { final: '香港' } } },
+    }),
+  );
+  session = noteUserEdit(session, base);
+  session = noteUserEdit(session, child);
+
+  const putUrls = [];
+  const res = await saveAllDrafts({
+    fetchImpl: async (url, init) => {
+      if (init?.method === 'PUT') {
+        putUrls.push(url);
+        const body = JSON.parse(init.body);
+        assert.equal(body.derivedUpdates.length, 1);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ...base, updatedAt: '2026-03-01T00:00:00Z' }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [
+          { ...base, updatedAt: '2026-03-01T00:00:00Z' },
+          { ...child, updatedAt: '2026-03-01T00:00:00Z' },
+        ],
+      };
+    },
+    session,
+    templates: [base, child],
+  });
+
+  assert.equal(res.ok, true);
+  assert.deepEqual(putUrls, ['/api/templates/tpl_base']);
+  assert.equal(isDirty(res.session, base), false);
+  assert.equal(isDirty(res.session, child), false);
+});

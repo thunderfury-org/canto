@@ -2,6 +2,7 @@ mod source;
 mod template;
 mod time;
 mod validate;
+mod validate_refs;
 
 pub use source::{
     FilterReason, NodeSource, RenameRule, SourceKind, SourceStatus, normalize_custom_tags,

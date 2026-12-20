@@ -709,6 +709,7 @@ export function renameTemplateTag(content, { namespace, section, index, nextTag 
     content: next,
     oldTag: check.oldTag,
     nextTag: check.nextTag,
+    oldTagOccurrences,
     updatedCount: updatedLabels.length,
     updatedLabels,
     error: '',

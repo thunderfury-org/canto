@@ -43,6 +43,7 @@
     collidingRuleTagSet = new Set(),
     onChange = () => {},
     onInlineErrorsChange = () => {},
+    onRenameTag = null,
     onRenameNotice = () => {},
   } = $props();
 
@@ -107,36 +108,7 @@
     },
   ];
 
-  const ALPHABET_LIST = [
-    'ALL',
-    'A',
-    'B',
-    'C',
-    'D',
-    'E',
-    'F',
-    'G',
-    'H',
-    'I',
-    'J',
-    'K',
-    'L',
-    'M',
-    'N',
-    'O',
-    'P',
-    'Q',
-    'R',
-    'S',
-    'T',
-    'U',
-    'V',
-    'W',
-    'X',
-    'Y',
-    'Z',
-    '#',
-  ];
+  const ALPHABET_LIST = 'ALL,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,#'.split(',');
 
   let presets = $state(fallbackPresets);
   let presetsLoadError = $state('');
@@ -482,6 +454,7 @@
   }
 
   function commitRuleSetTagRename(pIdx, nextTag) {
+    if (onRenameTag) return onRenameTag(pIdx, nextTag);
     const res = renameTemplateTag(content, {
       namespace: TAG_NAMESPACES.RULE_SET,
       section: 'rule_sets',

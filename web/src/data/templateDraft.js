@@ -2,6 +2,7 @@
 // The saved template on the server stays untouched until an explicit save.
 
 import {
+  findDerivedTemplates,
   isDerivedTemplate,
   normalizeOverlay,
   synthesizeTemplateContent,
@@ -94,7 +95,11 @@ export function noteUserEdit(session, template) {
   return put(session, template.id, { ...entry, userTouched: true });
 }
 
-export function buildSaveBody(session, template, { force = false } = {}) {
+export function dirtyDerivedChildren(session, templates, baseId) {
+  return findDerivedTemplates(baseId, templates).filter((child) => isDirty(session, child));
+}
+
+export function buildSaveBody(session, template, { force = false, derivedTemplates = [] } = {}) {
   const entry = session?.byId?.[template.id];
   const body = isDerivedTemplate(template)
     ? {
@@ -113,6 +118,27 @@ export function buildSaveBody(session, template, { force = false } = {}) {
   const baseUpdatedAt = entry ? entry.baseUpdatedAt : (template?.updatedAt ?? null);
   if (baseUpdatedAt != null) {
     body.baseUpdatedAt = baseUpdatedAt;
+  }
+  if (
+    !isDerivedTemplate(template) &&
+    Array.isArray(derivedTemplates) &&
+    derivedTemplates.length > 0
+  ) {
+    body.derivedUpdates = derivedTemplates.map((child) => {
+      const childEntry = session?.byId?.[child.id];
+      const item = {
+        id: child.id,
+        name: child?.name ?? '',
+        description: child?.description ?? '',
+        overlay: normalizeOverlay(child?.overlay),
+        force: !!force,
+      };
+      const childBaseUpdatedAt = childEntry ? childEntry.baseUpdatedAt : (child?.updatedAt ?? null);
+      if (childBaseUpdatedAt != null) {
+        item.baseUpdatedAt = childBaseUpdatedAt;
+      }
+      return item;
+    });
   }
   return body;
 }
@@ -217,6 +243,17 @@ export function discardLocal(session, templates, id) {
   };
 }
 
+export function discardAllTemplatesLocal(session, templates) {
+  let nextSession = session;
+  let nextTemplates = templates;
+  for (const id of dirtyIds(nextSession, nextTemplates)) {
+    const applied = discardLocal(nextSession, nextTemplates, id);
+    nextSession = applied.session;
+    nextTemplates = applied.templates;
+  }
+  return { session: nextSession, templates: nextTemplates };
+}
+
 export function applyRemoteDiscard(session, templates, id, { status, template }) {
   if (status === 404) {
     const byId = { ...(session?.byId || {}) };
@@ -230,21 +267,117 @@ export function applyRemoteDiscard(session, templates, id, { status, template })
   if (status !== 200 || !template) {
     return { ok: false, session, templates };
   }
+  const nextTemplates = (templates || []).map((item) => (item.id === id ? template : item));
+  if (!isDerivedTemplate(template)) {
+    for (const child of nextTemplates) {
+      if (child?.baseTemplateId === template.id) {
+        child.content = synthesizeTemplateContent(template.content, child.overlay);
+      }
+    }
+  }
   return {
     ok: true,
     session: adoptTemplate(session, template),
-    templates: (templates || []).map((item) => (item.id === id ? template : item)),
+    templates: nextTemplates,
   };
+}
+
+export function applyCascadePlanToTemplates(
+  session,
+  templates,
+  resynthesizedById,
+  markDirty = true,
+) {
+  let nextSession = session;
+  const nextTemplates = (templates || []).map((child) => {
+    const entry = child?.id ? resynthesizedById?.get(child.id) : null;
+    if (!entry) return child;
+    if (entry.overlayChanged) {
+      child.overlay = entry.overlay;
+    }
+    child.content = entry.content;
+    if (markDirty && entry.overlayChanged) {
+      nextSession = noteUserEdit(nextSession, child);
+    }
+    return child;
+  });
+  return { session: nextSession, templates: nextTemplates };
+}
+
+export function applySavedTemplateToList(session, templates, updated, updatedDerived = []) {
+  if (!Array.isArray(templates)) return templates;
+  const freshMap = new Map();
+  for (const item of updatedDerived || []) {
+    if (item?.id) freshMap.set(item.id, item);
+  }
+  const applyOne = (target, server) => {
+    if (!target || !server) return;
+    target.updatedAt = server.updatedAt ?? target.updatedAt;
+    if (!isDirty(session, target)) {
+      if (server.baseTemplateId) {
+        target.baseTemplateId = server.baseTemplateId;
+        target.overlay = server.overlay;
+      } else {
+        delete target.baseTemplateId;
+        delete target.overlay;
+      }
+      if (server.content) target.content = server.content;
+    }
+  };
+  if (updated?.id) {
+    const target = templates.find((t) => t.id === updated.id);
+    applyOne(target, updated);
+    if (target && !isDerivedTemplate(target)) {
+      for (const child of templates) {
+        if (child.baseTemplateId === target.id) {
+          const fresh = freshMap.get(child.id);
+          if (fresh?.template) {
+            applyOne(child, fresh.template);
+          } else {
+            if (fresh?.updatedAt) child.updatedAt = fresh.updatedAt;
+            child.content = synthesizeTemplateContent(target.content, child.overlay);
+          }
+        }
+      }
+    }
+  }
+  return [...templates];
+}
+
+export function applySavedBatchToList(session, templates, results) {
+  let nextTemplates = templates;
+  for (const item of results || []) {
+    const updated = 'updated' in item ? item.updated : null;
+    const updatedDerived = 'updatedDerived' in item ? item.updatedDerived : [];
+    if (!item.ok || !updated) continue;
+    nextTemplates = applySavedTemplateToList(session, nextTemplates, updated, updatedDerived);
+  }
+  return Array.isArray(nextTemplates) ? [...nextTemplates] : nextTemplates;
 }
 
 export async function commitTemplateSave({
   fetchImpl,
   session,
   template,
+  derivedTemplates = [],
   force = false,
   sent = undefined,
 }) {
-  const payload = sent ?? buildSaveBody(session, template, { force });
+  const children = !isDerivedTemplate(template)
+    ? (derivedTemplates || []).filter(
+        (child) => child?.id && (sent?.derivedUpdates ? true : isDirty(session, child)),
+      )
+    : [];
+  const payload = sent ?? buildSaveBody(session, template, { force, derivedTemplates: children });
+  const childSnapshots = children.map((child, idx) => {
+    const sentChild = Array.isArray(payload.derivedUpdates) ? payload.derivedUpdates[idx] : null;
+    return {
+      template: child,
+      sent: sentChild
+        ? { ...sentChild, baseTemplateId: child.baseTemplateId }
+        : buildSaveBody(session, child, { force }),
+    };
+  });
   let res;
   try {
     res = await fetchImpl(`/api/templates/${template.id}`, {
@@ -255,11 +388,15 @@ export async function commitTemplateSave({
     return { ok: false, status: 0, sent: payload, session, error };
   }
   if (res.status === 409) {
+    let nextSession = markConflict(session, template.id);
+    for (const child of childSnapshots) {
+      nextSession = markConflict(nextSession, child.template.id);
+    }
     return {
       ok: false,
       status: 409,
       sent: payload,
-      session: markConflict(session, template.id),
+      session: nextSession,
       errorMessage: await readError(res),
     };
   }
@@ -282,24 +419,66 @@ export async function commitTemplateSave({
     };
   }
   const updated = await res.json();
+  let nextSession = applySaveSuccess(session, template, payload, updated?.updatedAt ?? null);
+  const updatedDerived = [];
+  if (childSnapshots.length > 0) {
+    const freshMap = new Map();
+    try {
+      const listRes = await fetchImpl('/api/templates');
+      if (listRes?.ok) {
+        const list = await listRes.json();
+        if (Array.isArray(list)) {
+          for (const item of list) {
+            if (item?.id) freshMap.set(item.id, item);
+          }
+        }
+      }
+    } catch {}
+    for (const child of childSnapshots) {
+      const fresh = freshMap.get(child.template.id) || null;
+      const childUpdatedAt =
+        fresh?.updatedAt ?? updated?.updatedAt ?? child.template.updatedAt ?? null;
+      nextSession = applySaveSuccess(nextSession, child.template, child.sent, childUpdatedAt);
+      updatedDerived.push({
+        id: child.template.id,
+        template: fresh,
+        updatedAt: childUpdatedAt,
+      });
+    }
+  }
   return {
     ok: true,
     status: res.status,
     sent: payload,
     updated,
-    session: applySaveSuccess(session, template, payload, updated?.updatedAt ?? null),
+    updatedDerived,
+    session: nextSession,
   };
 }
 
 export async function saveAllDrafts({ fetchImpl, session, templates }) {
-  const planned = dirtyIds(session, templates).map((id) => {
+  const dirtyList = dirtyIds(session, templates);
+  const dirtySet = new Set(dirtyList);
+  const planned = [];
+  for (const id of dirtyList) {
     const template = (templates || []).find((item) => item.id === id);
-    return {
+    if (!template) {
+      planned.push({ id, template: null, children: [], sent: null });
+      continue;
+    }
+    if (isDerivedTemplate(template) && dirtySet.has(template.baseTemplateId.trim())) {
+      continue;
+    }
+    const children = isDerivedTemplate(template)
+      ? []
+      : dirtyDerivedChildren(session, templates, template.id);
+    planned.push({
       id,
       template,
-      sent: template ? buildSaveBody(session, template, { force: false }) : null,
-    };
-  });
+      children,
+      sent: buildSaveBody(session, template, { force: false, derivedTemplates: children }),
+    });
+  }
   let next = session;
   const results = [];
   for (const item of planned) {
@@ -311,18 +490,31 @@ export async function saveAllDrafts({ fetchImpl, session, templates }) {
       fetchImpl,
       session: next,
       template: item.template,
+      derivedTemplates: item.children,
       sent: item.sent,
     });
     next = result.session;
     if (result.ok) {
       item.template.updatedAt = result.updated?.updatedAt ?? item.template.updatedAt;
+      for (const childInfo of result.updatedDerived || []) {
+        const childTpl = (templates || []).find((t) => t.id === childInfo.id);
+        if (childTpl && childInfo.updatedAt) {
+          childTpl.updatedAt = childInfo.updatedAt;
+        }
+      }
     }
     results.push(result);
   }
   return { ok: results.every((result) => result.ok), session: next, results };
 }
 
-export async function discardTemplateRemote({ fetchImpl, session, templates, id }) {
+export async function discardTemplateRemote({
+  fetchImpl,
+  session,
+  templates,
+  id,
+  cascadeIds = [],
+}) {
   let res;
   try {
     res = await fetchImpl(`/api/templates/${id}`);
@@ -339,10 +531,22 @@ export async function discardTemplateRemote({ fetchImpl, session, templates, id 
     };
   }
   const fresh = res.status === 200 ? await res.json() : null;
-  const applied = applyRemoteDiscard(session, templates, id, {
+  let applied = applyRemoteDiscard(session, templates, id, {
     status: res.status,
     template: fresh,
   });
+  for (const childId of cascadeIds) {
+    if (!applied.ok) break;
+    const childRes = await discardTemplateRemote({
+      fetchImpl,
+      session: applied.session,
+      templates: applied.templates,
+      id: childId,
+    });
+    if (childRes.ok) {
+      applied = childRes;
+    }
+  }
   return { ...applied, status: res.status };
 }
 

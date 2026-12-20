@@ -18,11 +18,15 @@ import {
   synthesizeTemplateContent,
 } from './templateOverlay.js';
 import {
+  applyCascadePlanToTemplates,
+  applySavedBatchToList,
+  applySavedTemplateToList,
   commitTemplateSave,
   createTemplateRequest,
   createTemplateSession,
   detachTemplateRequest,
-  discardLocal,
+  dirtyDerivedChildren,
+  discardAllTemplatesLocal,
   discardTemplateRemote,
   dirtyIds,
   forgetTemplate,
@@ -497,49 +501,28 @@ class StudioStore {
     return '保存节点源失败: ' + (result?.errorMessage || `HTTP ${result?.status || ''}`);
   }
 
-  syncDerivedChildrenContent(baseTemplate) {
-    if (!baseTemplate?.id || isDerivedTemplate(baseTemplate)) return;
-    for (const child of this.templates) {
-      if (child.baseTemplateId === baseTemplate.id) {
-        child.content = synthesizeTemplateContent(baseTemplate.content, child.overlay);
-      }
-    }
-  }
-
-  syncSavedTemplate(template, updated) {
-    if (!template || !updated) return;
-    if (!isDirty(this.templateSession, template)) {
-      if (updated.baseTemplateId) {
-        template.baseTemplateId = updated.baseTemplateId;
-        template.overlay = updated.overlay;
-      } else {
-        delete template.baseTemplateId;
-        delete template.overlay;
-      }
-      if (updated.content) {
-        template.content = updated.content;
-      }
-    }
-    if (!isDerivedTemplate(template)) {
-      this.syncDerivedChildrenContent(template);
-    }
-  }
-
   async saveTemplate(id, { force = false } = {}) {
     if (!this.isAuthenticated || !id) return false;
     const template = this.templates.find((t) => t.id === id);
     if (!template) return false;
+    const derivedTemplates = isDerivedTemplate(template)
+      ? []
+      : dirtyDerivedChildren(this.templateSession, this.templates, id);
     const result = await commitTemplateSave({
       fetchImpl: (url, init) => this.templateFetch(url, init),
       session: this.templateSession,
       template,
+      derivedTemplates,
       force,
     });
     this.templateSession = result.session;
     if (result.ok) {
-      template.updatedAt = result.updated?.updatedAt ?? template.updatedAt;
-      this.syncSavedTemplate(template, result.updated);
-      this.templates = [...this.templates];
+      this.templates = applySavedTemplateToList(
+        this.templateSession,
+        this.templates,
+        result.updated,
+        result.updatedDerived,
+      );
       this.templateSaveError = '';
       this.draftEpoch += 1;
       return true;
@@ -557,13 +540,7 @@ class StudioStore {
       templates: this.templates,
     });
     this.templateSession = result.session;
-    for (const item of result.results || []) {
-      const updated = 'updated' in item ? item.updated : null;
-      if (!item.ok || !updated) continue;
-      const tpl = this.templates.find((t) => t.id === updated.id);
-      this.syncSavedTemplate(tpl, updated);
-    }
-    this.templates = [...this.templates];
+    this.templates = applySavedBatchToList(this.templateSession, this.templates, result.results);
     this.draftEpoch += 1;
     if (!result.ok) {
       const failed = result.results.find((item) => !item.ok);
@@ -574,13 +551,33 @@ class StudioStore {
     return true;
   }
 
-  async discardTemplate(id) {
+  dirtyDerivedChildrenFor(baseId) {
+    return this.isAuthenticated
+      ? dirtyDerivedChildren(this.templateSession, this.templates, baseId)
+      : [];
+  }
+
+  applyDerivedCascade(resynthesizedById) {
+    const applied = applyCascadePlanToTemplates(
+      this.templateSession,
+      this.templates,
+      resynthesizedById,
+      this.isAuthenticated,
+    );
+    this.templateSession = applied.session;
+    this.templates = [...applied.templates];
+    this.draftEpoch += 1;
+  }
+
+  async discardTemplate(id, { cascadeDerived = false } = {}) {
     if (!this.isAuthenticated || !id) return false;
+    const cascadeIds = cascadeDerived ? this.dirtyDerivedChildrenFor(id).map((c) => c.id) : [];
     const applied = await discardTemplateRemote({
       fetchImpl: (url, init) => this.templateFetch(url, init),
       session: this.templateSession,
       templates: this.templates,
       id,
+      cascadeIds,
     });
     if (!applied.ok) {
       const detail = applied.error?.message || applied.errorMessage || '网络错误';
@@ -599,15 +596,9 @@ class StudioStore {
   }
 
   discardAllDrafts() {
-    let session = this.templateSession;
-    let templates = this.templates;
-    for (const id of dirtyIds(session, templates)) {
-      const applied = discardLocal(session, templates, id);
-      session = applied.session;
-      templates = applied.templates;
-    }
-    this.templateSession = session;
-    this.templates = templates;
+    const applied = discardAllTemplatesLocal(this.templateSession, this.templates);
+    this.templateSession = applied.session;
+    this.templates = applied.templates;
     if (this.selectedTemplateId && !this.templates.some((t) => t.id === this.selectedTemplateId)) {
       this.selectedTemplateId = null;
     }

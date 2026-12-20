@@ -40,7 +40,13 @@
     setModuleOverride,
     synthesizeTemplateContent,
   } from '../data/templateOverlay.js';
+  import {
+    buildTemplateDeleteConfirmOptions,
+    formatRenameNotice,
+    planDerivedOverlayCascade,
+  } from '../data/templateOverlayRefs.js';
   import TemplateCardGrid from '../components/TemplateCardGrid.svelte';
+  import TemplatePreviewModal from '../components/TemplatePreviewModal.svelte';
   import NodeGroupsEditor from './NodeGroupsEditor.svelte';
   import PolicyGroupsEditor from './PolicyGroupsEditor.svelte';
   import RouteRules from './RouteRules.svelte';
@@ -65,6 +71,7 @@
   import Unlink from 'lucide-svelte/icons/unlink';
   import ExternalLink from 'lucide-svelte/icons/external-link';
   import Lock from 'lucide-svelte/icons/lock';
+  import Trash2 from 'lucide-svelte/icons/trash-2';
 
   let currentSubTab = $derived(store.templateSubTab);
   let selectedTpl = $derived(store.selectedTemplate);
@@ -82,13 +89,6 @@
   let discarding = $state(false);
   let savedNotice = $state(false);
   let previewOpen = $state(false);
-  let previewDialogEl = $state(null);
-  let prevPreviewFocus = null;
-  let previewSourceIds = $state([]);
-  let previewCheck = $state(true);
-  let previewLoading = $state(false);
-  let previewError = $state('');
-  let previewResult = $state(null);
   let ruleSetInlineErrors = $state([]);
   let renameNotice = $state('');
   let renameNoticeTimer = null;
@@ -102,13 +102,20 @@
   }
 
   function showRenameNotice(res) {
-    if (!res || !res.updatedCount || res.updatedCount <= 0) return;
+    if (!res) return;
+    const message =
+      typeof res === 'string'
+        ? res
+        : res.updatedCount > 0
+          ? `已将「${res.oldTag}」重命名为「${res.nextTag}」，同步更新 ${res.updatedCount} 处引用`
+          : '';
+    if (!message) return;
     clearRenameNotice();
-    renameNotice = `已将「${res.oldTag}」重命名为「${res.nextTag}」，同步更新 ${res.updatedCount} 处引用`;
+    renameNotice = message;
     renameNoticeTimer = setTimeout(() => {
       renameNotice = '';
       renameNoticeTimer = null;
-    }, 4000);
+    }, 5000);
   }
 
   $effect(() => {
@@ -118,33 +125,6 @@
         renameNoticeTimer = null;
       }
     };
-  });
-
-  $effect(() => {
-    if (previewOpen) {
-      prevPreviewFocus = document.activeElement;
-      if (
-        previewDialogEl &&
-        typeof previewDialogEl.showModal === 'function' &&
-        !previewDialogEl.open
-      ) {
-        previewDialogEl.showModal();
-      }
-    } else {
-      if (previewDialogEl && typeof previewDialogEl.close === 'function' && previewDialogEl.open) {
-        previewDialogEl.close();
-      }
-      if (
-        prevPreviewFocus &&
-        'focus' in prevPreviewFocus &&
-        typeof prevPreviewFocus.focus === 'function'
-      ) {
-        try {
-          prevPreviewFocus.focus();
-        } catch {}
-        prevPreviewFocus = null;
-      }
-    }
   });
 
   function selectTemplate(id) {
@@ -215,24 +195,57 @@
     ...ruleSetInlineErrors,
   ]);
 
-  async function handleSaveTemplate() {
+  async function saveWithBasePrompt(force = false) {
     if (localErrors.length > 0) {
       saveError = localErrors[0];
       return;
     }
+    const targetId = store.selectedTemplateId;
+    const tpl = store.selectedTemplate;
+    let saveId = targetId;
+    if (isDerivedTemplate(tpl) && baseTemplate && store.isTemplateDirty(baseTemplate.id)) {
+      const syncOk = await store.confirm({
+        title: '同步保存基础模板与派生模板',
+        message: `基础模板「${baseTemplate.name || baseTemplate.id}」也有未保存修改，单独保存派生模板可能因引用未同步而校验失败。是否一并保存基础模板与所有受影响的派生模板？`,
+        tone: 'warning',
+        confirmText: '一并保存',
+      });
+      if (!syncOk) return;
+      saveId = baseTemplate.id;
+    }
     saving = true;
     saveError = '';
-    const ok = await store.saveTemplate(store.selectedTemplateId);
+    const ok = await store.saveTemplate(saveId, { force });
     saving = false;
-    if (ok) showSavedNotice(true);
+    if (ok) showSavedNotice(!force);
+  }
+
+  async function handleSaveTemplate() {
+    await saveWithBasePrompt(false);
   }
 
   async function handleDiscardTemplate() {
+    const id = store.selectedTemplateId;
+    const tpl = store.selectedTemplate;
+    let cascadeDerived = false;
+    if (tpl && !isDerivedTemplate(tpl)) {
+      const dirtyChildren = store.dirtyDerivedChildrenFor(tpl.id);
+      if (dirtyChildren.length > 0) {
+        const ok = await store.confirm({
+          title: '放弃基础模板及联动派生草稿',
+          message: `当前基础模板已联动更新 ${dirtyChildren.length} 个派生模板草稿（${dirtyChildren.map((c) => `「${c.name || c.id}」`).join('、')}）。放弃基础模板修改时将一并放弃这些派生模板草稿以防引用悬空，确定继续吗？`,
+          tone: 'warning',
+          confirmText: '一并放弃',
+        });
+        if (!ok) return;
+        cascadeDerived = true;
+      }
+    }
     discarding = true;
     saveError = '';
     savedNotice = false;
     clearRenameNotice();
-    await store.discardTemplate(store.selectedTemplateId);
+    await store.discardTemplate(id, { cascadeDerived });
     discarding = false;
   }
 
@@ -248,41 +261,7 @@
       confirmText: '强制保存',
     });
     if (!ok) return;
-    saving = true;
-    saveError = '';
-    const saved = await store.saveTemplate(store.selectedTemplateId, { force: true });
-    saving = false;
-    if (saved) showSavedNotice();
-  }
-
-  function openPreviewModal() {
-    previewSourceIds = store.sources.map((s) => s.id);
-    previewError = '';
-    previewResult = null;
-    previewOpen = true;
-    runPreview();
-  }
-
-  function togglePreviewSource(id) {
-    if (previewSourceIds.includes(id)) {
-      previewSourceIds = previewSourceIds.filter((item) => item !== id);
-    } else {
-      previewSourceIds = [...previewSourceIds, id];
-    }
-  }
-
-  async function runPreview() {
-    const id = store.selectedTemplateId;
-    if (!id) return;
-    previewLoading = true;
-    previewError = '';
-    try {
-      previewResult = await store.previewTemplate(id, previewSourceIds, { check: previewCheck });
-    } catch (err) {
-      previewError = err.message || String(err);
-    } finally {
-      previewLoading = false;
-    }
+    await saveWithBasePrompt(true);
   }
 
   // Collect all available node tags from all sources for live regex matching preview
@@ -385,26 +364,19 @@
   }
 
   async function handleDeleteTemplate(id, name) {
-    const boundProfiles = findProfilesUsingTemplate(id, store.profiles);
-    const impacts =
-      boundProfiles.length > 0
-        ? {
-            title: `被以下 ${boundProfiles.length} 个订阅引用`,
-            items: boundProfiles.map((p) => p.name),
-            warning: '删除后这些订阅将失去模板配置！',
-          }
-        : null;
-    const ok = await store.confirm({
-      title: '删除配置模板',
-      message: `确定删除配置模板「${name || '此模板'}」吗？此操作不可撤销。`,
-      impacts,
-      tone: 'danger',
-      confirmText: '删除',
+    const options = buildTemplateDeleteConfirmOptions({
+      id,
+      name,
+      templates: store.templates,
+      profiles: store.profiles,
     });
+    const ok = await store.confirm(options);
     if (!ok) return;
     saveError = '';
+    const wasSelected = store.selectedTemplateId === id;
     try {
       await store.removeTemplate(id);
+      if (wasSelected) selectTemplate(null);
     } catch (err) {
       saveError = err.message || String(err);
     }
@@ -441,6 +413,40 @@
     });
   }
 
+  function applyDerivedCascadeRename({
+    nextBaseContent,
+    namespace,
+    section,
+    oldTag,
+    nextTag,
+    baseUpdatedCount,
+    allowDerivedCascade = true,
+  }) {
+    const tpl = store.selectedTemplate;
+    if (!tpl || isDerivedTemplate(tpl) || !allowDerivedCascade) {
+      showRenameNotice({ oldTag, nextTag, updatedCount: baseUpdatedCount });
+      return;
+    }
+    const children = findDerivedTemplates(tpl.id, store.templates);
+    const plan = planDerivedOverlayCascade({
+      nextBaseContent,
+      derivedTemplates: children,
+      namespace,
+      section,
+      oldTag,
+      nextTag,
+    });
+    store.applyDerivedCascade(plan.resynthesizedById);
+    showRenameNotice(
+      formatRenameNotice({
+        oldTag,
+        nextTag,
+        baseUpdatedCount,
+        derivedUpdates: plan.affectedChildren,
+      }),
+    );
+  }
+
   function handleRenamePolicyGroup(targetPg, nextTag) {
     const tpl = store.selectedTemplate;
     const idx = tpl?.content?.policy_groups?.indexOf(targetPg) ?? -1;
@@ -455,7 +461,15 @@
     if (res.changed) {
       tpl.content = res.content;
       triggerUpdate();
-      showRenameNotice(res);
+      applyDerivedCascadeRename({
+        nextBaseContent: res.content,
+        namespace: TAG_NAMESPACES.OUTBOUND,
+        section: 'policy_groups',
+        oldTag: res.oldTag,
+        nextTag: res.nextTag,
+        baseUpdatedCount: res.updatedCount,
+        allowDerivedCascade: res.oldTagOccurrences === 1,
+      });
     }
     return res;
   }
@@ -557,7 +571,41 @@
     if (res.changed) {
       tpl.content = res.content;
       triggerUpdate();
-      showRenameNotice(res);
+      applyDerivedCascadeRename({
+        nextBaseContent: res.content,
+        namespace: TAG_NAMESPACES.OUTBOUND,
+        section: 'node_groups',
+        oldTag: res.oldTag,
+        nextTag: res.nextTag,
+        baseUpdatedCount: res.updatedCount,
+        allowDerivedCascade: res.oldTagOccurrences === 1,
+      });
+    }
+    return res;
+  }
+
+  function handleRenameRuleSet(idx, nextTag) {
+    const tpl = store.selectedTemplate;
+    if (!tpl?.content?.rule_sets?.[idx]) return { ok: false, error: '目标规则集不存在' };
+    const res = renameTemplateTag(tpl.content, {
+      namespace: TAG_NAMESPACES.RULE_SET,
+      section: 'rule_sets',
+      index: idx,
+      nextTag,
+    });
+    if (!res.ok) return res;
+    if (res.changed) {
+      tpl.content = res.content;
+      triggerUpdate();
+      applyDerivedCascadeRename({
+        nextBaseContent: res.content,
+        namespace: TAG_NAMESPACES.RULE_SET,
+        section: 'rule_sets',
+        oldTag: res.oldTag,
+        nextTag: res.nextTag,
+        baseUpdatedCount: res.updatedCount,
+        allowDerivedCascade: res.oldTagOccurrences === 1,
+      });
     }
     return res;
   }
@@ -595,20 +643,21 @@
     triggerUpdate();
   }
 
-  function applyDrawerRename(previousContent, nextContent, namespace, rename) {
+  function applyDrawerRename(previousContent, nextContent, namespace, rename, section = '') {
     if (!rename?.oldTag || !rename?.nextTag || rename.oldTag === rename.nextTag) {
       return nextContent;
     }
     const oldOccurrences = countNamespaceTag(previousContent, namespace, rename.oldTag);
     if (oldOccurrences !== 1) return nextContent;
     const rewritten = rewriteTagReferences(nextContent, namespace, rename.oldTag, rename.nextTag);
-    if (rewritten.updatedCount > 0) {
-      showRenameNotice({
-        oldTag: rename.oldTag,
-        nextTag: rename.nextTag,
-        updatedCount: rewritten.updatedCount,
-      });
-    }
+    applyDerivedCascadeRename({
+      nextBaseContent: rewritten.content,
+      namespace,
+      section,
+      oldTag: rename.oldTag,
+      nextTag: rename.nextTag,
+      baseUpdatedCount: rewritten.updatedCount,
+    });
     return rewritten.content;
   }
 
@@ -710,7 +759,13 @@
     if (!tpl || isDerivedTemplate(tpl)) return;
     const prev = tpl.content || {};
     const draftContent = { ...prev, dns: nextDns };
-    tpl.content = applyDrawerRename(prev, draftContent, TAG_NAMESPACES.DNS_SERVER, rename);
+    tpl.content = applyDrawerRename(
+      prev,
+      draftContent,
+      TAG_NAMESPACES.DNS_SERVER,
+      rename,
+      'dns.servers',
+    );
     triggerUpdate();
   }
 
@@ -731,7 +786,7 @@
     }
     const prev = tpl.content || {};
     const draftContent = { ...prev, inbounds: nextInbounds };
-    tpl.content = applyDrawerRename(prev, draftContent, TAG_NAMESPACES.INBOUND, rename);
+    tpl.content = applyDrawerRename(prev, draftContent, TAG_NAMESPACES.INBOUND, rename, 'inbounds');
     triggerUpdate();
   }
 
@@ -744,7 +799,13 @@
     }
     const prev = tpl.content || {};
     const draftContent = { ...prev, endpoints: nextEndpoints };
-    tpl.content = applyDrawerRename(prev, draftContent, TAG_NAMESPACES.OUTBOUND, rename);
+    tpl.content = applyDrawerRename(
+      prev,
+      draftContent,
+      TAG_NAMESPACES.OUTBOUND,
+      rename,
+      'endpoints',
+    );
     triggerUpdate();
   }
 </script>
@@ -802,6 +863,18 @@
           <ArrowLeft size={14} aria-hidden="true" />
           <span>返回模板列表</span>
         </button>
+
+        <button
+          type="button"
+          onclick={() =>
+            handleDeleteTemplate(store.selectedTemplate.id, store.selectedTemplate.name)}
+          disabled={saving || discarding}
+          class="btn btn-secondary btn-danger text-xs px-2.5 py-1 flex items-center gap-1.5"
+          title="删除此配置模板"
+        >
+          <Trash2 size={13} aria-hidden="true" />
+          <span>删除模板</span>
+        </button>
       </div>
 
       <div class="bg-white border border-slate-200 rounded-lg p-3.5 space-y-3">
@@ -849,7 +922,7 @@
             {#if store.isAuthenticated}
               <button
                 type="button"
-                onclick={openPreviewModal}
+                onclick={() => (previewOpen = true)}
                 class="btn btn-secondary flex items-center gap-1"
               >
                 <Eye size={13} aria-hidden="true" />
@@ -1221,6 +1294,7 @@
                 {referencedRuleTagSet}
                 {collidingRuleTagSet}
                 onChange={triggerUpdate}
+                onRenameTag={handleRenameRuleSet}
                 onRenameNotice={showRenameNotice}
                 onInlineErrorsChange={(errs) => {
                   ruleSetInlineErrors = errs;
@@ -1297,146 +1371,8 @@
   {/if}
 </div>
 
-<dialog
-  bind:this={previewDialogEl}
-  oncancel={(e) => {
-    e.preventDefault();
-    previewOpen = false;
-  }}
-  onclick={(e) => {
-    if (e.target === previewDialogEl) previewOpen = false;
-  }}
-  aria-label="预览编译结果"
-  class="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none overscroll-contain border-0 bg-transparent p-4 text-slate-900 backdrop:bg-slate-900/35 open:flex open:items-center open:justify-center"
->
-  {#if previewOpen}
-    <div
-      class="bg-white border border-slate-300 rounded-lg w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden"
-    >
-      <div class="flex items-center justify-between px-4 py-3 border-b border-slate-200">
-        <div>
-          <h3 class="text-sm font-semibold text-slate-900">预览编译结果</h3>
-          <p class="text-[11px] text-slate-500">
-            选择参与编译的节点源并执行 sing-box 1.14 展开预览。
-          </p>
-        </div>
-        <button
-          type="button"
-          onclick={() => (previewOpen = false)}
-          class="btn btn-secondary text-xs px-2 py-1"
-          aria-label="关闭预览"
-        >
-          <X size={13} aria-hidden="true" />
-          <span>关闭</span>
-        </button>
-      </div>
-
-      <div class="p-4 space-y-3 overflow-y-auto flex-1 text-xs">
-        {#if currentDraft.dirty}
-          <div class="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-amber-700">
-            当前正在预览未保存草稿内容；如存在本地校验错误请先修复，持久化请点击页头「保存」。
-          </div>
-        {/if}
-
-        <div class="rounded border border-slate-200 bg-slate-50 p-3 space-y-2">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="font-medium text-slate-700">选择节点源：</span>
-            <label class="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                bind:checked={previewCheck}
-                class="rounded border-slate-300 bg-white"
-              />
-              <span>运行 sing-box check</span>
-            </label>
-          </div>
-          <div class="flex flex-wrap gap-2">
-            {#each store.sources as src}
-              <label
-                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-200 bg-white text-slate-800 cursor-pointer"
-              >
-                <input
-                  type="checkbox"
-                  checked={previewSourceIds.includes(src.id)}
-                  onchange={() => togglePreviewSource(src.id)}
-                  class="rounded border-slate-300 bg-slate-50"
-                />
-                <span>{src.name}</span>
-              </label>
-            {/each}
-            {#if store.sources.length === 0}
-              <span class="text-slate-500">暂无节点源（将仅展开直连与端点）</span>
-            {/if}
-          </div>
-          <div class="flex justify-end">
-            <button
-              type="button"
-              onclick={runPreview}
-              disabled={previewLoading}
-              class="btn btn-secondary"
-            >
-              {previewLoading ? '编译中…' : '重新编译预览'}
-            </button>
-          </div>
-        </div>
-
-        {#if previewError}
-          <div class="rounded border border-rose-200 bg-rose-50 p-3 text-rose-700">
-            预览失败：{previewError}
-          </div>
-        {/if}
-
-        {#if previewResult}
-          {#if previewResult.singBoxCheck}
-            {@const check = previewResult.singBoxCheck}
-            <div
-              class="rounded border p-2.5 {check.available === false
-                ? 'border-slate-300 bg-slate-50 text-slate-700'
-                : check.ok
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                  : 'border-rose-200 bg-rose-50 text-rose-700'}"
-            >
-              {#if check.available === false}
-                <span>环境未安装 sing-box，已跳过 CLI `sing-box check` 校验。</span>
-              {:else if check.ok}
-                <span>`sing-box check` 校验通过。</span>
-              {:else}
-                <div class="space-y-1">
-                  <div class="font-semibold">`sing-box check` 校验失败：</div>
-                  {#if check.stderr}
-                    <pre
-                      class="text-[11px] font-mono whitespace-pre-wrap break-all">{check.stderr}</pre>
-                  {/if}
-                </div>
-              {/if}
-            </div>
-          {/if}
-
-          {#if previewResult.matchedMap && Object.keys(previewResult.matchedMap).length > 0}
-            <div class="rounded border border-slate-200 bg-slate-50 p-3 space-y-1.5">
-              <div class="font-medium text-slate-700">节点分组命中映射：</div>
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono text-[11px]">
-                {#each Object.entries(previewResult.matchedMap) as [groupTag, matched]}
-                  <div class="rounded border border-slate-200 bg-white px-2.5 py-1.5">
-                    <span class="text-slate-800 font-semibold">{groupTag}</span>
-                    <span class="text-slate-500"> → {matched.length} 个节点</span>
-                  </div>
-                {/each}
-              </div>
-            </div>
-          {/if}
-
-          <div class="space-y-1">
-            <div class="font-medium text-slate-700">编译输出 JSON：</div>
-            <pre
-              class="rounded border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-slate-800 overflow-x-auto max-h-80">{JSON.stringify(
-                previewResult.config,
-                null,
-                2,
-              )}</pre>
-          </div>
-        {/if}
-      </div>
-    </div>
-  {/if}
-</dialog>
+<TemplatePreviewModal
+  bind:open={previewOpen}
+  templateId={store.selectedTemplateId}
+  isDirty={currentDraft.dirty}
+/>
