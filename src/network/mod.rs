@@ -11,7 +11,8 @@ pub use cnip::{
 };
 pub use guard::NetworkGuard;
 pub use host::{
-    check_fw4_syn_flood_warning, detect_fw4_syn_flood_risk, parse_group_gid,
+    BridgeNetfilterState, check_bridge_nf_tproxy_warning, check_fw4_syn_flood_warning,
+    detect_bridge_nf_tproxy_risk, detect_fw4_syn_flood_risk, is_sysctl_enabled, parse_group_gid,
     resolve_dns_bypass_gids, should_relax_rp_filter,
 };
 pub use lan::{

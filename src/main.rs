@@ -11,9 +11,9 @@ use canto::config::{
 };
 use canto::error::{CantoError, Result};
 use canto::network::{
-    NetworkGuard, check_fw4_syn_flood_warning, cn_ip_path, fetch_cn_ip, read_cn_ip_file,
-    resolve_dns_bypass_gids, resolve_lan_cidrs, resolve_lan_ipv6_cidrs, update_cn_ip,
-    write_cn_ip_file,
+    NetworkGuard, check_bridge_nf_tproxy_warning, check_fw4_syn_flood_warning, cn_ip_path,
+    fetch_cn_ip, read_cn_ip_file, resolve_dns_bypass_gids, resolve_lan_cidrs,
+    resolve_lan_ipv6_cidrs, update_cn_ip, write_cn_ip_file,
 };
 use canto::supervisor::{ProcessSupervisor, SupervisorTick, TickAction};
 
@@ -357,6 +357,11 @@ async fn handle_status(settings: Settings) -> Result<()> {
         resolve_dns_bypass_gids(&settings.network.dns_bypass_gids)
     );
     if let Some(warning) = check_fw4_syn_flood_warning(settings.network.fwmark) {
+        warn!("{warning}");
+    }
+    if let Some(warning) =
+        check_bridge_nf_tproxy_warning(settings.network.lan, settings.network.docker)
+    {
         warn!("{warning}");
     }
     if settings.network.bypass_cn {

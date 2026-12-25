@@ -11,8 +11,19 @@ canto **不**自动卸载 ShellCrash，**不**下载 sing-box，也**不**在运
    - `aarch64`：`cross build --release --target aarch64-unknown-linux-musl`
    - `armv7`：`cross build --release --target armv7-unknown-linux-musleabihf`
 2. **准备 sing-box 1.14+** 二进制（如 `/usr/bin/sing-box`），确认 `sing-box version` 可执行。
-3. **确认内核能力**：`nft_tproxy`、`nf_tproxy_ipv4`、`nft_redir` 可用。OpenWrt 的 `flow_offloading` 与 `fullcone` 仅作用于未被劫持的直连转发流量，可保持开启。
-4. **确认配置模板**：Web Studio 源配置建议包含 `action: "sniff"` 规则（缺失时 canto 启动与 `status` 会打印告警）。`/etc/hosts` 本地解析与可选 `clash_api_listen` 由 canto 覆盖注入，无需写进跨平台配置模板。
+3. **确认内核与基础依赖**：
+   - `nft_tproxy`、`nf_tproxy_ipv4`、`nft_redir` 可用。OpenWrt 的 `flow_offloading` 与 `fullcone` 仅作用于未被劫持的直连转发流量，可保持开启。
+   - 已安装 `ip-tiny` 或 `ip-full`（支持 `ip rule add ... suppress_prefixlength 0`），以及 `ca-bundle`（用于 HTTPS 拉取源配置与 `cn_ip.txt`）。
+4. **关闭 `br_netfilter` 冲突（安装 `dockerd` 的 OpenWrt 必看）**：
+   - OpenWrt 的 `dockerd` 包会安装 `/etc/sysctl.d/12-br-netfilter-ip.conf`，将 `net.bridge.bridge-nf-call-iptables` 与 `bridge-nf-call-ip6tables` 全局设为 `1`。
+   - 该开关会让网桥（`br-lan`，以及 `docker = true` 时的 `docker0`）在 L2 阶段提前执行 `tproxy`（绑定 `skb->sk` 并打标），上送 L3 `ip_rcv_core()` 时却被 `skb_orphan()` 清空 `skb->sk` 且不会重跑 `tproxy`，导致 LAN/Docker 流量超时，若本机同时监听 `:80`/`:443` 还会出现 `Ip:OutNoRoutes` 与 `TcpExt:ListenDrops` 1:1 同步增长。
+   - 在 `/etc/sysctl.conf` 追加以下配置（覆盖 `12-br-netfilter-ip.conf`）并执行 `sysctl -p` 立即生效：
+     ```ini
+     net.bridge.bridge-nf-call-iptables = 0
+     net.bridge.bridge-nf-call-ip6tables = 0
+     ```
+   - 仅当 `docker = false` 且确有 `docker0` 同网桥 L2 容器隔离需求时，才单独执行 `ip link set docker0 type bridge nf_call_iptables 1`，避免全局波及 `br-lan`。
+5. **确认配置模板**：Web Studio 源配置建议包含 `action: "sniff"` 规则（缺失时 canto 启动与 `status` 会打印告警）。`/etc/hosts` 本地解析与可选 `clash_api_listen` 由 canto 覆盖注入，无需写进跨平台配置模板。
 
 ## 2. 安装文件
 
@@ -40,7 +51,7 @@ canto --config /etc/canto/canto.toml config check
 canto --config /etc/canto/canto.toml status
 ```
 
-`status` 会报告 `hosts` 覆盖、FakeIP 网段、`clash_api` 端口保护、自动识别的 `dnsmasq` GID、LAN IPv6 前缀、`fw4 syn_flood` 检查结果及 `sniff` 规则提醒。
+`status` 会报告 `hosts` 覆盖、FakeIP 网段、`clash_api` 端口保护、自动识别的 `dnsmasq` GID、LAN IPv6 前缀、`fw4 syn_flood` 检查结果、`br_netfilter`（`bridge-nf-call-iptables`）冲突检查及 `sniff` 规则提醒。
 
 ## 3. 切换（先停 ShellCrash，再启 canto）
 
@@ -74,7 +85,7 @@ canto --config /etc/canto/canto.toml status
 - LAN IPv6 DNS 请求被劫持至 `:1053`，WAN 无法访问 `7890/7893/1053` 与 `clash_api` 端口。
 - 需要手动更新 `cn_ip.txt` 时可执行：
   ```sh
-  canto --config /etc/canto/canto.toml config update-cnip
+  canto --config /etc/canto/canto.toml config update-cn-ip
   killall -HUP canto   # 通知运行中的 canto 立即原子更新 @cnip（不重启 sing-box）
   ```
 - `deploy/openwrt/canto.init` 已配置 `term_timeout 10` 并在 `service_stopped()` 等待旧实例完全退出后再执行 `clean-network`，避免 `restart` 时误删新实例规则，同时保留强杀后的兜底清理。

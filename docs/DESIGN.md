@@ -46,7 +46,7 @@ canto
 ├── src/network/         # 透明代理网络编排
 │   ├── mod.rs
 │   ├── cnip.rs          # cn_ip.txt 解析、下载与原子更新
-│   ├── host.rs          # sysctl 安全放宽、gid 探测与 fw4 syn_flood 检查
+│   ├── host.rs          # sysctl 安全放宽、gid 探测与 fw4 syn_flood / br_netfilter 检查
 │   ├── lan.rs           # LAN IPv4 / IPv6 CIDR 探测
 │   ├── nftables.rs      # nftables ruleset 模板生成与单事务原子执行
 │   ├── route.rs         # Linux 策略路由（pref 999 suppress_prefixlength 0 + pref 1000 table 167）
@@ -132,6 +132,7 @@ FakeIP 与保护端口：
 * interval 集合（`lan_ipv4`、`lan_ipv6`、`docker_ipv4`、`fakeip_ipv4`、`cnip`）均启用 `auto-merge`。
 * 启动时若 `ip_forward=0` 则写成 `1`；`rp_filter` 仅在当前值为 `1` 时放宽到 `2`（不收紧 OpenWrt 的 `0`），不全局开启 `all/route_localnet = 1`；尝试 `modprobe nft_tproxy`。
 * OpenWrt `fw4` 若启用 `synflood_protect`，由 `canto status` 与启动自检告警，并配合静态 `/usr/share/nftables.d/chain-pre/input/90-canto.nft` 声明式跳过 `syn_flood`。
+* `canto status` 与启动自检会探测 `net.bridge.bridge-nf-call-iptables=1`（及单网桥 `nf_call_iptables=1`）对网桥 `tproxy` 的 `skb_orphan()` 冲突并告警，不静默篡改全局 Docker 网桥 sysctl。
 
 ### 3.3 策略路由与防回环
 * `ip rule add fwmark <fwmark> pref <rule_priority - 1> lookup main suppress_prefixlength 0`（默认优先级 `999`）：在 OpenWrt / Linux 开启 `net.ipv4.conf.all.src_valid_mark = 1`（Tailscale / WireGuard 常见设置）时，确保 `fib_validate_source()` 反向校验 LAN / Docker 源地址能命中 `main` 表而非表 `167`，避免被误判为 martian 丢包，同时目的地址跳过默认路由继续落入表 `167`。
@@ -313,7 +314,7 @@ Svelte 前端在编译期嵌入二进制。发布前执行 `cd web && npm run bu
 
 ## 8. 未来演进路线（Roadmap）
 
-已完成：本地或 HTTP(S) 源配置、inbound 覆盖、#8 范围/端口/仅 TCP、URL 刷新保活（覆盖未变则不重启）、SIGINT/SIGTERM 清残留、统一 `tproxy` nft（放弃 `redirect` 入站）、`cn_ip.txt` 大陆绕过与周期/手动（`SIGHUP`）原子更新、FakeIP 跨端口捕获、IPv6 LAN DNS 防泄漏与 `dnsmasq` GID 放行、网关 `canto-hosts` 与可选 `clash_api` 覆盖及 WAN 防护、单事务 `nft -f -` 原子刷新、Tailscale `rule_priority`（含 `src_valid_mark=1` 兼容）与 `fw4` `syn_flood` 探测、OpenWrt `procd` 与静态 `90-canto.nft` 交付资产、Web Studio 生产端与网关消费 `/sub/:token`。`scripts/netns-check.sh` 在 CI 里按 sing-box 1.14 覆盖劫持、bypass、FakeIP、IPv4/IPv6 DNS、`canto-hosts`、本机 output、`clash_api` 防护、`SIGHUP`、回滚、URL 源、缓存和刷新。
+已完成：本地或 HTTP(S) 源配置、inbound 覆盖、#8 范围/端口/仅 TCP、URL 刷新保活（覆盖未变则不重启）、SIGINT/SIGTERM 清残留、统一 `tproxy` nft（放弃 `redirect` 入站）、`cn_ip.txt` 大陆绕过与周期/手动（`SIGHUP`）原子更新、FakeIP 跨端口捕获、IPv6 LAN DNS 防泄漏与 `dnsmasq` GID 放行、网关 `canto-hosts` 与可选 `clash_api` 覆盖及 WAN 防护、单事务 `nft -f -` 原子刷新、Tailscale `rule_priority`（含 `src_valid_mark=1` 兼容）、`fw4` `syn_flood` 与 `br_netfilter` 冲突探测、OpenWrt `procd` 与静态 `90-canto.nft` 交付资产、Web Studio 生产端与网关消费 `/sub/:token`。`scripts/netns-check.sh` 在 CI 里按 sing-box 1.14 覆盖劫持、bypass、FakeIP、IPv4/IPv6 DNS、`canto-hosts`、本机 output、`clash_api` 防护、`SIGHUP`、回滚、URL 源、缓存和刷新。
 
 下面只列还没做的。愿景仍在 GitHub #3；下一刀开工前单独开 issue，不要在 #3 里续写。
 
@@ -325,7 +326,7 @@ Svelte 前端在编译期嵌入二进制。发布前执行 `cd web && npm run bu
 
 * **劫持范围与端口**（[#8](https://github.com/thunderfury-org/canto/issues/8)，已完成）：局域网、本机、docker（含可选 `docker_cidrs`）可独立开关；端口可选常用（对齐 ShellCrash）/ 全部 / 自定义；支持仅 TCP 或 TCP+UDP。
 * **网关捕获**（ADR 0011 / 0026，已完成）：统一 canto nft + tproxy；TUN 与 `redirect` 均不保留。
-* **大陆 IP 绕过**（ADR 0011 / 0026，已完成）：nft `ip daddr @cnip return`，CIDR 来自 `work_dir/cn_ip.txt`（缺失则下载，支持周期原子刷新与 `canto config update-cnip`）。
+* **大陆 IP 绕过**（ADR 0011 / 0026，已完成）：nft `ip daddr @cnip return`，CIDR 来自 `work_dir/cn_ip.txt`（缺失则下载，支持周期原子刷新与 `canto config update-cn-ip`）。
 * **nft_tproxy**：现在只尝试 modprobe，内建失败不阻断，真正缺能力时仍在 `nft -f` 时报错。
 * **集成测试**：网关回归目前是 `scripts/netns-check.sh`。再加第二、第三类网关场景时，把断言迁到 `tests/netns_gateway.rs`，脚本只留搭拓扑。
 

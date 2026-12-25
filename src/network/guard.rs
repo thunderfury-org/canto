@@ -6,7 +6,8 @@ use crate::config::{NetworkSettings, RuntimeNetworkHints};
 use crate::error::{CantoError, Result};
 use crate::network::cnip::{cn_ip_path, load_cn_ip, read_cn_ip_file};
 use crate::network::host::{
-    check_fw4_syn_flood_warning, prepare_kernel_tproxy, resolve_dns_bypass_gids,
+    check_bridge_nf_tproxy_warning, check_fw4_syn_flood_warning, prepare_kernel_tproxy,
+    resolve_dns_bypass_gids,
 };
 use crate::network::lan::{resolve_lan_cidrs, resolve_lan_ipv6_cidrs};
 use crate::network::nftables::{NftablesManager, ResolvedNetworkAssets};
@@ -22,8 +23,8 @@ pub struct NetworkGuard {
 impl NetworkGuard {
     /// Starts transparent proxy network capture asynchronously:
     /// loads assets (CN IP list, LAN IPv4/IPv6 CIDRs, DNS bypass GIDs), prepares kernel tproxy,
-    /// checks OpenWrt fw4 syn_flood risk, configures policy routing table 167, and applies
-    /// nftables rules atomically.
+    /// checks OpenWrt fw4 syn_flood and br_netfilter risks, configures policy routing table 167,
+    /// and applies nftables rules atomically.
     pub async fn start(
         settings: NetworkSettings,
         work_dir: &Path,
@@ -52,6 +53,9 @@ impl NetworkGuard {
         };
 
         if let Some(warning) = check_fw4_syn_flood_warning(settings.fwmark) {
+            warn!("{warning}");
+        }
+        if let Some(warning) = check_bridge_nf_tproxy_warning(settings.lan, settings.docker) {
             warn!("{warning}");
         }
 

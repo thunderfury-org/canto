@@ -22,6 +22,7 @@ status: accepted
    - 对于 `fw4` 开启 `synflood_protect` 导致透明代理 TCP SYN 经过 `fw4 input` 被限速的风险，由 `canto status` 与启动自检主动探测告警，并在交付资产中提供静态 `/usr/share/nftables.d/chain-pre/input/90-canto.nft`（按 canto `fwmark` 跳过 `syn_flood`，不受 `fw4 reload` 冲刷，同时保留 WAN 侧防护）。
    - `nft` 规则提交与刷新改为单次 `nft -f -` 原子替换（`add table` + `delete table` + 重建），避免规则空窗。sysctl 仅确保 `ip_forward = 1`，并仅在 `rp_filter == 1` 时放宽为 `2`（不将 OpenWrt 的 `0` 收紧为 `2`），不全局开启 `all/route_localnet = 1`。
    - **兼容 `src_valid_mark = 1`（Tailscale / WireGuard 默认开启）**：开启 `src_valid_mark = 1` 时，Linux `fib_validate_source()` 会携带 `fwmark` 反向校验 LAN / Docker 源地址；若 `fwmark` 直接查表 `167`（`local default dev lo`），转发包会被误判为 martian 源丢弃。因此 canto 在 `pref (rule_priority - 1)` 配套下发 `fwmark <mark> lookup main suppress_prefixlength 0`，在不关闭 `src_valid_mark` 的前提下让源地址回源校验命中 `main` 路由表，目的地址仍跳过默认路由落入表 `167`。
+   - **探测 `br_netfilter` 冲突但不静默篡改全局 sysctl**：实机验证发现 OpenWrt 的 `dockerd` 安装 `/etc/sysctl.d/12-br-netfilter-ip.conf` 全局开启 `net.bridge.bridge-nf-call-iptables = 1`，导致网桥 `tproxy` 在 L2 提前挂载 `skb->sk` 后被 L3 `ip_rcv_core()` 的 `skb_orphan()` 清空。canto 在启动自检与 `status` 中按当前 `lan`/`docker` 意图探测全局与单网桥 `nf_call_iptables` 并给出可操作告警，而不静默改写宿主全局 Docker sysctl。
 
 3. **网关对齐 sing-box 1.14+ 与覆盖/nft 联动边界**：
    - 与 [ADR 0018](0018-studio-compiles-for-sing-box-1-14.md) 一致，网关覆盖与集成校验统一面向 sing-box 1.14+；`mixed-in`、`tproxy-in`、`dns-in` 统一监听 `::`，并在 nft 中覆盖 IPv4/IPv6 LAN `:53` 劫持（含探测/配置的公网 IPv6 前缀）与 `dnsmasq` 等指定 GID 放行，避免 DNS 泄漏与循环。
