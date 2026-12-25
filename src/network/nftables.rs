@@ -4,7 +4,7 @@ use tracing::debug;
 #[cfg(target_os = "linux")]
 use tracing::{info, warn};
 
-use crate::config::{NetworkSettings, PortsFilter, parse_mark_match};
+use crate::config::{MarkMatch, NetworkSettings, PortsFilter, RuntimeNetworkHints};
 #[cfg(target_os = "linux")]
 use crate::error::CantoError;
 use crate::error::Result;
@@ -15,49 +15,30 @@ pub const TABLE_FAMILY: &str = "inet";
 /// Default docker bridge only. Do not glob `br-*`; OpenWrt LAN is `br-lan`.
 const DOCKER_IIFNAME: &str = "docker0";
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResolvedNetworkAssets {
+    pub lan_ipv4: Vec<String>,
+    pub lan_ipv6: Vec<String>,
+    pub cnip: Vec<String>,
+    pub dns_bypass_gids: Vec<u32>,
+    pub hints: RuntimeNetworkHints,
+}
+
 pub struct NftablesManager<'a> {
     settings: &'a NetworkSettings,
-    cnip: &'a [String],
-    fakeip: &'a [String],
-    lan_ipv6: &'a [String],
-    dns_bypass_gids: &'a [u32],
-    clash_api_port: Option<u16>,
+    assets: Option<&'a ResolvedNetworkAssets>,
 }
 
 impl<'a> NftablesManager<'a> {
     pub fn new(settings: &'a NetworkSettings) -> Self {
         Self {
             settings,
-            cnip: &[],
-            fakeip: &[],
-            lan_ipv6: &[],
-            dns_bypass_gids: &[],
-            clash_api_port: None,
+            assets: None,
         }
     }
 
-    pub fn with_cnip(mut self, cnip: &'a [String]) -> Self {
-        self.cnip = cnip;
-        self
-    }
-
-    pub fn with_fakeip(mut self, fakeip: &'a [String]) -> Self {
-        self.fakeip = fakeip;
-        self
-    }
-
-    pub fn with_lan_ipv6(mut self, lan_ipv6: &'a [String]) -> Self {
-        self.lan_ipv6 = lan_ipv6;
-        self
-    }
-
-    pub fn with_dns_bypass_gids(mut self, dns_bypass_gids: &'a [u32]) -> Self {
-        self.dns_bypass_gids = dns_bypass_gids;
-        self
-    }
-
-    pub fn with_clash_api_port(mut self, clash_api_port: Option<u16>) -> Self {
-        self.clash_api_port = clash_api_port;
+    pub fn with_assets(mut self, assets: &'a ResolvedNetworkAssets) -> Self {
+        self.assets = Some(assets);
         self
     }
 
@@ -73,16 +54,16 @@ impl<'a> NftablesManager<'a> {
         )
     }
 
-    /// Generates the complete nftables configuration based on network settings.
+    /// Generates the complete nftables configuration based on network settings and resolved assets.
     pub fn generate_ruleset(&self) -> String {
         let tproxy_port = self.settings.tproxy_port;
-        let dns_port = self.settings.dns_port;
         let fwmark = self.settings.fwmark;
-        let routing_mark = self.settings.routing_mark;
-        let lan_cidrs = self.lan_cidrs().join(",\n            ");
+        let lan_cidrs = self.lan_ipv4_cidrs().join(",\n            ");
         let lan_ipv6_cidrs = self.lan_ipv6_cidrs().join(",\n            ");
         let docker_match = self.docker_source_match();
-        let sets = self.build_optional_sets(&lan_ipv6_cidrs);
+        let fakeip = self.fakeip_ipv4();
+        let cnip = self.cnip_cidrs();
+        let sets = self.build_optional_sets(&lan_ipv6_cidrs, fakeip, cnip);
 
         let proto_match = match (self.settings.tcp, self.settings.udp) {
             (true, true) => Some("meta l4proto { tcp, udp }"),
@@ -95,18 +76,18 @@ impl<'a> NftablesManager<'a> {
             _ => " th dport @proxy_ports",
         };
         let fakeip_prerouting_line = match proto_match {
-            Some(proto) if !self.fakeip.is_empty() => format!(
+            Some(proto) if !fakeip.is_empty() => format!(
                 "\n        ip daddr @fakeip_ipv4 {proto} tproxy ip to :{tproxy_port} meta mark set {fwmark} accept"
             ),
             _ => String::new(),
         };
         let fakeip_output_line = match proto_match {
-            Some(proto) if !self.fakeip.is_empty() => {
+            Some(proto) if !fakeip.is_empty() => {
                 format!("\n        ip daddr @fakeip_ipv4 {proto} meta mark set {fwmark} accept")
             }
             _ => String::new(),
         };
-        let cnip_line = if self.cnip.is_empty() {
+        let cnip_line = if cnip.is_empty() {
             String::new()
         } else {
             "\n        ip daddr @cnip return".to_string()
@@ -131,24 +112,16 @@ impl<'a> NftablesManager<'a> {
             _ => "return".to_string(),
         };
 
-        let (dns_prerouting_extra, dns_prerouting_body) =
-            self.build_dns_prerouting(dns_port, fwmark, routing_mark, &docker_match);
-        let dns_output_body = self.build_dns_output(dns_port, fwmark, routing_mark);
-        let (tproxy_prerouting_extra, tproxy_prerouting_body) = self.build_tproxy_prerouting(
-            fwmark,
-            routing_mark,
+        let (dns_helper_chain, dns_prerouting_body) = self.build_dns_prerouting(&docker_match);
+        let dns_output_body = self.build_dns_output();
+        let (tproxy_helper_chain, tproxy_prerouting_body) = self.build_tproxy_prerouting(
             &docker_match,
             &fakeip_prerouting_line,
             &cnip_line,
             &capture_prerouting_rule,
         );
-        let tproxy_output_body = self.build_tproxy_output(
-            fwmark,
-            routing_mark,
-            &fakeip_output_line,
-            &cnip_line,
-            &capture_output_rule,
-        );
+        let tproxy_output_body =
+            self.build_tproxy_output(&fakeip_output_line, &cnip_line, &capture_output_rule);
         let input_protect_body = self.build_input_protect(&docker_match);
 
         format!(
@@ -184,7 +157,7 @@ impl<'a> NftablesManager<'a> {
         }}
     }}
 
-{sets}{dns_prerouting_extra}    chain dns_prerouting {{
+{sets}{dns_helper_chain}    chain dns_prerouting {{
         type nat hook prerouting priority -110; policy accept;
 {dns_prerouting_body}
     }}
@@ -194,7 +167,7 @@ impl<'a> NftablesManager<'a> {
 {dns_output_body}
     }}
 
-{tproxy_prerouting_extra}    chain tproxy_prerouting {{
+{tproxy_helper_chain}    chain tproxy_prerouting {{
         type filter hook prerouting priority mangle - 10; policy accept;
 {tproxy_prerouting_body}
     }}
@@ -219,7 +192,12 @@ impl<'a> NftablesManager<'a> {
         )
     }
 
-    fn build_optional_sets(&self, lan_ipv6_cidrs: &str) -> String {
+    fn build_optional_sets(
+        &self,
+        lan_ipv6_cidrs: &str,
+        fakeip: &[String],
+        cnip: &[String],
+    ) -> String {
         let mut out = String::new();
         if self.settings.lan {
             out.push_str(&format_interval_set(
@@ -253,28 +231,23 @@ impl<'a> NftablesManager<'a> {
 "#
             ));
         }
-        if !self.fakeip.is_empty() {
-            let elements = self.fakeip.join(",\n            ");
+        if !fakeip.is_empty() {
+            let elements = fakeip.join(",\n            ");
             out.push_str(&format_interval_set("fakeip_ipv4", "ipv4_addr", &elements));
         }
-        if !self.cnip.is_empty() {
-            let elements = self.cnip.join(",\n            ");
+        if !cnip.is_empty() {
+            let elements = cnip.join(",\n            ");
             out.push_str(&format_interval_set("cnip", "ipv4_addr", &elements));
         }
         out
     }
 
-    fn build_dns_prerouting(
-        &self,
-        dns_port: u16,
-        fwmark: u32,
-        routing_mark: u32,
-        docker_match: &str,
-    ) -> (String, String) {
+    fn build_dns_prerouting(&self, docker_match: &str) -> (String, String) {
         if !self.settings.lan && !self.settings.docker {
             return (String::new(), "        return".to_string());
         }
-        let extra = format!(
+        let dns_port = self.settings.dns_port;
+        let helper_chain = format!(
             r#"    chain dns_prerouting_redirect {{
         meta l4proto {{ tcp, udp }} th dport 53 redirect to :{dns_port}
     }}
@@ -282,8 +255,8 @@ impl<'a> NftablesManager<'a> {
 "#
         );
         let mut lines = vec![
-            format!("        meta mark {routing_mark} return"),
-            format!("        meta mark {fwmark} return"),
+            format!("        meta mark {} return", self.settings.routing_mark),
+            format!("        meta mark {} return", self.settings.fwmark),
         ];
         if self.settings.docker {
             lines.push(format!(
@@ -295,20 +268,20 @@ impl<'a> NftablesManager<'a> {
             lines.push("        ip6 saddr @lan_ipv6 goto dns_prerouting_redirect".to_string());
         }
         lines.push("        return".to_string());
-        (extra, lines.join("\n"))
+        (helper_chain, lines.join("\n"))
     }
 
-    fn build_dns_output(&self, dns_port: u16, fwmark: u32, routing_mark: u32) -> String {
+    fn build_dns_output(&self) -> String {
         if !self.settings.local {
             return "        return".to_string();
         }
         let mut lines = vec![
-            format!("        meta mark {routing_mark} return"),
-            format!("        meta mark {fwmark} return"),
+            format!("        meta mark {} return", self.settings.routing_mark),
+            format!("        meta mark {} return", self.settings.fwmark),
         ];
-        if !self.dns_bypass_gids.is_empty() {
-            let gids = self
-                .dns_bypass_gids
+        let bypass_gids = self.dns_bypass_gids();
+        if !bypass_gids.is_empty() {
+            let gids = bypass_gids
                 .iter()
                 .map(|g| g.to_string())
                 .collect::<Vec<_>>()
@@ -316,15 +289,14 @@ impl<'a> NftablesManager<'a> {
             lines.push(format!("        meta skgid {{ {gids} }} return"));
         }
         lines.push(format!(
-            "        meta l4proto {{ tcp, udp }} th dport 53 redirect to :{dns_port}"
+            "        meta l4proto {{ tcp, udp }} th dport 53 redirect to :{}",
+            self.settings.dns_port
         ));
         lines.join("\n")
     }
 
     fn build_tproxy_prerouting(
         &self,
-        fwmark: u32,
-        routing_mark: u32,
         docker_match: &str,
         fakeip_line: &str,
         cnip_line: &str,
@@ -333,7 +305,7 @@ impl<'a> NftablesManager<'a> {
         if !self.settings.lan && !self.settings.docker {
             return (String::new(), "        return".to_string());
         }
-        let extra = format!(
+        let helper_chain = format!(
             r#"    chain tproxy_prerouting_capture {{
         meta l4proto {{ tcp, udp }} th dport 53 return{fakeip_line}
         ip daddr @reserved_ipv4 return{cnip_line}
@@ -344,8 +316,8 @@ impl<'a> NftablesManager<'a> {
         );
         let mut lines = vec![
             "        meta nfproto ipv6 return".to_string(),
-            format!("        meta mark {routing_mark} return"),
-            format!("        meta mark {fwmark} return"),
+            format!("        meta mark {} return", self.settings.routing_mark),
+            format!("        meta mark {} return", self.settings.fwmark),
         ];
         if self.settings.docker {
             lines.push(format!(
@@ -356,13 +328,11 @@ impl<'a> NftablesManager<'a> {
             lines.push("        ip saddr @lan_ipv4 goto tproxy_prerouting_capture".to_string());
         }
         lines.push("        return".to_string());
-        (extra, lines.join("\n"))
+        (helper_chain, lines.join("\n"))
     }
 
     fn build_tproxy_output(
         &self,
-        fwmark: u32,
-        routing_mark: u32,
         fakeip_line: &str,
         cnip_line: &str,
         capture_rule: &str,
@@ -372,13 +342,11 @@ impl<'a> NftablesManager<'a> {
         }
         let mut lines = vec![
             "        meta nfproto ipv6 return".to_string(),
-            format!("        meta mark {routing_mark} return"),
-            format!("        meta mark {fwmark} return"),
+            format!("        meta mark {} return", self.settings.routing_mark),
+            format!("        meta mark {} return", self.settings.fwmark),
         ];
-        for raw in &self.settings.bypass_marks {
-            if let Ok(parsed) = parse_mark_match(raw) {
-                lines.push(format!("        {} return", parsed.to_nft_expr()));
-            }
+        for mark in &self.settings.bypass_marks {
+            lines.push(format!("        {} return", format_mark_match(*mark)));
         }
         lines.push(format!(
             "        meta l4proto {{ tcp, udp }} th dport 53 return{fakeip_line}"
@@ -414,7 +382,7 @@ impl<'a> NftablesManager<'a> {
             self.settings.tproxy_port,
             self.settings.dns_port,
         ];
-        if let Some(api_port) = self.clash_api_port {
+        if let Some(api_port) = self.assets.and_then(|a| a.hints.clash_api_port) {
             ports.push(api_port);
         }
         ports.sort_unstable();
@@ -430,22 +398,51 @@ impl<'a> NftablesManager<'a> {
         }
     }
 
-    fn lan_cidrs(&self) -> Vec<String> {
-        if self.settings.lan_cidrs.is_empty() {
-            fallback_lan_cidrs()
-        } else {
+    fn lan_ipv4_cidrs(&self) -> Vec<String> {
+        if let Some(assets) = self.assets
+            && !assets.lan_ipv4.is_empty()
+        {
+            assets.lan_ipv4.clone()
+        } else if !self.settings.lan_cidrs.is_empty() {
             self.settings.lan_cidrs.clone()
+        } else {
+            fallback_lan_cidrs()
         }
     }
 
     fn lan_ipv6_cidrs(&self) -> Vec<String> {
-        if !self.lan_ipv6.is_empty() {
-            self.lan_ipv6.to_vec()
+        if let Some(assets) = self.assets
+            && !assets.lan_ipv6.is_empty()
+        {
+            assets.lan_ipv6.clone()
         } else if !self.settings.lan_ipv6_cidrs.is_empty() {
-            self.settings.lan_ipv6_cidrs.clone()
+            let mut out = baseline_lan_ipv6_cidrs();
+            for cidr in &self.settings.lan_ipv6_cidrs {
+                let trimmed = cidr.trim();
+                if !out.iter().any(|existing| existing == trimmed) {
+                    out.push(trimmed.to_string());
+                }
+            }
+            out
         } else {
             baseline_lan_ipv6_cidrs()
         }
+    }
+
+    fn fakeip_ipv4(&self) -> &[String] {
+        self.assets
+            .map(|a| a.hints.fakeip_ipv4.as_slice())
+            .unwrap_or(&[])
+    }
+
+    fn cnip_cidrs(&self) -> &[String] {
+        self.assets.map(|a| a.cnip.as_slice()).unwrap_or(&[])
+    }
+
+    fn dns_bypass_gids(&self) -> &[u32] {
+        self.assets
+            .map(|a| a.dns_bypass_gids.as_slice())
+            .unwrap_or(&[])
     }
 
     /// Atomically replaces `table inet canto` via a single `nft -f -` transaction.
@@ -519,6 +516,13 @@ impl<'a> NftablesManager<'a> {
             debug!("Skipping nftables cleanup on non-Linux OS");
             Ok(())
         }
+    }
+}
+
+fn format_mark_match(mark: MarkMatch) -> String {
+    match mark.mask {
+        Some(mask) => format!("meta mark & {mask:#x} == {:#x}", mark.value),
+        None => format!("meta mark {:#x}", mark.value),
     }
 }
 

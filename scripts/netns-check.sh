@@ -210,16 +210,20 @@ setup_netns() {
     ip netns exec "$NS_LAN" bash -c "
         ip link set lo up
         ip addr add ${LAN_HOST}/24 dev veth-lan
+        ip -6 addr add fd00:100::2/64 dev veth-lan nodad
         ip link set veth-lan up
         ip route add default via ${LAN_GW}
+        ip -6 route add default via fd00:100::1
     "
     ip netns exec "$NS_GW" bash -c "
         ip link set lo up
         ip addr add ${LAN_GW}/24 dev veth-lan-gw
+        ip -6 addr add fd00:100::1/64 dev veth-lan-gw nodad
         ip link set veth-lan-gw up
         ip addr add ${WAN_GW}/24 dev veth-wan-gw
         ip link set veth-wan-gw up
         ip route add default via ${WAN_HOST}
+        sysctl -qw net.ipv4.conf.all.src_valid_mark=1
     "
     ip netns exec "$NS_WAN" bash -c "
         ip link set lo up
@@ -245,13 +249,15 @@ NFT
 
 source_json() {
     local level="$1"
+    local fakeip_cidr="${2:-198.18.0.0/16}"
+    local clash_port="${3:-9090}"
     cat <<JSON
 {
   "log": { "level": "${level}", "timestamp": true },
   "dns": {
     "servers": [
       { "tag": "dns_direct", "type": "udp", "server": "223.5.5.5" },
-      { "tag": "dns_fakeip", "type": "fakeip", "inet4_range": "198.18.0.0/16", "inet6_range": "fc00::/64" }
+      { "tag": "dns_fakeip", "type": "fakeip", "inet4_range": "${fakeip_cidr}", "inet6_range": "fc00::/64" }
     ],
     "rules": [
       { "query_type": ["A", "AAAA"], "server": "dns_fakeip" }
@@ -260,7 +266,7 @@ source_json() {
   },
   "experimental": {
     "clash_api": {
-      "external_controller": "0.0.0.0:9090"
+      "external_controller": "0.0.0.0:${clash_port}"
     }
   },
   "outbounds": [{ "type": "direct", "tag": "direct" }],
@@ -283,9 +289,39 @@ source_json() {
 JSON
 }
 
+write_test_hosts() {
+    printf '192.168.100.42 canto-local.test\n' >"$WORKDIR/test.hosts"
+}
+
+query_dns_a() {
+    local server="$1"
+    local domain="$2"
+    local expected_ip="$3"
+    ip netns exec "$NS_LAN" python3 - "$server" "$domain" "$expected_ip" <<'PY'
+import ipaddress, socket, struct, sys
+
+server, domain, expected = sys.argv[1], sys.argv[2], sys.argv[3]
+family = socket.AF_INET6 if ":" in server else socket.AF_INET
+query = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0)
+for label in domain.split("."):
+    raw = label.encode("ascii")
+    query += bytes([len(raw)]) + raw
+query += b"\x00" + struct.pack("!HH", 1, 1)
+
+sock = socket.socket(family, socket.SOCK_DGRAM)
+sock.settimeout(3.0)
+sock.sendto(query, (server, 53))
+resp, _ = sock.recvfrom(512)
+ancount = struct.unpack("!H", resp[6:8])[0]
+if ancount < 1 or ipaddress.IPv4Address(expected).packed not in resp:
+    raise SystemExit(f"unexpected DNS response from {server}: ancount={ancount} resp={resp.hex()}")
+PY
+}
+
 write_canto_toml() {
     local extra="$1"
     mkdir -p "$WORKDIR/run"
+    write_test_hosts
     cat >"$WORKDIR/canto.toml" <<EOF
 [canto]
 work_dir = "$WORKDIR/run"
@@ -294,6 +330,7 @@ work_dir = "$WORKDIR/run"
 binary = "$SING_BOX"
 source = "$WORKDIR/source.json"
 config_path = "$WORKDIR/run/config.json"
+hosts_paths = ["$WORKDIR/test.hosts"]
 
 [network]
 enabled = true
@@ -320,6 +357,7 @@ write_file_source_config() {
 
 write_url_source_config() {
     mkdir -p "$WORKDIR/http" "$WORKDIR/run"
+    write_test_hosts
     source_json info >"$WORKDIR/http/source.json"
     write_cn_ip
     cat >"$WORKDIR/canto.toml" <<EOF
@@ -331,6 +369,7 @@ binary = "$SING_BOX"
 source = "http://127.0.0.1:${SOURCE_HTTP_PORT}/source.json"
 config_path = "$WORKDIR/run/config.json"
 refresh_interval_secs = ${REFRESH_SECS}
+hosts_paths = ["$WORKDIR/test.hosts"]
 
 [network]
 enabled = true
@@ -520,6 +559,16 @@ if ! grep -q "^1000:" <<<"$ip_rules"; then
 fi
 pass "nft sets, dns chains, clash_api protect, and ip rule pref 999/1000 present"
 
+if ! query_dns_a "1.1.1.1" "canto-local.test" "192.168.100.42"; then
+    sed -n '1,160p' "$WORKDIR/canto.log" >&2 || true
+    fail "IPv4 DNS hijack + canto-hosts resolution failed"
+fi
+if ! query_dns_a "fd00:100::1" "canto-local.test" "192.168.100.42"; then
+    sed -n '1,160p' "$WORKDIR/canto.log" >&2 || true
+    fail "IPv6 DNS hijack + canto-hosts resolution failed"
+fi
+pass "IPv4 and IPv6 DNS hijacked and resolved via canto-hosts"
+
 if ip netns exec "$NS_LAN" curl -fsS -m 3 "http://${WAN_FAKEIP}:8000/" >/dev/null 2>&1; then
     fail "LAN reached FakeIP :8000 via masquerade; expected capture into sing-box reject"
 fi
@@ -578,7 +627,7 @@ if [[ ! -f "$WORKDIR/run/source-cache.json" ]]; then
 fi
 pass "last-good source cache written"
 
-source_json warn >"$WORKDIR/http/source.json"
+source_json warn "198.19.0.0/16" "9091" >"$WORKDIR/http/source.json"
 if ! wait_for_log "Source refresh applied; restarting sing-box"; then
     sed -n '1,160p' "$WORKDIR/canto.log" >&2 || true
     fail "URL refresh did not restart sing-box"
@@ -589,7 +638,42 @@ fi
 if ! wait_for_ready; then
     fail "sing-box did not become ready after refresh restart"
 fi
-pass "refresh restarts sing-box without tearing down nft"
+nft_refreshed="$(ip netns exec "$NS_GW" nft list table inet canto)"
+if ! grep -q "198.19.0.0/16" <<<"$nft_refreshed"; then
+    printf '%s\n' "$nft_refreshed" >&2
+    fail "URL refresh did not update fakeip_ipv4 to 198.19.0.0/16"
+fi
+if ! grep -q "9091" <<<"$nft_refreshed"; then
+    printf '%s\n' "$nft_refreshed" >&2
+    fail "URL refresh did not update input_protect for clash_api port 9091"
+fi
+if ip netns exec "$NS_WAN" curl -fsS -m 3 "http://${WAN_GW}:9091/" >/dev/null 2>&1; then
+    fail "WAN was able to connect to refreshed clash_api port 9091"
+fi
+pass "refresh restarts sing-box and atomically refreshes fakeip/clash_api nft rules"
+
+sb_pid_before="$(pgrep -P "$CANTO_PID" | head -n1 || true)"
+[[ -n "$sb_pid_before" ]] || fail "could not determine sing-box child PID before SIGHUP"
+printf '%s\n9.9.9.20/32\n' "${WAN_CN}/32" >"$WORKDIR/run/cn_ip.txt"
+kill -HUP "$CANTO_PID"
+cnip_refreshed=0
+cnip_set=""
+for _ in $(seq 1 20); do
+    cnip_set="$(ip netns exec "$NS_GW" nft list set inet canto cnip)"
+    if grep -q "9.9.9.20" <<<"$cnip_set"; then
+        cnip_refreshed=1
+        break
+    fi
+    sleep 0.25
+done
+if [[ "$cnip_refreshed" -ne 1 ]]; then
+    printf '%s\n' "$cnip_set" >&2
+    sed -n '1,160p' "$WORKDIR/canto.log" >&2 || true
+    fail "SIGHUP did not refresh @cnip with 9.9.9.20"
+fi
+sb_pid_after="$(pgrep -P "$CANTO_PID" | head -n1 || true)"
+[[ "$sb_pid_before" == "$sb_pid_after" ]] || fail "SIGHUP unexpectedly restarted sing-box ($sb_pid_before -> $sb_pid_after)"
+pass "SIGHUP refreshed @cnip without restarting sing-box"
 
 stop_source_http
 if ! wait_for_log "Source refresh kept the current configuration"; then

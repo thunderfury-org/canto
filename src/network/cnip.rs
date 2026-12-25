@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
 use crate::config::SourceFetcher;
+use crate::config::cidr::is_ipv4_cidr;
 use crate::error::{CantoError, Result};
-use crate::network::lan::is_ipv4_cidr;
 
 pub const CN_IP_FILE: &str = "cn_ip.txt";
 pub const DEFAULT_CN_IP_URL: &str =
@@ -75,9 +75,8 @@ pub async fn load_cn_ip(work_dir: &Path, fetcher: &impl SourceFetcher) -> Result
     update_cn_ip(work_dir, fetcher).await
 }
 
-/// Fetches the upstream CN IP list, validates it, and atomically replaces `work_dir/cn_ip.txt`.
-pub async fn update_cn_ip(work_dir: &Path, fetcher: &impl SourceFetcher) -> Result<Vec<String>> {
-    let path = cn_ip_path(work_dir);
+/// Fetches and validates the upstream CN IP list without modifying disk state.
+pub async fn fetch_cn_ip(fetcher: &impl SourceFetcher) -> Result<(String, Vec<String>)> {
     info!("Downloading CN IP list from {DEFAULT_CN_IP_URL}");
     let body = fetcher.fetch(DEFAULT_CN_IP_URL).await.map_err(|e| {
         CantoError::Config(format!(
@@ -90,12 +89,19 @@ pub async fn update_cn_ip(work_dir: &Path, fetcher: &impl SourceFetcher) -> Resu
         )));
     }
     let cidrs = parse_cn_ip_text(&body)?;
+    Ok((body, cidrs))
+}
+
+/// Fetches the upstream CN IP list, validates it, and atomically replaces `work_dir/cn_ip.txt`.
+pub async fn update_cn_ip(work_dir: &Path, fetcher: &impl SourceFetcher) -> Result<Vec<String>> {
+    let path = cn_ip_path(work_dir);
+    let (body, cidrs) = fetch_cn_ip(fetcher).await?;
     write_cn_ip_file(&path, &body)?;
     info!("Wrote {} CN CIDRs to {}", cidrs.len(), path.display());
     Ok(cidrs)
 }
 
-fn write_cn_ip_file(path: &Path, body: &str) -> Result<()> {
+pub fn write_cn_ip_file(path: &Path, body: &str) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {

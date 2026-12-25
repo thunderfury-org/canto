@@ -56,7 +56,16 @@ fn test_validates_extended_network_fields() {
             "fe80::/10".to_string(),
             "2408:8266:e3a:13a0::/64".to_string(),
         ],
-        bypass_marks: vec!["0x80000/0xff0000".to_string(), "42".to_string()],
+        bypass_marks: vec![
+            MarkMatch {
+                value: 0x80000,
+                mask: Some(0xff0000),
+            },
+            MarkMatch {
+                value: 42,
+                mask: None,
+            },
+        ],
         dns_bypass_gids: vec![453],
         cn_ip_refresh_interval_secs: 604800,
         ..NetworkSettings::default()
@@ -109,7 +118,10 @@ fn test_validates_extended_network_fields() {
     );
     network.lan_ipv6_cidrs = Vec::new();
 
-    network.bypass_marks = vec!["0x80000/0".to_string()];
+    network.bypass_marks = vec![MarkMatch {
+        value: 0x80000,
+        mask: Some(0),
+    }];
     assert!(
         network
             .validate()
@@ -117,23 +129,47 @@ fn test_validates_extended_network_fields() {
             .to_string()
             .contains("must not be zero")
     );
+    network.bypass_marks = vec![MarkMatch {
+        value: 0x80000,
+        mask: Some(0xf000),
+    }];
+    assert!(
+        network
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("outside mask")
+    );
 }
 
 #[test]
-fn test_parse_mark_match_formats() {
+fn test_parse_mark_match_formats_and_serde_roundtrip() {
     let masked = parse_mark_match("0x80000/0xff0000").unwrap();
     assert_eq!(masked.value, 0x80000);
     assert_eq!(masked.mask, Some(0xff0000));
-    assert_eq!(masked.to_nft_expr(), "meta mark & 0xff0000 == 0x80000");
+    assert_eq!(masked.to_string(), "0x80000/0xff0000");
 
     let exact = parse_mark_match("256").unwrap();
     assert_eq!(exact.value, 256);
     assert_eq!(exact.mask, None);
-    assert_eq!(exact.to_nft_expr(), "meta mark 0x100");
+    assert_eq!(exact.to_string(), "0x100");
 
+    #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+    struct MarksWrapper {
+        bypass_marks: Vec<MarkMatch>,
+    }
+    let serialized = toml::to_string(&MarksWrapper {
+        bypass_marks: vec![masked, exact],
+    })
+    .unwrap();
+    let parsed: MarksWrapper = toml::from_str(&serialized).unwrap();
+    assert_eq!(parsed.bypass_marks, vec![masked, exact]);
+
+    assert!(toml::from_str::<MarksWrapper>(r#"bypass_marks = ["0x80000/0xf000"]"#).is_err());
     assert!(parse_mark_match("").is_err());
     assert!(parse_mark_match("not-a-mark").is_err());
     assert!(parse_mark_match("0x1/0x0").is_err());
+    assert!(parse_mark_match("0x80000/0xf000").is_err());
     assert!(parse_mark_match("0x1/bad").is_err());
 }
 
@@ -242,7 +278,13 @@ ports = [80, 443, 8080]
     assert!(settings.network.docker);
     assert_eq!(settings.network.docker_cidrs, vec!["172.17.0.0/16"]);
     assert_eq!(settings.network.lan_ipv6_cidrs, vec!["fe80::/10"]);
-    assert_eq!(settings.network.bypass_marks, vec!["0x80000/0xff0000"]);
+    assert_eq!(
+        settings.network.bypass_marks,
+        vec![MarkMatch {
+            value: 0x80000,
+            mask: Some(0xff0000),
+        }]
+    );
     assert_eq!(settings.network.dns_bypass_gids, vec![453]);
     assert_eq!(settings.network.cn_ip_refresh_interval_secs, 0);
     assert_eq!(settings.network.rule_priority, 1200);

@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
 use crate::config::overlay::{
-    OverlayOptions, apply_runtime_overlay_with_options, load_source, write_runtime_config,
+    OverlayOptions, RuntimeNetworkHints, apply_runtime_overlay, extract_runtime_network_hints,
+    load_source, write_runtime_config,
 };
 use crate::config::settings::{NetworkSettings, Settings};
 use crate::config::source::{
@@ -77,11 +78,6 @@ where
         }
     }
 
-    pub fn with_overlay_options(mut self, options: OverlayOptions) -> Self {
-        self.overlay_options = options;
-        self
-    }
-
     pub fn locator(&self) -> &SourceLocator {
         &self.locator
     }
@@ -124,8 +120,7 @@ where
         fs::create_dir_all(&self.work_dir)?;
         info!("Loading source config from {}", self.locator);
         let raw = self.obtain_raw_source().await?;
-        let overlayed =
-            apply_runtime_overlay_with_options(raw.clone(), &self.network, &self.overlay_options)?;
+        let overlayed = apply_runtime_overlay(raw.clone(), &self.network, &self.overlay_options)?;
 
         let next = self.runtime_path.with_extension("json.next");
         write_runtime_config(&overlayed, &next)?;
@@ -160,6 +155,18 @@ where
     /// Returns `Ok(RefreshOutcome::Apply)` if configuration changed and was atomically applied,
     /// or `Ok(RefreshOutcome::KeepCurrent)` if unchanged or failed.
     pub async fn refresh(&self) -> Result<RefreshOutcome> {
+        self.refresh_with(|_| Ok(())).await
+    }
+
+    /// Refreshes source at runtime, invoking `on_before_commit` after staging and validation
+    /// but BEFORE atomically replacing `runtime_path` or updating `source-cache.json`.
+    ///
+    /// If `on_before_commit` fails (for example, `nft -f -` fails), staging is removed and
+    /// `RefreshOutcome::KeepCurrent` is returned so config and nft rules never drift out of sync.
+    pub async fn refresh_with<H>(&self, on_before_commit: H) -> Result<RefreshOutcome>
+    where
+        H: FnOnce(RuntimeNetworkHints) -> Result<()>,
+    {
         let SourceLocator::Url(url) = &self.locator else {
             return Ok(RefreshOutcome::KeepCurrent);
         };
@@ -182,18 +189,15 @@ where
             }
         };
 
-        let overlayed = match apply_runtime_overlay_with_options(
-            raw.clone(),
-            &self.network,
-            &self.overlay_options,
-        ) {
-            Ok(val) => val,
-            Err(e) => {
-                warn!("Source refresh overlay failed: {e}; keeping current config");
-                info!("Source refresh kept the current configuration");
-                return Ok(RefreshOutcome::KeepCurrent);
-            }
-        };
+        let overlayed =
+            match apply_runtime_overlay(raw.clone(), &self.network, &self.overlay_options) {
+                Ok(val) => val,
+                Err(e) => {
+                    warn!("Source refresh overlay failed: {e}; keeping current config");
+                    info!("Source refresh kept the current configuration");
+                    return Ok(RefreshOutcome::KeepCurrent);
+                }
+            };
 
         if let Some(current) = self.read_current_runtime_json()
             && current == overlayed
@@ -212,6 +216,14 @@ where
 
         if let Err(e) = self.validator.validate_config(&next) {
             warn!("Refreshed config failed validation: {e}; keeping current config");
+            let _ = fs::remove_file(&next);
+            info!("Source refresh kept the current configuration");
+            return Ok(RefreshOutcome::KeepCurrent);
+        }
+
+        let next_hints = extract_runtime_network_hints(&overlayed);
+        if let Err(e) = on_before_commit(next_hints) {
+            warn!("Pre-commit network refresh failed: {e}; keeping current config");
             let _ = fs::remove_file(&next);
             info!("Source refresh kept the current configuration");
             return Ok(RefreshOutcome::KeepCurrent);
@@ -236,8 +248,7 @@ where
     pub async fn export_overlay(&self, output: Option<&Path>) -> Result<PathBuf> {
         let out_path = output.unwrap_or(&self.runtime_path);
         let raw = self.obtain_raw_source().await?;
-        let overlayed =
-            apply_runtime_overlay_with_options(raw, &self.network, &self.overlay_options)?;
+        let overlayed = apply_runtime_overlay(raw, &self.network, &self.overlay_options)?;
         write_runtime_config(&overlayed, out_path)?;
         Ok(out_path.to_path_buf())
     }
@@ -440,6 +451,63 @@ mod tests {
         let current: Value =
             serde_json::from_str(&fs::read_to_string(&runtime_path).unwrap()).unwrap();
         assert_eq!(current["outbounds"][0]["tag"], "v2");
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn test_refresh_with_keeps_current_and_cleans_staging_on_pre_commit_error() {
+        let dir = temp_test_dir("pre_commit_fail");
+        let url = "https://config.example/source.json";
+        let initial_payload = r#"{"inbounds":[{"type":"tun","tag":"tun-in"}],"outbounds":[{"tag":"v1","type":"direct"}]}"#;
+        let updated_payload = r#"{"inbounds":[{"type":"tun","tag":"tun-in"}],"outbounds":[{"tag":"v2","type":"direct"}],"experimental":{"clash_api":{"external_controller":"0.0.0.0:9091"}}}"#;
+
+        let fetcher = FakeFetcher {
+            responses: HashMap::from([(url.to_string(), Ok(initial_payload.to_string()))]),
+        };
+        let runtime_path = dir.join("config.json");
+        let locator = SourceLocator::parse(url).unwrap();
+
+        let engine = RuntimeConfigEngine::new(
+            locator.clone(),
+            NetworkSettings::default(),
+            dir.clone(),
+            runtime_path.clone(),
+            fetcher,
+            crate::config::validator::NoopValidator,
+        );
+        engine.prepare_initial().await.unwrap();
+
+        let fetcher_updated = FakeFetcher {
+            responses: HashMap::from([(url.to_string(), Ok(updated_payload.to_string()))]),
+        };
+        let engine_refresh = RuntimeConfigEngine::new(
+            locator,
+            NetworkSettings::default(),
+            dir.clone(),
+            runtime_path.clone(),
+            fetcher_updated,
+            crate::config::validator::NoopValidator,
+        );
+
+        let outcome = engine_refresh
+            .refresh_with(|hints| {
+                assert_eq!(hints.clash_api_port, Some(9091));
+                Err(CantoError::Network("nft transaction failed".to_string()))
+            })
+            .await
+            .unwrap();
+        assert!(matches!(outcome, RefreshOutcome::KeepCurrent));
+        assert!(!dir.join("config.json.next").exists());
+
+        let current: Value =
+            serde_json::from_str(&fs::read_to_string(&runtime_path).unwrap()).unwrap();
+        assert_eq!(current["outbounds"][0]["tag"], "v1");
+
+        let cached: Value =
+            serde_json::from_str(&fs::read_to_string(engine_refresh.cache_path()).unwrap())
+                .unwrap();
+        assert_eq!(cached["outbounds"][0]["tag"], "v1");
 
         fs::remove_dir_all(&dir).ok();
     }

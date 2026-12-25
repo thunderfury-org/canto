@@ -11,8 +11,9 @@ use canto::config::{
 };
 use canto::error::{CantoError, Result};
 use canto::network::{
-    NetworkGuard, check_fw4_syn_flood_warning, cn_ip_path, read_cn_ip_file,
+    NetworkGuard, check_fw4_syn_flood_warning, cn_ip_path, fetch_cn_ip, read_cn_ip_file,
     resolve_dns_bypass_gids, resolve_lan_cidrs, resolve_lan_ipv6_cidrs, update_cn_ip,
+    write_cn_ip_file,
 };
 use canto::supervisor::{ProcessSupervisor, SupervisorTick, TickAction};
 
@@ -138,18 +139,20 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
     }
 
     let supervisor_fut = async {
-        if source_interval.is_some() || cnip_interval.is_some() {
-            supervisor
-                .run_supervised_with_schedule(source_interval, cnip_interval, async |tick| {
-                    match tick {
-                        SupervisorTick::SourceRefresh => match config_engine.refresh().await {
-                            Ok(canto::config::RefreshOutcome::Apply { overlayed, .. }) => {
-                                let next_hints = extract_runtime_network_hints(&overlayed);
-                                if let Some(guard) = network_guard.as_mut()
-                                    && let Err(e) = guard.reload_hints(next_hints)
-                                {
-                                    warn!("Failed to reload nftables after source refresh: {e}");
+        supervisor
+            .run_supervised_with_schedule(source_interval, cnip_interval, async |tick| {
+                match tick {
+                    SupervisorTick::SourceRefresh => {
+                        match config_engine
+                            .refresh_with(|next_hints| {
+                                if let Some(guard) = network_guard.as_mut() {
+                                    guard.refresh_hints(next_hints)?;
                                 }
+                                Ok(())
+                            })
+                            .await
+                        {
+                            Ok(canto::config::RefreshOutcome::Apply { .. }) => {
                                 TickAction::RestartSingBox
                             }
                             Ok(canto::config::RefreshOutcome::KeepCurrent) => TickAction::Continue,
@@ -157,28 +160,52 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
                                 warn!("Refresh failed: {e}");
                                 TickAction::Continue
                             }
-                        },
-                        SupervisorTick::CnIpRefresh => {
-                            match update_cn_ip(&settings.canto.work_dir, &fetcher).await {
-                                Ok(cidrs) => {
-                                    if let Some(guard) = network_guard.as_mut()
-                                        && let Err(e) = guard.reload_cnip(cidrs)
-                                    {
-                                        warn!("Failed to reload nftables after cn_ip refresh: {e}");
-                                    }
-                                }
-                                Err(e) => {
-                                    warn!("cn_ip.txt refresh failed: {e}; keeping current list");
-                                }
+                        }
+                    }
+                    SupervisorTick::CnIpRefresh => match fetch_cn_ip(&fetcher).await {
+                        Ok((body, cidrs)) => {
+                            if let Some(guard) = network_guard.as_mut()
+                                && let Err(e) = guard.refresh_cnip(cidrs)
+                            {
+                                warn!(
+                                    "Failed to refresh nftables after cn_ip fetch: {e}; keeping previous cn_ip.txt and rules"
+                                );
+                                return TickAction::Continue;
+                            }
+                            let path = cn_ip_path(&settings.canto.work_dir);
+                            if let Err(e) = write_cn_ip_file(&path, &body) {
+                                warn!("Failed to write refreshed cn_ip.txt: {e}");
                             }
                             TickAction::Continue
                         }
+                        Err(e) => {
+                            warn!("cn_ip.txt refresh failed: {e}; keeping current list");
+                            TickAction::Continue
+                        }
+                    },
+                    SupervisorTick::CnIpFileReload => {
+                        if settings.network.bypass_cn
+                            && let Some(guard) = network_guard.as_mut()
+                        {
+                            match read_cn_ip_file(&settings.canto.work_dir) {
+                                Ok(Some(cidrs)) => {
+                                    if let Err(e) = guard.refresh_cnip(cidrs) {
+                                        warn!("Failed to refresh nftables from cn_ip.txt: {e}");
+                                    }
+                                }
+                                Ok(None) => {
+                                    warn!("SIGHUP received, but cn_ip.txt is missing or unusable; keeping current @cnip");
+                                }
+                                Err(e) => {
+                                    warn!("Failed to read cn_ip.txt on SIGHUP: {e}");
+                                }
+                            }
+                        }
+                        TickAction::Continue
                     }
-                })
-                .await
-        } else {
-            supervisor.run_supervised().await
-        }
+                }
+            })
+            .await
     };
 
     let run_res = if let Some(mut task) = web_task {
@@ -390,7 +417,7 @@ async fn handle_config(cmd: ConfigCommands, settings: Settings) -> Result<()> {
         ConfigCommands::UpdateCnIp => {
             let cidrs = update_cn_ip(&settings.canto.work_dir, &HttpFetcher::default()).await?;
             info!(
-                "Updated {} with {} CN IPv4 CIDRs",
+                "Updated {} with {} CN IPv4 CIDRs; send SIGHUP to a running canto process (or restart the service) to refresh table inet canto immediately",
                 cn_ip_path(&settings.canto.work_dir).display(),
                 cidrs.len()
             );

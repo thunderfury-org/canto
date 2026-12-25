@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::{NetworkSettings, PortsFilter};
+use crate::config::{MarkMatch, NetworkSettings, PortsFilter, RuntimeNetworkHints};
 
 fn ruleset() -> String {
     NftablesManager::new(&NetworkSettings::default()).generate_ruleset()
@@ -134,11 +134,16 @@ fn test_enables_docker0_and_custom_docker_cidrs() {
 
 #[test]
 fn test_fakeip_captured_before_reserved_cnip_and_ports() {
-    let fakeip = vec!["198.18.0.0/16".to_string()];
-    let cnip = vec!["1.1.8.0/24".to_string()];
+    let assets = ResolvedNetworkAssets {
+        cnip: vec!["1.1.8.0/24".to_string()],
+        hints: RuntimeNetworkHints {
+            fakeip_ipv4: vec!["198.18.0.0/16".to_string()],
+            clash_api_port: None,
+        },
+        ..ResolvedNetworkAssets::default()
+    };
     let rules = NftablesManager::new(&NetworkSettings::default())
-        .with_fakeip(&fakeip)
-        .with_cnip(&cnip)
+        .with_assets(&assets)
         .generate_ruleset();
 
     assert!(rules.contains("set fakeip_ipv4"));
@@ -171,23 +176,38 @@ fn test_fakeip_captured_before_reserved_cnip_and_ports() {
 #[test]
 fn test_dns_bypass_gids_bypass_marks_and_clash_api_protect() {
     let settings = NetworkSettings {
-        bypass_marks: vec!["0x80000/0xff0000".to_string()],
+        bypass_marks: vec![
+            MarkMatch {
+                value: 0x80000,
+                mask: Some(0xff0000),
+            },
+            MarkMatch {
+                value: 0x100,
+                mask: None,
+            },
+        ],
         ..NetworkSettings::default()
     };
-    let gids = vec![453];
-    let lan_ipv6 = vec![
-        "fe80::/10".to_string(),
-        "fc00::/7".to_string(),
-        "2408:8266:e3a:13a0::/64".to_string(),
-    ];
+    let assets = ResolvedNetworkAssets {
+        lan_ipv6: vec![
+            "fe80::/10".to_string(),
+            "fc00::/7".to_string(),
+            "2408:8266:e3a:13a0::/64".to_string(),
+        ],
+        dns_bypass_gids: vec![453],
+        hints: RuntimeNetworkHints {
+            fakeip_ipv4: Vec::new(),
+            clash_api_port: Some(9090),
+        },
+        ..ResolvedNetworkAssets::default()
+    };
     let rules = NftablesManager::new(&settings)
-        .with_dns_bypass_gids(&gids)
-        .with_lan_ipv6(&lan_ipv6)
-        .with_clash_api_port(Some(9090))
+        .with_assets(&assets)
         .generate_ruleset();
 
     assert!(rules.contains("meta skgid { 453 } return"));
     assert!(rules.contains("meta mark & 0xff0000 == 0x80000 return"));
+    assert!(rules.contains("meta mark 0x100 return"));
     assert!(rules.contains("2408:8266:e3a:13a0::/64"));
     assert!(rules.contains("tcp dport { 1053, 7890, 7893, 9090 } reject"));
     assert!(rules.contains("udp dport { 1053, 7890, 7893, 9090 } reject"));
@@ -252,9 +272,12 @@ fn test_dump_contains_tproxy_rules() {
 
 #[test]
 fn test_includes_cnip_return_when_cidrs_present() {
-    let cidrs = vec!["1.1.8.0/24".to_string(), "9.9.9.10/32".to_string()];
+    let assets = ResolvedNetworkAssets {
+        cnip: vec!["1.1.8.0/24".to_string(), "9.9.9.10/32".to_string()],
+        ..ResolvedNetworkAssets::default()
+    };
     let rules = NftablesManager::new(&NetworkSettings::default())
-        .with_cnip(&cidrs)
+        .with_assets(&assets)
         .generate_ruleset();
     assert!(rules.contains("set cnip"));
     assert!(rules.contains("1.1.8.0/24"));

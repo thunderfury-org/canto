@@ -46,10 +46,11 @@ canto
 ├── src/network/         # 透明代理网络编排
 │   ├── mod.rs
 │   ├── cnip.rs          # cn_ip.txt 解析、下载与原子更新
-│   ├── host.rs          # sysctl 安全放宽、gid 探测、fw4 syn_flood 检查与策略路由
+│   ├── host.rs          # sysctl 安全放宽、gid 探测与 fw4 syn_flood 检查
 │   ├── lan.rs           # LAN IPv4 / IPv6 CIDR 探测
 │   ├── nftables.rs      # nftables ruleset 模板生成与单事务原子执行
-│   └── guard.rs         # RAII NetworkGuard 异常安全清理器与热重载
+│   ├── route.rs         # Linux 策略路由（pref 999 suppress_prefixlength 0 + pref 1000 table 167）
+│   └── guard.rs         # RAII NetworkGuard 异常安全清理器与原子刷新
 ├── src/supervisor/      # 子进程监督
 │   ├── mod.rs
 │   └── process.rs       # sing-box 启动、存活监督、日志分流与信号处理
@@ -123,11 +124,11 @@ FakeIP 与保护端口：
 
 `input_protect` 拒绝非允许来源访问上述端口。禁止在 tproxy 链写无条件 `iif "lo" return`，否则本机回流无法 tproxy。
 
-`lan_ipv4` 来自 `[network].lan_cidrs`（留空时自动探测 Linux `scope link`，跳过 wan/docker/tun 等接口，失败回退 RFC1918）；`lan_ipv6` 来自 `[network].lan_ipv6_cidrs`（留空时以 `fe80::/10`、`fc00::/7` 为基线叠加自动探测到的 LAN 公网 IPv6 前缀）。`docker = true` 时留空 `docker_cidrs` 默认匹配 `iifname "docker0"`，填写后按 `@docker_ipv4` 源 CIDR 匹配（避免误伤 `br-lan`）。
+`lan_ipv4` 来自 `[network].lan_cidrs`（留空时自动探测 Linux `scope link`，跳过 wan/docker/tun 等接口，失败回退 RFC1918）；`lan_ipv6` 始终包含 `fe80::/10` 与 `fc00::/7` 基线，留空 `lan_ipv6_cidrs` 时叠加自动探测到的直连 LAN 公网 IPv6 前缀（过滤 `via` 网关路由），填写时校验并叠加至基线。`docker = true` 时留空 `docker_cidrs` 默认匹配 `iifname "docker0"`，填写后按 `@docker_ipv4` 源 CIDR 匹配（避免误伤 `br-lan`）。
 
 ### 3.2 nftables 专属表设计
 * 所有规则集中在 `table inet canto`，运行时严禁修改 OpenWrt `table inet fw4`。
-* 生效与重载通过单次 `nft -f -`（`add table` + `delete table` + 重建）原子提交，消除空窗；清理时 `nft delete table inet canto`。
+* 生效与刷新通过单次 `nft -f -`（`add table` + `delete table` + 重建）原子提交，消除空窗；清理时 `nft delete table inet canto`。
 * interval 集合（`lan_ipv4`、`lan_ipv6`、`docker_ipv4`、`fakeip_ipv4`、`cnip`）均启用 `auto-merge`。
 * 启动时若 `ip_forward=0` 则写成 `1`；`rp_filter` 仅在当前值为 `1` 时放宽到 `2`（不收紧 OpenWrt 的 `0`），不全局开启 `all/route_localnet = 1`；尝试 `modprobe nft_tproxy`。
 * OpenWrt `fw4` 若启用 `synflood_protect`，由 `canto status` 与启动自检告警，并配合静态 `/usr/share/nftables.d/chain-pre/input/90-canto.nft` 声明式跳过 `syn_flood`。
@@ -204,7 +205,7 @@ canto 用 `tokio::process::Command` 启动 sing-box：
 * stderr → `tracing::warn!(target: "sing_box", ...)`
 
 ### 5.2 信号处理与优雅停机
-主循环等待子进程退出、SIGINT、SIGTERM，以及 URL 源与 `cn_ip.txt` 的独立刷新定时器。收到信号后先向 sing-box 发送 SIGTERM，超时再 SIGKILL，随后 `NetworkGuard` Drop。URL 源刷新成功只重启 sing-box（若 FakeIP 网段或 `clash_api` 端口变化则同步原子重载 nft）；`cn_ip.txt` 刷新成功仅原子重载 nft，不重启 sing-box；任一刷新失败均保留旧文件与现有运行状态。OpenWrt 上的 `procd` 交付见 `deploy/openwrt/` 与 [openwrt-gateway.md](openwrt-gateway.md)。
+主循环等待子进程退出、SIGINT、SIGTERM、SIGHUP，以及 URL 源与 `cn_ip.txt` 的独立刷新定时器。收到 SIGINT/SIGTERM 后（包括刷新拉取期间）先向 sing-box 发送 SIGTERM，超时再 SIGKILL，随后 `NetworkGuard` Drop。URL 源刷新先原子更新 nft（如有 FakeIP / `clash_api` 变化）再落盘并重启 sing-box；`cn_ip.txt` 周期刷新先原子更新 nft 再原子写盘，`SIGHUP` 从磁盘重新读取 `cn_ip.txt` 并原子更新 nft，均不重启 sing-box；任一失败均保留旧文件与现有运行状态。OpenWrt 上的 `procd` 交付见 `deploy/openwrt/` 与 [openwrt-gateway.md](openwrt-gateway.md)。
 
 ---
 
@@ -312,7 +313,7 @@ Svelte 前端在编译期嵌入二进制。发布前执行 `cd web && npm run bu
 
 ## 8. 未来演进路线（Roadmap）
 
-已完成：本地或 HTTP(S) 源配置、inbound 覆盖、#8 范围/端口/仅 TCP、URL 刷新保活（覆盖未变则不重启）、SIGINT/SIGTERM 清残留、统一 `tproxy` nft（放弃 `redirect` 入站）、`cn_ip.txt` 大陆绕过与周期原子更新、FakeIP 跨端口捕获、IPv6 LAN DNS 防泄漏与 `dnsmasq` GID 放行、网关 `canto-hosts` 与可选 `clash_api` 覆盖及 WAN 防护、单事务 `nft -f -` 原子重载、Tailscale `rule_priority` 与 `fw4` `syn_flood` 探测、OpenWrt `procd` 与静态 `90-canto.nft` 交付资产、Web Studio 生产端与网关消费 `/sub/:token`。`scripts/netns-check.sh` 在 CI 里按 sing-box 1.14 覆盖劫持、bypass、FakeIP、本机 output、`clash_api` 防护、回滚、URL 源、缓存和刷新。
+已完成：本地或 HTTP(S) 源配置、inbound 覆盖、#8 范围/端口/仅 TCP、URL 刷新保活（覆盖未变则不重启）、SIGINT/SIGTERM 清残留、统一 `tproxy` nft（放弃 `redirect` 入站）、`cn_ip.txt` 大陆绕过与周期/手动（`SIGHUP`）原子更新、FakeIP 跨端口捕获、IPv6 LAN DNS 防泄漏与 `dnsmasq` GID 放行、网关 `canto-hosts` 与可选 `clash_api` 覆盖及 WAN 防护、单事务 `nft -f -` 原子刷新、Tailscale `rule_priority`（含 `src_valid_mark=1` 兼容）与 `fw4` `syn_flood` 探测、OpenWrt `procd` 与静态 `90-canto.nft` 交付资产、Web Studio 生产端与网关消费 `/sub/:token`。`scripts/netns-check.sh` 在 CI 里按 sing-box 1.14 覆盖劫持、bypass、FakeIP、IPv4/IPv6 DNS、`canto-hosts`、本机 output、`clash_api` 防护、`SIGHUP`、回滚、URL 源、缓存和刷新。
 
 下面只列还没做的。愿景仍在 GitHub #3；下一刀开工前单独开 issue，不要在 #3 里续写。
 

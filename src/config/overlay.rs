@@ -54,7 +54,7 @@ pub fn extract_runtime_network_hints(config: &Value) -> RuntimeNetworkHints {
             }
             if let Some(range) = server.get("inet4_range").and_then(Value::as_str) {
                 let trimmed = range.trim();
-                if crate::network::lan::is_ipv4_cidr(trimmed)
+                if crate::config::cidr::is_ipv4_cidr(trimmed)
                     && !fakeip_ipv4.iter().any(|existing| existing == trimmed)
                 {
                     fakeip_ipv4.push(trimmed.to_string());
@@ -192,11 +192,7 @@ pub fn write_runtime_config(value: &Value, output_path: &Path) -> Result<()> {
 /// Overlays gateway inbounds, routing fields, local hosts DNS, and optional clash_api listener.
 ///
 /// Keeps outbounds, endpoints, log, and route分流 rules untouched.
-pub fn apply_runtime_overlay(config: Value, network: &NetworkSettings) -> Result<Value> {
-    apply_runtime_overlay_with_options(config, network, &OverlayOptions::default())
-}
-
-pub fn apply_runtime_overlay_with_options(
+pub fn apply_runtime_overlay(
     mut config: Value,
     network: &NetworkSettings,
     options: &OverlayOptions,
@@ -427,7 +423,12 @@ mod tests {
     use serde_json::json;
 
     fn overlay(source: Value) -> Value {
-        apply_runtime_overlay(source, &NetworkSettings::default()).unwrap()
+        apply_runtime_overlay(
+            source,
+            &NetworkSettings::default(),
+            &OverlayOptions::default(),
+        )
+        .unwrap()
     }
 
     fn cnip_source() -> Value {
@@ -502,6 +503,7 @@ mod tests {
         apply_runtime_overlay(
             json!({ "outbounds": [{ "tag": "直连", "type": "direct" }] }),
             &NetworkSettings::default(),
+            &OverlayOptions::default(),
         )
         .unwrap();
     }
@@ -623,7 +625,12 @@ mod tests {
         .unwrap();
 
         let source = load_source(&path).unwrap();
-        let overlayed = apply_runtime_overlay(source, &NetworkSettings::default()).unwrap();
+        let overlayed = apply_runtime_overlay(
+            source,
+            &NetworkSettings::default(),
+            &OverlayOptions::default(),
+        )
+        .unwrap();
         write_runtime_config(&overlayed, &path).unwrap();
 
         let roundtrip: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -674,7 +681,7 @@ mod tests {
         assert_eq!(rules[1]["server"], "dns_direct");
 
         // Disabled skips injection
-        let disabled = apply_runtime_overlay_with_options(
+        let disabled = apply_runtime_overlay(
             source.clone(),
             &NetworkSettings::default(),
             &OverlayOptions {
@@ -700,7 +707,7 @@ mod tests {
 
     #[test]
     fn test_clash_api_listen_override_and_validation() {
-        let config = apply_runtime_overlay_with_options(
+        let config = apply_runtime_overlay(
             json!({
                 "experimental": {
                     "clash_api": { "external_controller": "127.0.0.1:9090" }
@@ -718,7 +725,7 @@ mod tests {
             "0.0.0.0:9999"
         );
 
-        let err = apply_runtime_overlay_with_options(
+        let err = apply_runtime_overlay(
             json!({}),
             &NetworkSettings::default(),
             &OverlayOptions {

@@ -15,12 +15,31 @@ pub struct MarkMatch {
     pub mask: Option<u32>,
 }
 
-impl MarkMatch {
-    pub fn to_nft_expr(self) -> String {
+impl std::fmt::Display for MarkMatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.mask {
-            Some(mask) => format!("meta mark & {mask:#x} == {:#x}", self.value),
-            None => format!("meta mark {:#x}", self.value),
+            Some(mask) => write!(f, "{:#x}/{mask:#x}", self.value),
+            None => write!(f, "{:#x}", self.value),
         }
+    }
+}
+
+impl Serialize for MarkMatch {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for MarkMatch {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        parse_mark_match(&raw).map_err(de::Error::custom)
     }
 }
 
@@ -52,6 +71,11 @@ pub fn parse_mark_match(raw: &str) -> Result<MarkMatch> {
                     "mark mask must not be zero in network.bypass_marks: {trimmed}"
                 )));
             }
+            if (value & !parsed) != 0 {
+                return Err(CantoError::Config(format!(
+                    "mark value '{value_raw}' has bits outside mask '{m}' in network.bypass_marks: {trimmed}"
+                )));
+            }
             Some(parsed)
         }
         None => None,
@@ -59,7 +83,7 @@ pub fn parse_mark_match(raw: &str) -> Result<MarkMatch> {
     Ok(MarkMatch { value, mask })
 }
 
-fn parse_u32_mark(raw: &str) -> std::result::Result<u32, std::num::ParseIntError> {
+pub fn parse_u32_mark(raw: &str) -> std::result::Result<u32, std::num::ParseIntError> {
     if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
         u32::from_str_radix(hex, 16)
     } else {
@@ -266,7 +290,7 @@ pub struct NetworkSettings {
     #[serde(default)]
     pub docker_cidrs: Vec<String>,
     #[serde(default)]
-    pub bypass_marks: Vec<String>,
+    pub bypass_marks: Vec<MarkMatch>,
     #[serde(default)]
     pub dns_bypass_gids: Vec<u32>,
     #[serde(default = "default_cn_ip_refresh_interval_secs")]
@@ -384,24 +408,28 @@ impl NetworkSettings {
                 "network.rule_priority must be between 2 and 32765".to_string(),
             ));
         }
-        for cidr in &self.docker_cidrs {
-            if !crate::network::lan::is_ipv4_cidr(cidr.trim()) {
-                return Err(CantoError::Config(format!(
-                    "invalid IPv4 CIDR in network.docker_cidrs: {}",
-                    cidr.trim()
-                )));
-            }
+        if !self.docker_cidrs.is_empty() {
+            crate::config::cidr::validate_ipv4_cidrs(&self.docker_cidrs, "network.docker_cidrs")?;
         }
-        for cidr in &self.lan_ipv6_cidrs {
-            if !crate::network::lan::is_ipv6_cidr(cidr.trim()) {
-                return Err(CantoError::Config(format!(
-                    "invalid IPv6 CIDR in network.lan_ipv6_cidrs: {}",
-                    cidr.trim()
-                )));
-            }
+        if !self.lan_ipv6_cidrs.is_empty() {
+            crate::config::cidr::validate_ipv6_cidrs(
+                &self.lan_ipv6_cidrs,
+                "network.lan_ipv6_cidrs",
+            )?;
         }
         for mark in &self.bypass_marks {
-            parse_mark_match(mark)?;
+            if let Some(mask) = mark.mask {
+                if mask == 0 {
+                    return Err(CantoError::Config(format!(
+                        "mark mask must not be zero in network.bypass_marks: {mark}"
+                    )));
+                }
+                if (mark.value & !mask) != 0 {
+                    return Err(CantoError::Config(format!(
+                        "mark value has bits outside mask in network.bypass_marks: {mark}"
+                    )));
+                }
+            }
         }
         Ok(())
     }

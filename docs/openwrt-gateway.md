@@ -1,12 +1,12 @@
 # OpenWrt 生产网关切换与回滚指南
 
-本文面向已运行 `fw4`（nftables）的 OpenWrt / ImmortalWrt 路由器，按 [ADR 0026](adr/0026-unified-tproxy-and-openwrt-gateway-boundary.md) 与 [ADR 0006](adr/0006-no-shellcrash-uninstaller.md) 的统一 `tproxy` 方案替换 ShellCrash。
+本文面向已运行 `fw4`（nftables）的 OpenWrt / ImmortalWrt 网关，按 [ADR 0026](adr/0026-unified-tproxy-and-openwrt-gateway-boundary.md) 与 [ADR 0006](adr/0006-no-shellcrash-uninstaller.md) 的统一 `tproxy` 方案替换 ShellCrash。
 
 canto **不**自动卸载 ShellCrash，**不**下载 sing-box，也**不**在运行时动态改写 `table inet fw4`。
 
 ## 1. 前置准备
 
-1. **构建 musl 静态二进制**（按路由器架构选择其一）：
+1. **构建 musl 静态二进制**（按网关架构选择其一）：
    - `x86_64`：`cargo build --release --target x86_64-unknown-linux-musl`
    - `aarch64`：`cross build --release --target aarch64-unknown-linux-musl`
    - `armv7`：`cross build --release --target armv7-unknown-linux-musleabihf`
@@ -16,7 +16,7 @@ canto **不**自动卸载 ShellCrash，**不**下载 sing-box，也**不**在运
 
 ## 2. 安装文件
 
-将以下文件上传至路由器（保留 ShellCrash 目录不动，方便秒级回滚）：
+将以下文件上传至网关（保留 ShellCrash 目录不动，方便秒级回滚）：
 
 ```sh
 install -m 0755 canto /usr/bin/canto
@@ -72,7 +72,12 @@ canto --config /etc/canto/canto.toml status
 - 大陆 IP（`@cnip`）与非 FakeIP 非常用端口直连放行。
 - `/etc/hosts` 中定义的域名解析正常，`.lan` 域名无 DNS 环路。
 - LAN IPv6 DNS 请求被劫持至 `:1053`，WAN 无法访问 `7890/7893/1053` 与 `clash_api` 端口。
-- 需要手动更新 `cn_ip.txt` 时可执行 `canto --config /etc/canto/canto.toml config update-cnip`。
+- 需要手动更新 `cn_ip.txt` 时可执行：
+  ```sh
+  canto --config /etc/canto/canto.toml config update-cnip
+  killall -HUP canto   # 通知运行中的 canto 立即原子更新 @cnip（不重启 sing-box）
+  ```
+- `deploy/openwrt/canto.init` 已配置 `term_timeout 10` 并在 `service_stopped()` 等待旧实例完全退出后再执行 `clean-network`，避免 `restart` 时误删新实例规则，同时保留强杀后的兜底清理。
 
 ## 5. 一键回滚到 ShellCrash
 

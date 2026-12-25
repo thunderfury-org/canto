@@ -7,19 +7,16 @@ use crate::error::{CantoError, Result};
 use crate::network::cnip::{cn_ip_path, load_cn_ip, read_cn_ip_file};
 use crate::network::host::{
     check_fw4_syn_flood_warning, prepare_kernel_tproxy, resolve_dns_bypass_gids,
-    setup_policy_routing, teardown_policy_routing,
 };
 use crate::network::lan::{resolve_lan_cidrs, resolve_lan_ipv6_cidrs};
-use crate::network::nftables::NftablesManager;
+use crate::network::nftables::{NftablesManager, ResolvedNetworkAssets};
+use crate::network::route::{setup_policy_routing, teardown_policy_routing};
 
 pub const SING_BOX_TABLE: &str = "sing-box";
 
 pub struct NetworkGuard {
     settings: NetworkSettings,
-    cnip: Vec<String>,
-    hints: RuntimeNetworkHints,
-    lan_ipv6_cidrs: Vec<String>,
-    dns_bypass_gids: Vec<u32>,
+    assets: ResolvedNetworkAssets,
 }
 
 impl NetworkGuard {
@@ -28,7 +25,7 @@ impl NetworkGuard {
     /// checks OpenWrt fw4 syn_flood risk, configures policy routing table 167, and applies
     /// nftables rules atomically.
     pub async fn start(
-        mut settings: NetworkSettings,
+        settings: NetworkSettings,
         work_dir: &Path,
         hints: RuntimeNetworkHints,
         fetcher: &impl SourceFetcher,
@@ -46,9 +43,13 @@ impl NetworkGuard {
             ));
         }
 
-        settings.lan_cidrs = resolve_lan_cidrs(&settings.lan_cidrs)?;
-        let lan_ipv6_cidrs = resolve_lan_ipv6_cidrs(&settings.lan_ipv6_cidrs)?;
-        let dns_bypass_gids = resolve_dns_bypass_gids(&settings.dns_bypass_gids);
+        let assets = ResolvedNetworkAssets {
+            lan_ipv4: resolve_lan_cidrs(&settings.lan_cidrs)?,
+            lan_ipv6: resolve_lan_ipv6_cidrs(&settings.lan_ipv6_cidrs)?,
+            cnip,
+            dns_bypass_gids: resolve_dns_bypass_gids(&settings.dns_bypass_gids),
+            hints,
+        };
 
         if let Some(warning) = check_fw4_syn_flood_warning(settings.fwmark) {
             warn!("{warning}");
@@ -58,54 +59,43 @@ impl NetworkGuard {
 
         info!("Initializing transparent proxy network rules");
         setup_policy_routing(settings.fwmark, settings.rule_priority)?;
-        if let Err(e) = apply_nftables(&settings, &cnip, &hints, &lan_ipv6_cidrs, &dns_bypass_gids)
-        {
+        if let Err(e) = NftablesManager::new(&settings).with_assets(&assets).apply() {
             let _ = teardown_policy_routing(settings.fwmark);
             return Err(e);
         }
 
-        Ok(Self {
-            settings,
-            cnip,
-            hints,
-            lan_ipv6_cidrs,
-            dns_bypass_gids,
-        })
+        Ok(Self { settings, assets })
     }
 
-    /// Atomically reloads `table inet canto` if FakeIP ranges or `clash_api` port changed.
-    pub fn reload_hints(&mut self, next_hints: RuntimeNetworkHints) -> Result<bool> {
-        if self.hints == next_hints {
+    /// Atomically refreshes `table inet canto` if FakeIP ranges or `clash_api` port changed.
+    pub fn refresh_hints(&mut self, next_hints: RuntimeNetworkHints) -> Result<bool> {
+        if self.assets.hints == next_hints {
             return Ok(false);
         }
-        apply_nftables(
-            &self.settings,
-            &self.cnip,
-            &next_hints,
-            &self.lan_ipv6_cidrs,
-            &self.dns_bypass_gids,
-        )?;
-        self.hints = next_hints;
-        info!("Reloaded nftables rules for updated runtime config hints");
+        let mut next_assets = self.assets.clone();
+        next_assets.hints = next_hints;
+        NftablesManager::new(&self.settings)
+            .with_assets(&next_assets)
+            .apply()?;
+        self.assets = next_assets;
+        info!("Refreshed nftables rules for updated runtime config hints");
         Ok(true)
     }
 
-    /// Atomically reloads `table inet canto` if `cn_ip.txt` CIDRs changed.
-    pub fn reload_cnip(&mut self, next_cnip: Vec<String>) -> Result<bool> {
-        if !self.settings.bypass_cn || self.cnip == next_cnip {
+    /// Atomically refreshes `table inet canto` if `cn_ip.txt` CIDRs changed.
+    pub fn refresh_cnip(&mut self, next_cnip: Vec<String>) -> Result<bool> {
+        if !self.settings.bypass_cn || self.assets.cnip == next_cnip {
             return Ok(false);
         }
-        apply_nftables(
-            &self.settings,
-            &next_cnip,
-            &self.hints,
-            &self.lan_ipv6_cidrs,
-            &self.dns_bypass_gids,
-        )?;
-        self.cnip = next_cnip;
+        let mut next_assets = self.assets.clone();
+        next_assets.cnip = next_cnip;
+        NftablesManager::new(&self.settings)
+            .with_assets(&next_assets)
+            .apply()?;
+        self.assets = next_assets;
         info!(
-            "Reloaded nftables rules with {} updated CN CIDRs",
-            self.cnip.len()
+            "Refreshed nftables rules with {} updated CN CIDRs",
+            self.assets.cnip.len()
         );
         Ok(true)
     }
@@ -116,12 +106,12 @@ impl NetworkGuard {
         work_dir: &Path,
         hints: &RuntimeNetworkHints,
     ) -> Result<String> {
-        let mut network = settings.clone();
-        network.lan_cidrs = resolve_lan_cidrs(&network.lan_cidrs)?;
-        let lan_ipv6_cidrs = resolve_lan_ipv6_cidrs(&network.lan_ipv6_cidrs)?;
-        let dns_bypass_gids = resolve_dns_bypass_gids(&network.dns_bypass_gids);
-        info!("LAN CIDRs: {}", network.lan_cidrs.join(", "));
-        info!("LAN IPv6 CIDRs: {}", lan_ipv6_cidrs.join(", "));
+        settings.validate()?;
+        let lan_ipv4 = resolve_lan_cidrs(&settings.lan_cidrs)?;
+        let lan_ipv6 = resolve_lan_ipv6_cidrs(&settings.lan_ipv6_cidrs)?;
+        let dns_bypass_gids = resolve_dns_bypass_gids(&settings.dns_bypass_gids);
+        info!("LAN CIDRs: {}", lan_ipv4.join(", "));
+        info!("LAN IPv6 CIDRs: {}", lan_ipv6.join(", "));
 
         let cnip = match read_cn_ip_file(work_dir) {
             Ok(Some(cidrs)) => {
@@ -133,7 +123,7 @@ impl NetworkGuard {
                 cidrs
             }
             Ok(None) => {
-                if network.bypass_cn {
+                if settings.bypass_cn {
                     warn!(
                         "bypass_cn is true but {} is missing; dump omits set cnip",
                         cn_ip_path(work_dir).display()
@@ -144,13 +134,14 @@ impl NetworkGuard {
             Err(e) => return Err(e),
         };
 
-        Ok(NftablesManager::new(&network)
-            .with_cnip(&cnip)
-            .with_fakeip(&hints.fakeip_ipv4)
-            .with_lan_ipv6(&lan_ipv6_cidrs)
-            .with_dns_bypass_gids(&dns_bypass_gids)
-            .with_clash_api_port(hints.clash_api_port)
-            .dump())
+        let assets = ResolvedNetworkAssets {
+            lan_ipv4,
+            lan_ipv6,
+            cnip,
+            dns_bypass_gids,
+            hints: hints.clone(),
+        };
+        Ok(NftablesManager::new(settings).with_assets(&assets).dump())
     }
 
     /// Manually triggers teardown of all network rules and policy routing.
@@ -159,22 +150,6 @@ impl NetworkGuard {
         leftover_cleanup(settings);
         Ok(())
     }
-}
-
-fn apply_nftables(
-    settings: &NetworkSettings,
-    cnip: &[String],
-    hints: &RuntimeNetworkHints,
-    lan_ipv6_cidrs: &[String],
-    dns_bypass_gids: &[u32],
-) -> Result<()> {
-    NftablesManager::new(settings)
-        .with_cnip(cnip)
-        .with_fakeip(&hints.fakeip_ipv4)
-        .with_lan_ipv6(lan_ipv6_cidrs)
-        .with_dns_bypass_gids(dns_bypass_gids)
-        .with_clash_api_port(hints.clash_api_port)
-        .apply()
 }
 
 fn leftover_cleanup(settings: &NetworkSettings) {
@@ -208,5 +183,50 @@ impl Drop for NetworkGuard {
     fn drop(&mut self) {
         info!("NetworkGuard dropped: Restoring default system routing and firewall");
         leftover_cleanup(&self.settings);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_dump_ruleset_validates_network_settings() {
+        let dir = std::env::temp_dir();
+        let hints = RuntimeNetworkHints::default();
+
+        let bad_docker = NetworkSettings {
+            docker_cidrs: vec!["not-a-cidr".to_string()],
+            ..NetworkSettings::default()
+        };
+        assert!(
+            NetworkGuard::dump_ruleset(&bad_docker, &dir, &hints)
+                .unwrap_err()
+                .to_string()
+                .contains("docker_cidrs")
+        );
+
+        let same_marks = NetworkSettings {
+            fwmark: 42,
+            routing_mark: 42,
+            ..NetworkSettings::default()
+        };
+        assert!(
+            NetworkGuard::dump_ruleset(&same_marks, &dir, &hints)
+                .unwrap_err()
+                .to_string()
+                .contains("must be different")
+        );
+
+        let bad_priority = NetworkSettings {
+            rule_priority: 1,
+            ..NetworkSettings::default()
+        };
+        assert!(
+            NetworkGuard::dump_ruleset(&bad_priority, &dir, &hints)
+                .unwrap_err()
+                .to_string()
+                .contains("rule_priority")
+        );
     }
 }

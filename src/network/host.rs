@@ -5,10 +5,6 @@ use tracing::{info, warn};
 use crate::error::CantoError;
 use crate::error::Result;
 
-pub const ROUTING_TABLE_ID: u32 = 167;
-#[cfg(target_os = "linux")]
-const MAX_RULE_DELETE_ATTEMPTS: usize = 16;
-
 /// Parses a POSIX `/etc/group` document and returns the numeric GID for `group_name`.
 pub fn parse_group_gid(content: &str, group_name: &str) -> Option<u32> {
     for line in content.lines() {
@@ -17,9 +13,15 @@ pub fn parse_group_gid(content: &str, group_name: &str) -> Option<u32> {
             continue;
         }
         let mut fields = trimmed.split(':');
-        let name = fields.next()?;
-        let _password = fields.next()?;
-        let gid = fields.next()?;
+        let Some(name) = fields.next() else {
+            continue;
+        };
+        let Some(_password) = fields.next() else {
+            continue;
+        };
+        let Some(gid) = fields.next() else {
+            continue;
+        };
         if name == group_name {
             return gid.parse::<u32>().ok();
         }
@@ -74,21 +76,13 @@ fn line_accepts_fwmark(line: &str, fwmark: u32) -> bool {
     for window in tokens.windows(3) {
         if window[0] == "meta"
             && window[1] == "mark"
-            && let Some(parsed) = parse_nft_mark_token(window[2])
+            && let Ok(parsed) = crate::config::parse_u32_mark(window[2])
             && parsed == fwmark
         {
             return true;
         }
     }
     false
-}
-
-fn parse_nft_mark_token(raw: &str) -> Option<u32> {
-    if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
-        u32::from_str_radix(hex, 16).ok()
-    } else {
-        raw.parse::<u32>().ok()
-    }
 }
 
 /// Inspects OpenWrt `table inet fw4` `chain input` and returns an actionable warning
@@ -190,155 +184,17 @@ fn load_tproxy_module() {
     }
 }
 
-pub(crate) fn setup_policy_routing(fwmark: u32, priority: u32) -> Result<()> {
-    let mark_hex = format!("{fwmark:#x}");
-    let suppress_pref = priority.saturating_sub(1).to_string();
-    let pref = priority.to_string();
-    let table = ROUTING_TABLE_ID.to_string();
-
-    #[cfg(target_os = "linux")]
-    {
-        info!(
-            "Configuring policy routing: fwmark {mark_hex} pref {suppress_pref} main suppress_prefixlength 0, pref {pref} -> table {table}"
-        );
-        let _ = teardown_policy_routing(fwmark);
-
-        let suppress_out = std::process::Command::new("ip")
-            .args([
-                "rule",
-                "add",
-                "fwmark",
-                &mark_hex,
-                "pref",
-                &suppress_pref,
-                "lookup",
-                "main",
-                "suppress_prefixlength",
-                "0",
-            ])
-            .output()
-            .map_err(|e| CantoError::Network(format!("Failed to execute 'ip rule add': {e}")))?;
-
-        if !suppress_out.status.success() {
-            let stderr = String::from_utf8_lossy(&suppress_out.stderr);
-            return Err(CantoError::CommandFailed {
-                command: format!(
-                    "ip rule add fwmark {mark_hex} pref {suppress_pref} lookup main suppress_prefixlength 0"
-                ),
-                code: suppress_out.status.code().unwrap_or(-1),
-                stderr: stderr.to_string(),
-            });
-        }
-
-        let rule_out = std::process::Command::new("ip")
-            .args([
-                "rule", "add", "fwmark", &mark_hex, "pref", &pref, "table", &table,
-            ])
-            .output()
-            .map_err(|e| CantoError::Network(format!("Failed to execute 'ip rule add': {e}")))?;
-
-        if !rule_out.status.success() {
-            let stderr = String::from_utf8_lossy(&rule_out.stderr);
-            let _ = teardown_policy_routing(fwmark);
-            return Err(CantoError::CommandFailed {
-                command: format!("ip rule add fwmark {mark_hex} pref {pref} table {table}"),
-                code: rule_out.status.code().unwrap_or(-1),
-                stderr: stderr.to_string(),
-            });
-        }
-
-        let route_out = std::process::Command::new("ip")
-            .args([
-                "route", "add", "local", "default", "dev", "lo", "table", &table,
-            ])
-            .output()
-            .map_err(|e| CantoError::Network(format!("Failed to execute 'ip route add': {e}")))?;
-
-        if !route_out.status.success() {
-            let stderr = String::from_utf8_lossy(&route_out.stderr);
-            let _ = teardown_policy_routing(fwmark);
-            return Err(CantoError::CommandFailed {
-                command: format!("ip route add local default dev lo table {table}"),
-                code: route_out.status.code().unwrap_or(-1),
-                stderr: stderr.to_string(),
-            });
-        }
-
-        info!("Policy routing configured successfully");
-        Ok(())
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    {
-        tracing::debug!(
-            "Skipping policy routing configuration (mark {mark_hex}, suppress_pref {suppress_pref}, pref {pref}, table {table}) on non-Linux OS"
-        );
-        Ok(())
-    }
-}
-
-pub(crate) fn teardown_policy_routing(fwmark: u32) -> Result<()> {
-    let mark_hex = format!("{fwmark:#x}");
-    let table = ROUTING_TABLE_ID.to_string();
-
-    #[cfg(target_os = "linux")]
-    {
-        tracing::debug!("Removing policy routing rules for table {table}");
-
-        let _ = std::process::Command::new("ip")
-            .args(["route", "flush", "table", &table])
-            .output();
-
-        for _ in 0..MAX_RULE_DELETE_ATTEMPTS {
-            let out = std::process::Command::new("ip")
-                .args([
-                    "rule",
-                    "del",
-                    "fwmark",
-                    &mark_hex,
-                    "lookup",
-                    "main",
-                    "suppress_prefixlength",
-                    "0",
-                ])
-                .output();
-            match out {
-                Ok(output) if output.status.success() => continue,
-                _ => break,
-            }
-        }
-
-        for _ in 0..MAX_RULE_DELETE_ATTEMPTS {
-            let out = std::process::Command::new("ip")
-                .args(["rule", "del", "fwmark", &mark_hex, "table", &table])
-                .output();
-            match out {
-                Ok(output) if output.status.success() => continue,
-                _ => break,
-            }
-        }
-
-        Ok(())
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    {
-        tracing::debug!(
-            "Skipping policy routing teardown (mark {mark_hex}, table {table}) on non-Linux OS"
-        );
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_group_gid_finds_dnsmasq() {
+    fn test_parse_group_gid_finds_dnsmasq_and_skips_malformed_lines() {
         let content = "\
 root:x:0:
 # comment
+malformed-line
+only:two
 dnsmasq:x:453:dnsmasq
 nobody:x:65534:
 ";
