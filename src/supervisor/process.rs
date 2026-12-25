@@ -6,9 +6,22 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::select;
+use tokio::time::{Instant, MissedTickBehavior};
 use tracing::{error, info, warn};
 
 use crate::error::{CantoError, Result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupervisorTick {
+    SourceRefresh,
+    CnIpRefresh,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TickAction {
+    Continue,
+    RestartSingBox,
+}
 
 pub struct ProcessSupervisor {
     binary: PathBuf,
@@ -77,25 +90,78 @@ impl ProcessSupervisor {
         F: FnMut() -> Fut,
         Fut: Future<Output = bool>,
     {
+        self.run_supervised_with_schedule(Some(interval), None, async |_tick| {
+            if on_refresh().await {
+                TickAction::RestartSingBox
+            } else {
+                TickAction::Continue
+            }
+        })
+        .await
+    }
+
+    /// Supervises sing-box alongside optional independent source and CN IP refresh timers.
+    pub async fn run_supervised_with_schedule<F>(
+        &self,
+        source_interval: Option<Duration>,
+        cnip_interval: Option<Duration>,
+        mut on_tick: F,
+    ) -> Result<()>
+    where
+        F: AsyncFnMut(SupervisorTick) -> TickAction,
+    {
+        let mut source_timer = source_interval.map(|d| {
+            let mut interval = tokio::time::interval_at(Instant::now() + d, d);
+            interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            interval
+        });
+        let mut cnip_timer = cnip_interval.map(|d| {
+            let mut interval = tokio::time::interval_at(Instant::now() + d, d);
+            interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            interval
+        });
+
         loop {
             let mut child = self.spawn_child().await?;
             loop {
-                if Self::wait_or_refresh(&mut child, interval).await? {
-                    if on_refresh().await {
-                        info!("Source refresh applied; restarting sing-box");
-                        Self::terminate_child(&mut child).await;
-                        break;
+                match Self::wait_for_event(&mut child, source_timer.as_mut(), cnip_timer.as_mut())
+                    .await?
+                {
+                    Some(tick) => {
+                        if on_tick(tick).await == TickAction::RestartSingBox {
+                            info!("Source refresh applied; restarting sing-box");
+                            Self::terminate_child(&mut child).await;
+                            break;
+                        }
                     }
-                    continue;
+                    None => return Ok(()),
                 }
-                return Ok(());
             }
         }
     }
 
-    /// Returns `true` when the refresh timer fired, `false` on signal after
+    /// Returns `Some(tick)` when a timer fires, `None` on signal after
     /// the child was terminated. Child crash is returned as an error.
-    async fn wait_or_refresh(child: &mut Child, interval: Duration) -> Result<bool> {
+    async fn wait_for_event(
+        child: &mut Child,
+        source_timer: Option<&mut tokio::time::Interval>,
+        cnip_timer: Option<&mut tokio::time::Interval>,
+    ) -> Result<Option<SupervisorTick>> {
+        let source_tick = async {
+            if let Some(timer) = source_timer {
+                timer.tick().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        let cnip_tick = async {
+            if let Some(timer) = cnip_timer {
+                timer.tick().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+
         #[cfg(unix)]
         {
             let mut sigterm = tokio::signal::unix::signal(
@@ -106,19 +172,20 @@ impl ProcessSupervisor {
             select! {
                 status = child.wait() => {
                     Self::map_exit_status(status)?;
-                    Ok(false)
+                    Ok(None)
                 }
                 _ = tokio::signal::ctrl_c() => {
                     info!("Received SIGINT (Ctrl+C). Terminating sing-box gracefully...");
                     Self::terminate_child(child).await;
-                    Ok(false)
+                    Ok(None)
                 }
                 _ = sigterm.recv() => {
                     info!("Received SIGTERM. Terminating sing-box gracefully...");
                     Self::terminate_child(child).await;
-                    Ok(false)
+                    Ok(None)
                 }
-                _ = tokio::time::sleep(interval) => Ok(true)
+                _ = source_tick => Ok(Some(SupervisorTick::SourceRefresh)),
+                _ = cnip_tick => Ok(Some(SupervisorTick::CnIpRefresh)),
             }
         }
 
@@ -127,14 +194,15 @@ impl ProcessSupervisor {
             select! {
                 status = child.wait() => {
                     Self::map_exit_status(status)?;
-                    Ok(false)
+                    Ok(None)
                 }
                 _ = tokio::signal::ctrl_c() => {
                     info!("Received SIGINT (Ctrl+C). Terminating sing-box gracefully...");
                     Self::terminate_child(child).await;
-                    Ok(false)
+                    Ok(None)
                 }
-                _ = tokio::time::sleep(interval) => Ok(true)
+                _ = source_tick => Ok(Some(SupervisorTick::SourceRefresh)),
+                _ = cnip_tick => Ok(Some(SupervisorTick::CnIpRefresh)),
             }
         }
     }

@@ -1,3 +1,3 @@
 pub mod process;
 
-pub use process::ProcessSupervisor;
+pub use process::{ProcessSupervisor, SupervisorTick, TickAction};

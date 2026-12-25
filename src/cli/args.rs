@@ -70,4 +70,7 @@ pub enum ConfigCommands {
 
     /// Print the generated nftables ruleset, including resolved LAN CIDRs
     DumpNft,
+
+    /// Download and atomically update work_dir/cn_ip.txt
+    UpdateCnIp,
 }

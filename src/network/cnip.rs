@@ -72,7 +72,12 @@ pub async fn load_cn_ip(work_dir: &Path, fetcher: &impl SourceFetcher) -> Result
         info!("Using {} CN CIDRs from {}", cidrs.len(), path.display());
         return Ok(cidrs);
     }
+    update_cn_ip(work_dir, fetcher).await
+}
 
+/// Fetches the upstream CN IP list, validates it, and atomically replaces `work_dir/cn_ip.txt`.
+pub async fn update_cn_ip(work_dir: &Path, fetcher: &impl SourceFetcher) -> Result<Vec<String>> {
+    let path = cn_ip_path(work_dir);
     info!("Downloading CN IP list from {DEFAULT_CN_IP_URL}");
     let body = fetcher.fetch(DEFAULT_CN_IP_URL).await.map_err(|e| {
         CantoError::Config(format!(
@@ -96,8 +101,17 @@ fn write_cn_ip_file(path: &Path, body: &str) -> Result<()> {
     {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, body)
-        .map_err(|e| CantoError::Config(format!("Failed to write '{}': {e}", path.display())))
+    let next = path.with_extension("txt.next");
+    std::fs::write(&next, body)
+        .map_err(|e| CantoError::Config(format!("Failed to write '{}': {e}", next.display())))?;
+    if let Err(e) = std::fs::rename(&next, path) {
+        let _ = std::fs::remove_file(&next);
+        return Err(CantoError::Config(format!(
+            "Failed to atomically install '{}': {e}",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 fn normalize_ipv4_cidr(token: &str) -> Option<String> {
@@ -244,5 +258,37 @@ not-a-cidr
         let cidrs = load_cn_ip(&dir, &fetcher).await.unwrap();
         fs::remove_dir_all(&dir).ok();
         assert_eq!(cidrs, vec!["8.8.8.0/24".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn test_update_cn_ip_replaces_atomically_and_preserves_old_on_failure() {
+        let dir = temp_dir("update_atomic");
+        let path = cn_ip_path(&dir);
+        fs::write(&path, "1.1.8.0/24\n").unwrap();
+
+        let bad_fetcher = FakeFetcher {
+            responses: HashMap::from([(
+                DEFAULT_CN_IP_URL.to_string(),
+                Ok("# invalid only\n".to_string()),
+            )]),
+        };
+        assert!(update_cn_ip(&dir, &bad_fetcher).await.is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "1.1.8.0/24\n");
+        assert!(!dir.join("cn_ip.txt.next").exists());
+
+        let good_fetcher = FakeFetcher {
+            responses: HashMap::from([(
+                DEFAULT_CN_IP_URL.to_string(),
+                Ok("223.5.5.0/24\n114.114.114.0/24\n".to_string()),
+            )]),
+        };
+        let cidrs = update_cn_ip(&dir, &good_fetcher).await.unwrap();
+        assert_eq!(cidrs, vec!["223.5.5.0/24", "114.114.114.0/24"]);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "223.5.5.0/24\n114.114.114.0/24\n"
+        );
+        assert!(!dir.join("cn_ip.txt.next").exists());
+        fs::remove_dir_all(&dir).ok();
     }
 }

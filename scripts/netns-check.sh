@@ -22,8 +22,9 @@ WAN_GW="1.2.3.1"
 WAN_HOST="1.2.3.2"
 WAN_CN="9.9.9.10"
 WAN_PROXY="9.9.9.9"
+WAN_FAKEIP="198.18.0.10"
 WAN_NET="1.2.3.0/24"
-SING_BOX_VERSION="${SING_BOX_VERSION:-1.13.3}"
+SING_BOX_VERSION="${SING_BOX_VERSION:-1.14.9}"
 SOURCE_HTTP_PORT="18080"
 REFRESH_SECS="2"
 
@@ -31,6 +32,7 @@ CANTO_PID=""
 HTTP_PID=""
 HTTP_8000_PID=""
 HTTP_CN_PID=""
+HTTP_FAKEIP_8000_PID=""
 SOURCE_HTTP_PID=""
 CANTO_BIN=""
 SING_BOX=""
@@ -180,6 +182,8 @@ cleanup() {
     HTTP_8000_PID=""
     stop_pid "${HTTP_CN_PID:-}"
     HTTP_CN_PID=""
+    stop_pid "${HTTP_FAKEIP_8000_PID:-}"
+    HTTP_FAKEIP_8000_PID=""
     stop_pid "${SOURCE_HTTP_PID:-}"
     SOURCE_HTTP_PID=""
     ip netns exec "$NS_GW" nft delete table inet masq 2>/dev/null || true
@@ -222,6 +226,7 @@ setup_netns() {
         ip addr add ${WAN_HOST}/24 dev veth-wan
         ip addr add ${WAN_PROXY}/32 dev veth-wan
         ip addr add ${WAN_CN}/32 dev veth-wan
+        ip addr add ${WAN_FAKEIP}/32 dev veth-wan
         ip link set veth-wan up
     "
 }
@@ -243,9 +248,25 @@ source_json() {
     cat <<JSON
 {
   "log": { "level": "${level}", "timestamp": true },
+  "dns": {
+    "servers": [
+      { "tag": "dns_direct", "type": "udp", "server": "223.5.5.5" },
+      { "tag": "dns_fakeip", "type": "fakeip", "inet4_range": "198.18.0.0/16", "inet6_range": "fc00::/64" }
+    ],
+    "rules": [
+      { "query_type": ["A", "AAAA"], "server": "dns_fakeip" }
+    ],
+    "final": "dns_direct"
+  },
+  "experimental": {
+    "clash_api": {
+      "external_controller": "0.0.0.0:9090"
+    }
+  },
   "outbounds": [{ "type": "direct", "tag": "direct" }],
   "route": {
     "final": "direct",
+    "default_domain_resolver": "dns_direct",
     "rule_set": [{
       "tag": "cnip",
       "type": "inline",
@@ -418,6 +439,8 @@ ip netns exec "$NS_WAN" python3 -m http.server 8000 --bind "$WAN_PROXY" >/tmp/ca
 HTTP_8000_PID=$!
 ip netns exec "$NS_WAN" python3 -m http.server 80 --bind "$WAN_CN" >/tmp/canto-wan-cn-http.log 2>&1 &
 HTTP_CN_PID=$!
+ip netns exec "$NS_WAN" python3 -m http.server 8000 --bind "$WAN_FAKEIP" >/tmp/canto-wan-fakeip-http.log 2>&1 &
+HTTP_FAKEIP_8000_PID=$!
 sleep 0.3
 
 log "expect LAN curl to fail before masquerade"
@@ -472,10 +495,49 @@ if ! ip netns exec "$NS_GW" curl -fsS -m 5 "http://${WAN_PROXY}/" >/dev/null; th
 fi
 pass "gateway process reaches WAN via tproxy output"
 
+nft_canto="$(ip netns exec "$NS_GW" nft list table inet canto)"
+if ! grep -q "set fakeip_ipv4" <<<"$nft_canto"; then
+    fail "inet canto missing set fakeip_ipv4"
+fi
+if ! grep -q "set lan_ipv6" <<<"$nft_canto"; then
+    fail "inet canto missing set lan_ipv6"
+fi
+if ! grep -q "chain dns_prerouting_redirect" <<<"$nft_canto"; then
+    fail "inet canto missing chain dns_prerouting_redirect"
+fi
+nft_input_protect="$(ip netns exec "$NS_GW" nft list chain inet canto input_protect)"
+if ! grep -q "9090" <<<"$nft_input_protect"; then
+    fail "input_protect does not guard clash_api port 9090"
+fi
+ip_rules="$(ip netns exec "$NS_GW" ip rule show)"
+if ! grep -q "^999:.*suppress_prefixlength 0" <<<"$ip_rules"; then
+    printf '%s\n' "$ip_rules" >&2
+    fail "ip rule missing suppress_prefixlength 0 rule at priority 999"
+fi
+if ! grep -q "^1000:" <<<"$ip_rules"; then
+    printf '%s\n' "$ip_rules" >&2
+    fail "ip rule missing fixed priority 1000"
+fi
+pass "nft sets, dns chains, clash_api protect, and ip rule pref 999/1000 present"
+
+if ip netns exec "$NS_LAN" curl -fsS -m 3 "http://${WAN_FAKEIP}:8000/" >/dev/null 2>&1; then
+    fail "LAN reached FakeIP :8000 via masquerade; expected capture into sing-box reject"
+fi
+pass "FakeIP non-common port :8000 captured into sing-box"
+
 if ip netns exec "$NS_WAN" curl -fsS -m 3 "http://${WAN_GW}:7890/" >/dev/null 2>&1; then
     fail "WAN was able to connect to mixed port 7890"
 fi
-pass "WAN cannot open mixed port"
+if ip netns exec "$NS_WAN" curl -fsS -m 3 "http://${WAN_GW}:9090/" >/dev/null 2>&1; then
+    fail "WAN was able to connect to clash_api port 9090"
+fi
+pass "WAN cannot open mixed port or clash_api port"
+
+if ! ip netns exec "$NS_LAN" curl -fsS -m 3 "http://${LAN_GW}:9090/" >/dev/null 2>&1; then
+    sed -n '1,120p' "$WORKDIR/canto.log" >&2 || true
+    fail "LAN could not reach clash_api port 9090"
+fi
+pass "LAN can access clash_api port 9090"
 
 stop_canto
 if nft_canto_present; then
@@ -484,7 +546,25 @@ fi
 if nft_singbox_present; then
     fail "nft table inet sing-box still present after SIGTERM"
 fi
-pass "tproxy leftovers removed after SIGTERM"
+ip_rules_after="$(ip netns exec "$NS_GW" ip rule show)"
+if grep -q "^999:" <<<"$ip_rules_after"; then
+    fail "canto ip rule pref 999 still present after SIGTERM"
+fi
+if grep -q "^1000:" <<<"$ip_rules_after"; then
+    fail "canto ip rule pref 1000 still present after SIGTERM"
+fi
+pass "tproxy leftovers and ip rules removed after SIGTERM"
+
+log "checking udp=true ruleset applies cleanly"
+write_canto_toml "udp = true"
+start_canto
+nft_udp="$(ip netns exec "$NS_GW" nft list table inet canto)"
+if ! grep -q "meta l4proto { tcp, udp }" <<<"$nft_udp"; then
+    printf '%s\n' "$nft_udp" >&2
+    fail "udp=true did not emit tcp/udp tproxy rules"
+fi
+stop_canto
+pass "udp=true ruleset applied and cleaned up"
 
 log "checking URL source, refresh, and last-good cache"
 write_url_source_config

@@ -3,7 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
-use crate::config::overlay::{apply_runtime_overlay, load_source, write_runtime_config};
+use crate::config::overlay::{
+    OverlayOptions, apply_runtime_overlay_with_options, load_source, write_runtime_config,
+};
 use crate::config::settings::{NetworkSettings, Settings};
 use crate::config::source::{
     HttpFetcher, RefreshOutcome, SourceFetcher, SourceLocator, parse_source_object,
@@ -17,6 +19,7 @@ use crate::error::{CantoError, Result};
 pub struct RuntimeConfigEngine<F = HttpFetcher, V = SingBoxValidator> {
     locator: SourceLocator,
     network: NetworkSettings,
+    overlay_options: OverlayOptions,
     work_dir: PathBuf,
     runtime_path: PathBuf,
     cache_path: PathBuf,
@@ -37,6 +40,7 @@ impl RuntimeConfigEngine<HttpFetcher, SingBoxValidator> {
         Ok(Self {
             locator,
             network: settings.network.clone(),
+            overlay_options: OverlayOptions::from_singbox(&settings.singbox),
             work_dir,
             runtime_path,
             cache_path,
@@ -64,12 +68,18 @@ where
         Self {
             locator,
             network,
+            overlay_options: OverlayOptions::default(),
             work_dir,
             runtime_path,
             cache_path,
             fetcher,
             validator,
         }
+    }
+
+    pub fn with_overlay_options(mut self, options: OverlayOptions) -> Self {
+        self.overlay_options = options;
+        self
     }
 
     pub fn locator(&self) -> &SourceLocator {
@@ -107,14 +117,15 @@ where
 
     /// Prepares initial runtime config: fetches source, applies overlay, validates syntax,
     /// atomically writes to runtime path, and writes source cache if URL.
-    pub async fn prepare_initial(&self) -> Result<()> {
+    pub async fn prepare_initial(&self) -> Result<Value> {
         if let Some(parent) = self.runtime_path.parent() {
             fs::create_dir_all(parent)?;
         }
         fs::create_dir_all(&self.work_dir)?;
         info!("Loading source config from {}", self.locator);
         let raw = self.obtain_raw_source().await?;
-        let overlayed = apply_runtime_overlay(raw.clone(), &self.network)?;
+        let overlayed =
+            apply_runtime_overlay_with_options(raw.clone(), &self.network, &self.overlay_options)?;
 
         let next = self.runtime_path.with_extension("json.next");
         write_runtime_config(&overlayed, &next)?;
@@ -139,7 +150,7 @@ where
             "Runtime configuration successfully initialized at {}",
             self.runtime_path.display()
         );
-        Ok(())
+        Ok(overlayed)
     }
 
     /// Refreshes source at runtime.
@@ -171,7 +182,11 @@ where
             }
         };
 
-        let overlayed = match apply_runtime_overlay(raw.clone(), &self.network) {
+        let overlayed = match apply_runtime_overlay_with_options(
+            raw.clone(),
+            &self.network,
+            &self.overlay_options,
+        ) {
             Ok(val) => val,
             Err(e) => {
                 warn!("Source refresh overlay failed: {e}; keeping current config");
@@ -221,7 +236,8 @@ where
     pub async fn export_overlay(&self, output: Option<&Path>) -> Result<PathBuf> {
         let out_path = output.unwrap_or(&self.runtime_path);
         let raw = self.obtain_raw_source().await?;
-        let overlayed = apply_runtime_overlay(raw, &self.network)?;
+        let overlayed =
+            apply_runtime_overlay_with_options(raw, &self.network, &self.overlay_options)?;
         write_runtime_config(&overlayed, out_path)?;
         Ok(out_path.to_path_buf())
     }
@@ -285,7 +301,8 @@ mod tests {
             crate::config::validator::NoopValidator,
         );
 
-        engine.prepare_initial().await.unwrap();
+        let prepared = engine.prepare_initial().await.unwrap();
+        assert_eq!(prepared["inbounds"][0]["tag"], "mixed-in");
 
         assert!(runtime_path.exists());
         assert!(engine.cache_path().exists());

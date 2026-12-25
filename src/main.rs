@@ -5,10 +5,16 @@ use tracing::{Level, error, info, warn};
 use tracing_subscriber::FmtSubscriber;
 
 use canto::cli::{Cli, Commands, ConfigCommands, RunArgs};
-use canto::config::{HttpFetcher, PortsFilter, RuntimeConfigEngine, Settings};
+use canto::config::{
+    HttpFetcher, PortsFilter, RuntimeConfigEngine, RuntimeNetworkHints, Settings,
+    extract_runtime_network_hints, has_sniff_rule,
+};
 use canto::error::{CantoError, Result};
-use canto::network::{NetworkGuard, cn_ip_path, read_cn_ip_file, resolve_lan_cidrs};
-use canto::supervisor::ProcessSupervisor;
+use canto::network::{
+    NetworkGuard, check_fw4_syn_flood_warning, cn_ip_path, read_cn_ip_file,
+    resolve_dns_bypass_gids, resolve_lan_cidrs, resolve_lan_ipv6_cidrs, update_cn_ip,
+};
+use canto::supervisor::{ProcessSupervisor, SupervisorTick, TickAction};
 
 #[tokio::main]
 async fn main() {
@@ -82,12 +88,18 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
     supervisor.verify_binary()?;
 
     let config_engine = RuntimeConfigEngine::from_settings(&settings)?;
-    config_engine.prepare_initial().await?;
+    let initial_overlayed = config_engine.prepare_initial().await?;
+    let initial_hints = extract_runtime_network_hints(&initial_overlayed);
 
-    let _network_guard = if apply_network {
+    let mut network_guard = if apply_network {
         Some(
-            NetworkGuard::start(settings.network.clone(), &settings.canto.work_dir, &fetcher)
-                .await?,
+            NetworkGuard::start(
+                settings.network.clone(),
+                &settings.canto.work_dir,
+                initial_hints,
+                &fetcher,
+            )
+            .await?,
         )
     } else {
         info!("Network rules disabled (pure proxy mode)");
@@ -110,21 +122,56 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
         None
     };
 
+    let source_interval = (config_engine.is_url_source()
+        && settings.singbox.refresh_interval_secs > 0)
+        .then(|| Duration::from_secs(settings.singbox.refresh_interval_secs));
+    let cnip_interval = (apply_network
+        && settings.network.bypass_cn
+        && settings.network.cn_ip_refresh_interval_secs > 0)
+        .then(|| Duration::from_secs(settings.network.cn_ip_refresh_interval_secs));
+
+    if let Some(interval) = source_interval {
+        info!("Refreshing URL source every {} seconds", interval.as_secs());
+    }
+    if let Some(interval) = cnip_interval {
+        info!("Refreshing cn_ip.txt every {} seconds", interval.as_secs());
+    }
+
     let supervisor_fut = async {
-        if config_engine.is_url_source() && settings.singbox.refresh_interval_secs > 0 {
-            let interval = Duration::from_secs(settings.singbox.refresh_interval_secs);
-            info!(
-                "Refreshing URL source every {} seconds",
-                settings.singbox.refresh_interval_secs
-            );
+        if source_interval.is_some() || cnip_interval.is_some() {
             supervisor
-                .run_supervised_with_refresh(interval, || async {
-                    match config_engine.refresh().await {
-                        Ok(outcome) if outcome.is_applied() => true,
-                        Ok(_) => false,
-                        Err(e) => {
-                            warn!("Refresh failed: {e}");
-                            false
+                .run_supervised_with_schedule(source_interval, cnip_interval, async |tick| {
+                    match tick {
+                        SupervisorTick::SourceRefresh => match config_engine.refresh().await {
+                            Ok(canto::config::RefreshOutcome::Apply { overlayed, .. }) => {
+                                let next_hints = extract_runtime_network_hints(&overlayed);
+                                if let Some(guard) = network_guard.as_mut()
+                                    && let Err(e) = guard.reload_hints(next_hints)
+                                {
+                                    warn!("Failed to reload nftables after source refresh: {e}");
+                                }
+                                TickAction::RestartSingBox
+                            }
+                            Ok(canto::config::RefreshOutcome::KeepCurrent) => TickAction::Continue,
+                            Err(e) => {
+                                warn!("Refresh failed: {e}");
+                                TickAction::Continue
+                            }
+                        },
+                        SupervisorTick::CnIpRefresh => {
+                            match update_cn_ip(&settings.canto.work_dir, &fetcher).await {
+                                Ok(cidrs) => {
+                                    if let Some(guard) = network_guard.as_mut()
+                                        && let Err(e) = guard.reload_cnip(cidrs)
+                                    {
+                                        warn!("Failed to reload nftables after cn_ip refresh: {e}");
+                                    }
+                                }
+                                Err(e) => {
+                                    warn!("cn_ip.txt refresh failed: {e}; keeping current list");
+                                }
+                            }
+                            TickAction::Continue
                         }
                     }
                 })
@@ -167,7 +214,14 @@ async fn handle_status(settings: Settings) -> Result<()> {
 
     match RuntimeConfigEngine::from_settings(&settings) {
         Ok(engine) => match engine.obtain_raw_source().await {
-            Ok(_) => info!("sing-box source: Available ({})", engine.locator()),
+            Ok(raw) => {
+                info!("sing-box source: Available ({})", engine.locator());
+                if !has_sniff_rule(&raw) {
+                    warn!(
+                        "sing-box source route.rules has no action=\"sniff\" rule; domain routing and FakeIP reversal may be incomplete"
+                    );
+                }
+            }
             Err(e) => error!("sing-box source: Unavailable ({}: {e})", engine.locator()),
         },
         Err(e) => error!("sing-box source: {e}"),
@@ -210,6 +264,10 @@ async fn handle_status(settings: Settings) -> Result<()> {
             "runtime config: Found ({})",
             settings.singbox.config_path.display()
         );
+        if let Some(hints) = read_runtime_hints(&settings.singbox.config_path) {
+            info!("fakeip_ipv4: {:?}", hints.fakeip_ipv4);
+            info!("clash_api_port: {:?}", hints.clash_api_port);
+        }
         let _ = supervisor.check_config(None);
     } else {
         info!(
@@ -218,16 +276,37 @@ async fn handle_status(settings: Settings) -> Result<()> {
         );
     }
 
+    info!(
+        "hosts overlay: enabled={}, paths={:?}",
+        settings.singbox.hosts_enabled, settings.singbox.hosts_paths
+    );
+    info!(
+        "clash_api_listen override: {}",
+        settings
+            .singbox
+            .clash_api_listen
+            .as_deref()
+            .unwrap_or("none")
+    );
     info!("capture: tproxy");
     info!("bypass_cn: {}", settings.network.bypass_cn);
+    info!(
+        "cn_ip_refresh_interval_secs: {}",
+        settings.network.cn_ip_refresh_interval_secs
+    );
+    info!("rule_priority: {}", settings.network.rule_priority);
     info!("tproxy fwmark: {:#x}", settings.network.fwmark);
     info!(
         "sing-box routing mark: {:#x}",
         settings.network.routing_mark
     );
+    info!("bypass_marks: {:?}", settings.network.bypass_marks);
     info!(
-        "proxy scope: lan={}, local={}, docker={}",
-        settings.network.lan, settings.network.local, settings.network.docker
+        "proxy scope: lan={}, local={}, docker={}, docker_cidrs={:?}",
+        settings.network.lan,
+        settings.network.local,
+        settings.network.docker,
+        settings.network.docker_cidrs
     );
     let ports_str = match &settings.network.ports {
         PortsFilter::Common => "common".to_string(),
@@ -241,6 +320,17 @@ async fn handle_status(settings: Settings) -> Result<()> {
     match resolve_lan_cidrs(&settings.network.lan_cidrs) {
         Ok(cidrs) => info!("LAN CIDRs: {}", cidrs.join(", ")),
         Err(e) => error!("LAN CIDRs: {e}"),
+    }
+    match resolve_lan_ipv6_cidrs(&settings.network.lan_ipv6_cidrs) {
+        Ok(cidrs) => info!("LAN IPv6 CIDRs: {}", cidrs.join(", ")),
+        Err(e) => error!("LAN IPv6 CIDRs: {e}"),
+    }
+    info!(
+        "dns_bypass_gids: {:?}",
+        resolve_dns_bypass_gids(&settings.network.dns_bypass_gids)
+    );
+    if let Some(warning) = check_fw4_syn_flood_warning(settings.network.fwmark) {
+        warn!("{warning}");
     }
     if settings.network.bypass_cn {
         let path = cn_ip_path(&settings.canto.work_dir);
@@ -288,11 +378,31 @@ async fn handle_config(cmd: ConfigCommands, settings: Settings) -> Result<()> {
             Ok(())
         }
         ConfigCommands::DumpNft => {
-            let ruleset = NetworkGuard::dump_ruleset(&settings.network, &settings.canto.work_dir)?;
+            let hints = read_runtime_hints(&settings.singbox.config_path).unwrap_or_else(|| {
+                info!("runtime config not found or unreadable; dump omits runtime hints");
+                RuntimeNetworkHints::default()
+            });
+            let ruleset =
+                NetworkGuard::dump_ruleset(&settings.network, &settings.canto.work_dir, &hints)?;
             print!("{ruleset}");
             Ok(())
         }
+        ConfigCommands::UpdateCnIp => {
+            let cidrs = update_cn_ip(&settings.canto.work_dir, &HttpFetcher::default()).await?;
+            info!(
+                "Updated {} with {} CN IPv4 CIDRs",
+                cn_ip_path(&settings.canto.work_dir).display(),
+                cidrs.len()
+            );
+            Ok(())
+        }
     }
+}
+
+fn read_runtime_hints(path: &std::path::Path) -> Option<RuntimeNetworkHints> {
+    let text = fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some(extract_runtime_network_hints(&value))
 }
 
 fn handle_clean_network(settings: Settings) -> Result<()> {

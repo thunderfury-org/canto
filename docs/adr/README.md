@@ -15,6 +15,7 @@
 - [0009](0009-tun-auto-redirect-default.md) *(superseded)*：TUN + `auto_redirect` 方案，已被 0010 取代
 - [0010](0010-gateway-owns-nft.md)：canto 直接持有 nftables；LAN 走 prerouting、本机走 output
 - [0011](0011-tproxy-only-cn-ip-file.md)：默认捕获统一走 tproxy；大陆 IP 绕过读取 `cn_ip.txt`
+- [0026](0026-unified-tproxy-and-openwrt-gateway-boundary.md)：全场景统一 `tproxy`、OpenWrt `fw4` 声明式边界与 sing-box 1.14+ 网关覆盖契约
 
 ## Web Studio 架构、持久化与编译契约
 

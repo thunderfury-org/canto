@@ -1,0 +1,36 @@
+[canto]
+work_dir = "/etc/canto/run"
+
+[singbox]
+binary = "/usr/bin/sing-box"
+source = "https://studio.example.com/sub/tok_your_profile_token"
+config_path = "/etc/canto/run/config.json"
+refresh_interval_secs = 86400
+hosts_enabled = true
+hosts_paths = ["/etc/hosts"]
+clash_api_listen = "0.0.0.0:9090"
+
+[network]
+enabled = true
+lan = true
+local = true
+docker = true
+tcp = true
+udp = true
+ports = "common"
+bypass_cn = true
+mixed_port = 7890
+tproxy_port = 7893
+dns_port = 1053
+lan_cidrs = []
+lan_ipv6_cidrs = []
+docker_cidrs = []
+bypass_marks = []
+dns_bypass_gids = []
+cn_ip_refresh_interval_secs = 604800
+rule_priority = 1000
+# fwmark = 424081
+# routing_mark = 424080
+
+[web]
+enabled = false
