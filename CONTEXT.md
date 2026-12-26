@@ -40,6 +40,10 @@ _Avoid_: 管道, auto_redirect, TUN
 nft 在打标/tproxy 之前按 `cn_ip.txt` 对目的地址 return。
 _Avoid_: geoip, 源配置 cnip
 
+**大陆 IP 列表**:
+**网关**用于**大陆 IP 绕过**的 IPv4 CIDR 列表（`cn_ip.txt`），支持上游列表拉取或本机维护，不依赖**源配置**中的 `cnip` 规则集。
+_Avoid_: 大陆 IP 源地址, geoip, cnip 规则集
+
 **配置模板 (Template)**:
 Web Studio 中可被多份订阅共用的 sing-box 配置骨架。配置编译只读取已保存的这份。
 _Avoid_: 模板文件, 基础配置, 草稿

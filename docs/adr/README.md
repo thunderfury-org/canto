@@ -17,6 +17,7 @@
 - [0011](0011-tproxy-only-cn-ip-file.md)：默认捕获统一走 tproxy；大陆 IP 绕过读取 `cn_ip.txt`
 - [0026](0026-unified-tproxy-and-openwrt-gateway-boundary.md)：全场景统一 `tproxy`、OpenWrt `fw4` 声明式边界与 sing-box 1.14+ 网关覆盖契约
 - [0027](0027-gateway-control-socket-and-source-refresh.md)：网关 UDS 控制通道、源配置条件刷新、封顶退避与闪存友好状态观测
+- [0028](0028-cn-ip-list-refresh-and-source-governance.md)：大陆 IP 列表多源回退、CIDR 规范化合并、条件刷新与控制面观测契约
 
 ## Web Studio 架构、持久化与编译契约
 
