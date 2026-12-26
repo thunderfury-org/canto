@@ -660,6 +660,9 @@ if ! grep -F -q "source refresh skipped" <<<"$refresh_out"; then
 fi
 pass "canto status (live) and canto refresh (unchanged/304) verified"
 
+# python3 -m http.server emits 1-second resolution Last-Modified without ETag;
+# advance past the current second so If-Modified-Since observes the rewrite.
+sleep 1.1
 source_json warn "198.19.0.0/16" "9091" >"$WORKDIR/http/source.json"
 if ! wait_for_log "Source refresh applied; restarting sing-box"; then
     sed -n '1,160p' "$WORKDIR/canto.log" >&2 || true
