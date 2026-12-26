@@ -16,6 +16,7 @@
 - [0010](0010-gateway-owns-nft.md)：canto 直接持有 nftables；LAN 走 prerouting、本机走 output
 - [0011](0011-tproxy-only-cn-ip-file.md)：默认捕获统一走 tproxy；大陆 IP 绕过读取 `cn_ip.txt`
 - [0026](0026-unified-tproxy-and-openwrt-gateway-boundary.md)：全场景统一 `tproxy`、OpenWrt `fw4` 声明式边界与 sing-box 1.14+ 网关覆盖契约
+- [0027](0027-gateway-control-socket-and-source-refresh.md)：网关 UDS 控制通道、源配置条件刷新、封顶退避与闪存友好状态观测
 
 ## Web Studio 架构、持久化与编译契约
 

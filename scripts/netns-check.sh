@@ -405,6 +405,19 @@ wait_for_log() {
     return 1
 }
 
+wait_for_log_after() {
+    local start_line="$1"
+    local needle="$2"
+    local i
+    for i in $(seq 1 40); do
+        if tail -n +"$((start_line + 1))" "$WORKDIR/canto.log" | grep -F -q "$needle"; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
 nft_canto_present() {
     ip netns exec "$NS_GW" nft list table inet canto >/dev/null 2>&1
 }
@@ -625,8 +638,31 @@ if [[ ! -f "$WORKDIR/run/source-cache.json" ]]; then
     sed -n '1,120p' "$WORKDIR/canto.log" >&2 || true
     fail "last-good source cache was not written"
 fi
-pass "last-good source cache written"
+if [[ ! -f "$WORKDIR/run/source-cache.meta.json" ]]; then
+    sed -n '1,120p' "$WORKDIR/canto.log" >&2 || true
+    fail "source cache metadata was not written"
+fi
+if [[ ! -S "$WORKDIR/run/canto.sock" ]]; then
+    sed -n '1,120p' "$WORKDIR/canto.log" >&2 || true
+    fail "control socket was not created"
+fi
+pass "last-good source cache, metadata, and control socket ready"
 
+status_out="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" status 2>&1)"
+if ! grep -F -q "gateway: Running" <<<"$status_out"; then
+    printf '%s\n' "$status_out" >&2
+    fail "canto status did not report live gateway state"
+fi
+refresh_out="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" refresh 2>&1)"
+if ! grep -F -q "source refresh skipped" <<<"$refresh_out"; then
+    printf '%s\n' "$refresh_out" >&2
+    fail "canto refresh on unchanged source did not skip restart"
+fi
+pass "canto status (live) and canto refresh (unchanged/304) verified"
+
+# python3 -m http.server emits 1-second resolution Last-Modified without ETag;
+# advance past the current second so If-Modified-Since observes the rewrite.
+sleep 1.1
 source_json warn "198.19.0.0/16" "9091" >"$WORKDIR/http/source.json"
 if ! wait_for_log "Source refresh applied; restarting sing-box"; then
     sed -n '1,160p' "$WORKDIR/canto.log" >&2 || true
@@ -675,8 +711,13 @@ sb_pid_after="$(pgrep -P "$CANTO_PID" | head -n1 || true)"
 [[ "$sb_pid_before" == "$sb_pid_after" ]] || fail "SIGHUP unexpectedly restarted sing-box ($sb_pid_before -> $sb_pid_after)"
 pass "SIGHUP refreshed @cnip without restarting sing-box"
 
+fail_log_line="$(wc -l < "$WORKDIR/canto.log")"
 stop_source_http
-if ! wait_for_log "Source refresh kept the current configuration"; then
+if ! wait_for_log_after "$fail_log_line" "Source refresh fetch failed"; then
+    sed -n '1,160p' "$WORKDIR/canto.log" >&2 || true
+    fail "stopped source HTTP did not trigger a new failed refresh attempt"
+fi
+if ! wait_for_log_after "$fail_log_line" "Source refresh kept the current configuration"; then
     sed -n '1,160p' "$WORKDIR/canto.log" >&2 || true
     fail "failed URL refresh did not keep the current process"
 fi

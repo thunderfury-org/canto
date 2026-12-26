@@ -83,6 +83,13 @@ canto --config /etc/canto/canto.toml status
 - 大陆 IP（`@cnip`）与非 FakeIP 非常用端口直连放行。
 - `/etc/hosts` 中定义的域名解析正常，`.lan` 域名无 DNS 环路。
 - LAN IPv6 DNS 请求被劫持至 `:1053`，WAN 无法访问 `7890/7893/1053` 与 `clash_api` 端口。
+- 需要手动触发源配置刷新时可执行（URL 与本地文件源均支持，并发自动/手动刷新单飞合并）：
+  ```sh
+  canto --config /etc/canto/canto.toml refresh
+  # 跳过 If-None-Match / If-Modified-Since 强制全量拉取：
+  canto --config /etc/canto/canto.toml refresh source --force
+  ```
+  `canto --config /etc/canto/canto.toml status` 在网关运行中直接读取 `work_dir/canto.sock` 的内存运行态（不会重复请求上游）；低频缓存元数据 `work_dir/source-cache.meta.json` 仅在缓存内容或校验头变化时写入闪存，`304`/无变化/失败重试零写盘。
 - 需要手动更新 `cn_ip.txt` 时可执行：
   ```sh
   canto --config /etc/canto/canto.toml config update-cn-ip

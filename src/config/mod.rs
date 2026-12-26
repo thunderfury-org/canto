@@ -16,7 +16,10 @@ pub use settings::{
     SingBoxSettings, WebSettings, parse_mark_match, parse_u32_mark,
 };
 pub use source::{
-    HttpFetcher, RefreshOutcome, SourceFetcher, SourceLocator, source_cache_path,
-    write_source_cache,
+    ConditionalFetchResult, FetchCondition, HttpFetcher, HttpValidators, InitialConfigReport,
+    RefreshOutcome, RefreshReport, RefreshStatus, SOURCE_CACHE_FILE, SOURCE_CACHE_META_FILE,
+    SourceCacheMeta, SourceFetcher, SourceLocator, SourceLocatorKind, StartupLoadSource,
+    read_source_cache_meta, source_cache_meta_path, source_cache_path, write_source_cache,
+    write_source_cache_meta,
 };
 pub use validator::{ConfigValidator, NoopValidator, SingBoxValidator};

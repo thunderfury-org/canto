@@ -4,23 +4,24 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::select;
+use tokio::sync::mpsc;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 use tracing::{error, info, warn};
 
 use crate::config::validator::ConfigValidator;
+use crate::control::{GatewayCommand, InflightGuard, PendingRefreshReply};
 use crate::error::{CantoError, Result};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SupervisorTick {
     SourceRefresh,
+    ManualSourceRefresh { force: bool, guard: InflightGuard },
     CnIpRefresh,
     CnIpFileReload,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TickAction {
     Continue,
-    RestartSingBox,
+    RestartSingBox(Option<PendingRefreshReply>),
 }
 
 pub struct ProcessSupervisor {
@@ -73,26 +74,36 @@ impl ProcessSupervisor {
     /// Callers must verify the binary and check the config before applying
     /// network rules and invoking this method.
     pub async fn run_supervised(&self) -> Result<()> {
-        self.run_supervised_with_schedule(None, None, async |_| TickAction::Continue)
-            .await
+        self.run_supervised_with_control(
+            || None,
+            None,
+            None,
+            |_| {},
+            async |_| TickAction::Continue,
+        )
+        .await
     }
 
-    /// Supervises sing-box alongside optional independent source and CN IP refresh timers
-    /// plus `SIGHUP` for live `cn_ip.txt` refreshes on Unix.
+    /// Supervises sing-box with a dynamic source refresh deadline, optional in-process
+    /// control command channel, child PID notifications, and `SIGHUP` handling on Unix.
     ///
     /// Keeps persistent signal receivers across ticks and races `on_tick` against
     /// `SIGINT`/`SIGTERM` so shutdown signals are never dropped during HTTP fetches.
-    pub async fn run_supervised_with_schedule<F>(
+    pub async fn run_supervised_with_control<D, C, F>(
         &self,
-        source_interval: Option<Duration>,
+        mut next_source_deadline: D,
         cnip_interval: Option<Duration>,
+        mut cmd_rx: Option<mpsc::Receiver<GatewayCommand>>,
+        mut on_child_started: C,
         mut on_tick: F,
     ) -> Result<()>
     where
+        D: FnMut() -> Option<Instant>,
+        C: FnMut(Option<u32>),
         F: AsyncFnMut(SupervisorTick) -> TickAction,
     {
-        let mut source_timer = make_interval(source_interval);
         let mut cnip_timer = make_interval(cnip_interval);
+        let mut pending_reply: Option<PendingRefreshReply> = None;
 
         #[cfg(unix)]
         let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -102,23 +113,51 @@ impl ProcessSupervisor {
             .map_err(|e| CantoError::Process(format!("Failed to listen for SIGHUP: {e}")))?;
 
         loop {
-            let mut child = self.spawn_child().await?;
+            let mut child = match self.spawn_child().await {
+                Ok(child) => child,
+                Err(e) => {
+                    on_child_started(None);
+                    drop(pending_reply.take());
+                    return Err(e);
+                }
+            };
+            let pid = child.id();
+            on_child_started(pid);
+            if let Some(reply) = pending_reply.take() {
+                reply.resolve(true, pid);
+            }
+
             loop {
+                let source_deadline = next_source_deadline();
                 #[cfg(unix)]
                 let event = Self::wait_for_event(
                     &mut child,
-                    source_timer.as_mut(),
+                    source_deadline,
                     cnip_timer.as_mut(),
+                    cmd_rx.as_mut(),
                     &mut sigterm,
                     &mut sighup,
                 )
-                .await?;
+                .await;
                 #[cfg(not(unix))]
-                let event =
-                    Self::wait_for_event(&mut child, source_timer.as_mut(), cnip_timer.as_mut())
-                        .await?;
+                let event = Self::wait_for_event(
+                    &mut child,
+                    source_deadline,
+                    cnip_timer.as_mut(),
+                    cmd_rx.as_mut(),
+                )
+                .await;
+
+                let event = match event {
+                    Ok(ev) => ev,
+                    Err(e) => {
+                        on_child_started(None);
+                        return Err(e);
+                    }
+                };
 
                 let Some(tick) = event else {
+                    on_child_started(None);
                     return Ok(());
                 };
 
@@ -151,13 +190,18 @@ impl ProcessSupervisor {
                 };
 
                 match action {
-                    Some(TickAction::RestartSingBox) => {
+                    Some(TickAction::RestartSingBox(reply)) => {
                         info!("Source refresh applied; restarting sing-box");
                         Self::terminate_child(&mut child).await;
+                        on_child_started(None);
+                        pending_reply = reply;
                         break;
                     }
                     Some(TickAction::Continue) => {}
-                    None => return Ok(()),
+                    None => {
+                        on_child_started(None);
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -166,8 +210,9 @@ impl ProcessSupervisor {
     #[cfg(unix)]
     async fn wait_for_event(
         child: &mut Child,
-        source_timer: Option<&mut Interval>,
+        source_deadline: Option<Instant>,
         cnip_timer: Option<&mut Interval>,
+        cmd_rx: Option<&mut mpsc::Receiver<GatewayCommand>>,
         sigterm: &mut tokio::signal::unix::Signal,
         sighup: &mut tokio::signal::unix::Signal,
     ) -> Result<Option<SupervisorTick>> {
@@ -187,7 +232,11 @@ impl ProcessSupervisor {
                 Ok(None)
             }
             _ = sighup.recv() => Ok(Some(SupervisorTick::CnIpFileReload)),
-            _ = next_tick(source_timer) => Ok(Some(SupervisorTick::SourceRefresh)),
+            cmd = recv_command(cmd_rx) => Ok(Some(SupervisorTick::ManualSourceRefresh {
+                force: cmd.force,
+                guard: cmd.guard,
+            })),
+            _ = sleep_until_opt(source_deadline) => Ok(Some(SupervisorTick::SourceRefresh)),
             _ = next_tick(cnip_timer) => Ok(Some(SupervisorTick::CnIpRefresh)),
         }
     }
@@ -195,8 +244,9 @@ impl ProcessSupervisor {
     #[cfg(not(unix))]
     async fn wait_for_event(
         child: &mut Child,
-        source_timer: Option<&mut Interval>,
+        source_deadline: Option<Instant>,
         cnip_timer: Option<&mut Interval>,
+        cmd_rx: Option<&mut mpsc::Receiver<GatewayCommand>>,
     ) -> Result<Option<SupervisorTick>> {
         select! {
             status = child.wait() => {
@@ -208,7 +258,11 @@ impl ProcessSupervisor {
                 Self::terminate_child(child).await;
                 Ok(None)
             }
-            _ = next_tick(source_timer) => Ok(Some(SupervisorTick::SourceRefresh)),
+            cmd = recv_command(cmd_rx) => Ok(Some(SupervisorTick::ManualSourceRefresh {
+                force: cmd.force,
+                guard: cmd.guard,
+            })),
+            _ = sleep_until_opt(source_deadline) => Ok(Some(SupervisorTick::SourceRefresh)),
             _ = next_tick(cnip_timer) => Ok(Some(SupervisorTick::CnIpRefresh)),
         }
     }
@@ -323,12 +377,29 @@ fn make_interval(duration: Option<Duration>) -> Option<Interval> {
     })
 }
 
+async fn sleep_until_opt(deadline: Option<Instant>) {
+    if let Some(deadline) = deadline {
+        tokio::time::sleep_until(deadline).await;
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
 async fn next_tick(timer: Option<&mut Interval>) {
     if let Some(interval) = timer {
         interval.tick().await;
     } else {
         std::future::pending::<()>().await;
     }
+}
+
+async fn recv_command(cmd_rx: Option<&mut mpsc::Receiver<GatewayCommand>>) -> GatewayCommand {
+    if let Some(rx) = cmd_rx
+        && let Some(cmd) = rx.recv().await
+    {
+        return cmd;
+    }
+    std::future::pending::<GatewayCommand>().await
 }
 
 impl crate::config::validator::ConfigValidator for ProcessSupervisor {

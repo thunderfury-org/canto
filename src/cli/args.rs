@@ -1,4 +1,4 @@
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
@@ -30,6 +30,9 @@ pub enum Commands {
     /// Query the current status of sing-box and network rules
     Status,
 
+    /// Trigger an immediate refresh on the running canto gateway via control socket
+    Refresh(RefreshArgs),
+
     /// Configuration management utilities
     #[command(subcommand)]
     Config(ConfigCommands),
@@ -43,6 +46,23 @@ pub struct RunArgs {
     /// Skip applying network routing and firewall rules (run in pure proxy mode)
     #[arg(long)]
     pub no_network: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct RefreshArgs {
+    /// Target to refresh on the running gateway
+    #[arg(value_enum, default_value_t = RefreshTarget::Source)]
+    pub target: RefreshTarget,
+
+    /// Skip HTTP conditional request headers (If-None-Match / If-Modified-Since)
+    #[arg(long)]
+    pub force: bool,
+}
+
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshTarget {
+    /// Refresh the gateway source configuration
+    Source,
 }
 
 #[derive(Subcommand, Debug)]

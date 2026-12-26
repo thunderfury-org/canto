@@ -41,8 +41,16 @@ canto
 ├── src/config/          # 配置管理与运行时覆盖
 │   ├── mod.rs
 │   ├── settings.rs      # canto.toml 序列化与反序列化
-│   ├── source.rs        # 源地址（文件 / URL）、缓存、刷新
+│   ├── source.rs        # 源地址（文件 / URL）、条件请求、缓存与元数据
+│   ├── runtime.rs       # 运行时配置引擎（覆盖、校验、原子切换）
 │   └── overlay.rs       # inbound / default_mark / hijack-dns 覆盖
+├── src/control/         # 网关本机控制面（UDS NDJSON、退避调度、单飞句柄）
+│   ├── mod.rs
+│   ├── protocol.rs      # 控制请求/响应与观测快照协议
+│   ├── schedule.rs      # 周期刷新与封顶指数退避状态机
+│   ├── state.rs         # GatewayControlHandle 与单飞合并
+│   └── uds.rs           # work_dir/canto.sock 服务与客户端
+├── src/time.rs          # 共享 UTC RFC3339 时间格式化与解析
 ├── src/network/         # 透明代理网络编排
 │   ├── mod.rs
 │   ├── cnip.rs          # cn_ip.txt 解析、下载与原子更新
@@ -151,9 +159,9 @@ FakeIP 与保护端口：
 
 ### 4.1 源配置
 
-`[singbox].source` 为必填源地址：本地文件路径或 `http://` / `https://` URL（包括 Studio 的 `/sub/:token`）。URL 使用系统 CA，不配自定义 Header。上次成功的源配置缓存在 `work_dir/source-cache.json`；启动时拉不到且没有缓存则拒绝接管网络。纯服务端模式不读源地址。
+`[singbox].source` 为必填源地址：本地文件路径或 `http://` / `https://` URL（包括 Studio 的 `/sub/:token`）。URL 使用系统 CA，不配自定义 Header，默认沿用 `reqwest` 拉取通道。上次成功的源配置原子缓存在 `work_dir/source-cache.json`，低频条件请求元数据（`source_url`、`etag`、`last_modified`、`cached_at`、`last_applied_at`）仅在内容更新或校验头变化时原子写入 `work_dir/source-cache.meta.json`；启动时拉不到且没有缓存则拒绝接管网络。纯服务端模式不读源地址。
 
-`config_path` 是运行时输出路径。`canto run`、`canto config generate`、以及未指定 `--config` 的 `canto config check` 都会重新取得源配置并覆盖；`status` 用同一路径探测源配置是否可用。`run` 在 URL 源上还会按 `refresh_interval_secs` 刷新（`0` 关闭）：拉取或 check 失败、以及覆盖结果与当前运行时配置相同，都保持当前 sing-box，不拆 nft。
+`config_path` 是运行时输出路径。`canto run`、`canto config generate`、以及未指定 `--config` 的 `canto config check` 都会重新取得源配置并覆盖；`status` 在网关运行中通过 `work_dir/canto.sock` 直接读取运行态与刷新状态（不重复请求上游），在网关离线时展示缓存元数据并保留源地址可用性预检。`run` 在 URL 源上按 `refresh_interval_secs` 刷新（`0` 关闭），支持 HTTP `ETag`/`If-None-Match` 与 `Last-Modified`/`If-Modified-Since` 条件请求；周期失败或 `refresh_interval_secs > 0` 的启动缓存降级启用内置封顶指数退避（`5m → 15m → 1h → 4h`，单步不超过 `refresh_interval_secs`）。拉取或 check 失败、HTTP `304` 以及覆盖结果与当前运行时配置相同，都保持当前 sing-box，不拆 nft。`canto refresh [source] [--force]` 经 `canto.sock` 同步触发即时刷新（URL 与本地文件源均支持，并发触发单飞合并）；`SIGHUP` 仍专职从磁盘刷新 `cn_ip.txt` 且不重启 sing-box。
 
 加载失败直接拒绝启动：
 * 未配置 `source`
