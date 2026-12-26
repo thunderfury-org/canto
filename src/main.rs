@@ -4,10 +4,15 @@ use std::time::Duration;
 use tracing::{Level, error, info, warn};
 use tracing_subscriber::FmtSubscriber;
 
-use canto::cli::{Cli, Commands, ConfigCommands, RunArgs};
+use canto::cli::{Cli, Commands, ConfigCommands, RefreshArgs, RefreshTarget, RunArgs};
 use canto::config::{
-    HttpFetcher, PortsFilter, RuntimeConfigEngine, RuntimeNetworkHints, Settings,
-    extract_runtime_network_hints, has_sniff_rule,
+    HttpFetcher, PortsFilter, RefreshStatus, RuntimeConfigEngine, RuntimeNetworkHints, Settings,
+    StartupLoadSource, extract_runtime_network_hints, has_sniff_rule, read_source_cache_meta,
+    source_cache_meta_path,
+};
+use canto::control::{
+    BoundControlSocket, ControlClient, GatewayControlHandle, GatewayStatusSnapshot,
+    InitialStatusConfig, RefreshTrigger, control_socket_path, execute_source_refresh,
 };
 use canto::error::{CantoError, Result};
 use canto::network::{
@@ -51,6 +56,7 @@ async fn run_app(cli: Cli) -> Result<()> {
     match cli.command {
         Commands::Run(args) => handle_run(args, settings).await,
         Commands::Status => handle_status(settings).await,
+        Commands::Refresh(args) => handle_refresh(args, settings).await,
         Commands::Config(cmd) => handle_config(cmd, settings).await,
         Commands::CleanNetwork => handle_clean_network(settings),
     }
@@ -63,7 +69,7 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
 
     // Server-only mode: network capture disabled and Web Studio enabled.
     // Operates purely as a configuration generator and web distribution service,
-    // requiring no root privileges or sing-box process supervisor.
+    // requiring no root privileges, sing-box process supervisor, or control socket.
     if !settings.network.enabled && settings.web.enabled {
         info!("canto running in server-only mode (Web Studio)");
         if settings.web.admin_token.trim().is_empty() {
@@ -78,6 +84,12 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
         return Ok(());
     }
 
+    // Exclusively claim canto.sock before touching config.json or nftables so a
+    // concurrent second instance never races past startup checks and tears down
+    // the live instance's rules on exit.
+    let socket_path = control_socket_path(&settings.canto.work_dir);
+    let bound_control = BoundControlSocket::bind(socket_path).await?;
+
     let apply_network = settings.network.should_apply_capture(args.no_network)?;
     let fetcher = HttpFetcher::default();
 
@@ -89,8 +101,8 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
     supervisor.verify_binary()?;
 
     let config_engine = RuntimeConfigEngine::from_settings(&settings)?;
-    let initial_overlayed = config_engine.prepare_initial().await?;
-    let initial_hints = extract_runtime_network_hints(&initial_overlayed);
+    let initial_report = config_engine.prepare_initial_detailed().await?;
+    let initial_hints = extract_runtime_network_hints(&initial_report.overlayed);
 
     let mut network_guard = if apply_network {
         Some(
@@ -107,18 +119,12 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
         None
     };
 
-    let (web_shutdown_tx, web_shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-    let web_task = if settings.web.enabled {
+    // Bind Web Studio before spawning the control server task so any port bind
+    // failure unwinds `bound_control` synchronously and removes canto.sock.
+    let bound_web = if settings.web.enabled {
         let web_server =
             canto::web::WebServer::new(settings.web.clone(), settings.canto.work_dir.clone());
-        let bound_server = web_server.bind().await?;
-        Some(tokio::spawn(async move {
-            bound_server
-                .run_with_signal(async {
-                    let _ = web_shutdown_rx.await;
-                })
-                .await
-        }))
+        Some(web_server.bind().await?)
     } else {
         None
     };
@@ -131,35 +137,99 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
         && settings.network.cn_ip_refresh_interval_secs > 0)
         .then(|| Duration::from_secs(settings.network.cn_ip_refresh_interval_secs));
 
+    let (control_handle, cmd_rx) = GatewayControlHandle::new(InitialStatusConfig {
+        locator: config_engine.locator().clone(),
+        startup_source: initial_report.load_source,
+        startup_fallback_error: initial_report.fallback_error,
+        source_interval,
+    });
+
     if let Some(interval) = source_interval {
-        info!("Refreshing URL source every {} seconds", interval.as_secs());
+        if initial_report.load_source == StartupLoadSource::CacheFallback {
+            let next_at = control_handle
+                .snapshot()
+                .source
+                .next_refresh_at
+                .unwrap_or_default();
+            warn!("Started from source-cache.json fallback; scheduling backoff retry at {next_at}");
+        } else {
+            info!("Refreshing URL source every {} seconds", interval.as_secs());
+        }
     }
     if let Some(interval) = cnip_interval {
         info!("Refreshing cn_ip.txt every {} seconds", interval.as_secs());
     }
 
+    let control_server = bound_control.into_server(control_handle.clone());
+    let (control_shutdown_tx, control_shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut control_task = tokio::spawn(async move {
+        control_server
+            .run_with_signal(async {
+                let _ = control_shutdown_rx.await;
+            })
+            .await
+    });
+
+    let (web_shutdown_tx, web_shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let web_task = bound_web.map(|bound_server| {
+        tokio::spawn(async move {
+            bound_server
+                .run_with_signal(async {
+                    let _ = web_shutdown_rx.await;
+                })
+                .await
+        })
+    });
+
     let supervisor_fut = async {
         supervisor
-            .run_supervised_with_schedule(source_interval, cnip_interval, async |tick| {
-                match tick {
+            .run_supervised_with_control(
+                || control_handle.next_source_deadline(),
+                cnip_interval,
+                Some(cmd_rx),
+                |pid| control_handle.set_sing_box_pid(pid),
+                async |tick| match tick {
                     SupervisorTick::SourceRefresh => {
-                        match config_engine
-                            .refresh_with(|next_hints| {
-                                if let Some(guard) = network_guard.as_mut() {
-                                    guard.refresh_hints(next_hints)?;
+                        let Some(guard) = control_handle.begin_auto_refresh() else {
+                            return TickAction::Continue;
+                        };
+                        match execute_source_refresh(
+                            RefreshTrigger::Periodic,
+                            false,
+                            guard,
+                            &config_engine,
+                            &control_handle,
+                            |next_hints| {
+                                if let Some(net_guard) = network_guard.as_mut() {
+                                    net_guard.refresh_hints(next_hints)?;
                                 }
                                 Ok(())
-                            })
-                            .await
+                            },
+                        )
+                        .await
                         {
-                            Ok(canto::config::RefreshOutcome::Apply { .. }) => {
-                                TickAction::RestartSingBox
-                            }
-                            Ok(canto::config::RefreshOutcome::KeepCurrent) => TickAction::Continue,
-                            Err(e) => {
-                                warn!("Refresh failed: {e}");
-                                TickAction::Continue
-                            }
+                            Some(reply) => TickAction::RestartSingBox(Some(reply)),
+                            None => TickAction::Continue,
+                        }
+                    }
+                    SupervisorTick::ManualSourceRefresh { force, guard } => {
+                        match execute_source_refresh(
+                            RefreshTrigger::Manual,
+                            force,
+                            guard,
+                            &config_engine,
+                            &control_handle,
+                            |next_hints| {
+                                if let Some(net_guard) = network_guard.as_mut() {
+                                    net_guard.refresh_hints(next_hints)?;
+                                }
+                                Ok(())
+                            },
+                        )
+                        .await
+                        {
+                            Some(reply) => TickAction::RestartSingBox(Some(reply)),
+                            None => TickAction::Continue,
                         }
                     }
                     SupervisorTick::CnIpRefresh => match fetch_cn_ip(&fetcher).await {
@@ -203,8 +273,8 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
                         }
                         TickAction::Continue
                     }
-                }
-            })
+                },
+            )
             .await
     };
 
@@ -231,27 +301,78 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
         supervisor_fut.await
     };
 
+    let _ = control_shutdown_tx.send(());
+    match (&mut control_task).await {
+        Ok(Err(e)) => warn!("Gateway control socket error on exit: {e}"),
+        Err(e) => warn!("Gateway control socket join error: {e}"),
+        Ok(Ok(())) => {}
+    }
+
     run_res?;
     info!("canto shutdown complete");
     Ok(())
 }
 
+async fn handle_refresh(args: RefreshArgs, settings: Settings) -> Result<()> {
+    match args.target {
+        RefreshTarget::Source => {
+            let client = ControlClient::new(control_socket_path(&settings.canto.work_dir));
+            let result = client.refresh_source(args.force).await?;
+            match result.status {
+                RefreshStatus::Applied => {
+                    info!(
+                        "source refresh applied (sing-box restarted, pid={}): {}",
+                        result
+                            .sing_box_pid
+                            .map(|p| p.to_string())
+                            .unwrap_or_else(|| "unknown".to_string()),
+                        result.message
+                    );
+                    Ok(())
+                }
+                RefreshStatus::NotModified => {
+                    info!("source refresh skipped (not modified): {}", result.message);
+                    Ok(())
+                }
+                RefreshStatus::Unchanged => {
+                    info!("source refresh skipped (unchanged): {}", result.message);
+                    Ok(())
+                }
+                RefreshStatus::Failed => Err(CantoError::Config(format!(
+                    "source refresh failed (kept current runtime state): {}",
+                    result.message
+                ))),
+            }
+        }
+    }
+}
+
 async fn handle_status(settings: Settings) -> Result<()> {
     info!("Checking canto environment status...");
 
-    match RuntimeConfigEngine::from_settings(&settings) {
-        Ok(engine) => match engine.obtain_raw_source().await {
-            Ok(raw) => {
-                info!("sing-box source: Available ({})", engine.locator());
-                if !has_sniff_rule(&raw) {
-                    warn!(
-                        "sing-box source route.rules has no action=\"sniff\" rule; domain routing and FakeIP reversal may be incomplete"
-                    );
-                }
+    let client = ControlClient::new(control_socket_path(&settings.canto.work_dir));
+    match client.status_if_running().await {
+        Ok(Some(snapshot)) => {
+            log_live_gateway_status(&snapshot);
+            if let Some(config) = read_runtime_json(&settings.singbox.config_path)
+                && !has_sniff_rule(&config)
+            {
+                warn!(
+                    "sing-box runtime config route.rules has no action=\"sniff\" rule; domain routing and FakeIP reversal may be incomplete"
+                );
             }
-            Err(e) => error!("sing-box source: Unavailable ({}: {e})", engine.locator()),
-        },
-        Err(e) => error!("sing-box source: {e}"),
+        }
+        Ok(None) => {
+            info!("gateway: Not running");
+            log_cached_source_meta(&settings.canto.work_dir);
+            probe_offline_source(&settings).await;
+        }
+        Err(e) => {
+            warn!(
+                "gateway control socket query failed ({e}); gateway may still be running, skipping upstream source probe"
+            );
+            log_cached_source_meta(&settings.canto.work_dir);
+        }
     }
 
     let supervisor = ProcessSupervisor::new(
@@ -378,6 +499,85 @@ async fn handle_status(settings: Settings) -> Result<()> {
     Ok(())
 }
 
+fn log_live_gateway_status(snapshot: &GatewayStatusSnapshot) {
+    info!(
+        "gateway: Running (pid={}, started_at={})",
+        snapshot.gateway_pid, snapshot.started_at
+    );
+    info!(
+        "sing-box process: pid={}",
+        snapshot
+            .sing_box_pid
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "none".to_string())
+    );
+    let src = &snapshot.source;
+    info!(
+        "sing-box source: {} (kind={}, startup={})",
+        src.locator,
+        src.kind.as_str(),
+        src.startup_source.as_str()
+    );
+    if let Some(ref err) = src.startup_fallback_error {
+        warn!("startup cache fallback reason: {err}");
+    }
+    info!(
+        "source refresh: interval_secs={}, schedule_mode={}, in_flight={}, consecutive_failures={}",
+        src.refresh_interval_secs,
+        src.schedule_mode.as_str(),
+        src.in_flight,
+        src.consecutive_failures
+    );
+    info!(
+        "source refresh timestamps: last_attempt={}, last_trigger={}, last_success={}, last_applied={}, next_refresh={}",
+        src.last_attempt_at.as_deref().unwrap_or("none"),
+        src.last_trigger
+            .map(RefreshTrigger::as_str)
+            .unwrap_or("none"),
+        src.last_success_at.as_deref().unwrap_or("none"),
+        src.last_applied_at.as_deref().unwrap_or("none"),
+        src.next_refresh_at.as_deref().unwrap_or("none")
+    );
+    if let Some(outcome) = src.last_outcome {
+        info!(
+            "source refresh last outcome: {} ({})",
+            outcome.as_str(),
+            src.last_reason.as_deref().unwrap_or("")
+        );
+    }
+}
+
+fn log_cached_source_meta(work_dir: &std::path::Path) {
+    let meta_path = source_cache_meta_path(work_dir);
+    if let Some(meta) = read_source_cache_meta(&meta_path) {
+        info!(
+            "source cache meta: url={}, etag={}, last_modified={}, cached_at={}, last_applied_at={}",
+            meta.source_url,
+            meta.validators.etag.as_deref().unwrap_or("none"),
+            meta.validators.last_modified.as_deref().unwrap_or("none"),
+            meta.cached_at,
+            meta.last_applied_at
+        );
+    }
+}
+
+async fn probe_offline_source(settings: &Settings) {
+    match RuntimeConfigEngine::from_settings(settings) {
+        Ok(engine) => match engine.obtain_raw_source().await {
+            Ok(raw) => {
+                info!("sing-box source: Available ({})", engine.locator());
+                if !has_sniff_rule(&raw) {
+                    warn!(
+                        "sing-box source route.rules has no action=\"sniff\" rule; domain routing and FakeIP reversal may be incomplete"
+                    );
+                }
+            }
+            Err(e) => error!("sing-box source: Unavailable ({}: {e})", engine.locator()),
+        },
+        Err(e) => error!("sing-box source: {e}"),
+    }
+}
+
 async fn handle_config(cmd: ConfigCommands, settings: Settings) -> Result<()> {
     match cmd {
         ConfigCommands::Generate { output } => {
@@ -431,9 +631,13 @@ async fn handle_config(cmd: ConfigCommands, settings: Settings) -> Result<()> {
     }
 }
 
-fn read_runtime_hints(path: &std::path::Path) -> Option<RuntimeNetworkHints> {
+fn read_runtime_json(path: &std::path::Path) -> Option<serde_json::Value> {
     let text = fs::read_to_string(path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn read_runtime_hints(path: &std::path::Path) -> Option<RuntimeNetworkHints> {
+    let value = read_runtime_json(path)?;
     Some(extract_runtime_network_hints(&value))
 }
 

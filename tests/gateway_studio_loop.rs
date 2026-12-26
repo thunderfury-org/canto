@@ -1,7 +1,8 @@
 use axum::http::StatusCode;
 use canto::config::WebSettings;
 use canto::config::{
-    HttpFetcher, NetworkSettings, NoopValidator, RefreshOutcome, RuntimeConfigEngine, SourceLocator,
+    HttpFetcher, NetworkSettings, NoopValidator, RefreshOutcome, RefreshStatus,
+    RuntimeConfigEngine, SourceLocator, read_source_cache_meta,
 };
 use canto::supervisor::ProcessSupervisor;
 use canto::web::WebServer;
@@ -242,11 +243,24 @@ async fn test_gateway_refresh_applies_studio_updates_and_skips_unchanged() {
     );
 
     engine.prepare_initial().await.unwrap();
-
-    let unchanged = engine.refresh().await.unwrap();
+    let initial_meta = read_source_cache_meta(engine.meta_path()).expect("meta written on init");
     assert!(
-        matches!(unchanged, RefreshOutcome::KeepCurrent),
-        "identical studio source should not restart"
+        initial_meta.validators.etag.is_some(),
+        "studio should return ETag"
+    );
+
+    let not_mod = engine.refresh_detailed(false, |_| Ok(())).await;
+    assert_eq!(
+        not_mod.status,
+        RefreshStatus::NotModified,
+        "identical studio source should return HTTP 304 Not Modified"
+    );
+
+    let forced_unchanged = engine.refresh_detailed(true, |_| Ok(())).await;
+    assert_eq!(
+        forced_unchanged.status,
+        RefreshStatus::Unchanged,
+        "forced fetch of identical studio source should skip restart"
     );
 
     let update = json!({
@@ -265,13 +279,13 @@ async fn test_gateway_refresh_applies_studio_updates_and_skips_unchanged() {
     assert_eq!(status, StatusCode::OK, "{updated}");
     assert_eq!(updated["nodeCount"], 2);
 
-    let applied = engine.refresh().await.unwrap();
-    let RefreshOutcome::Apply {
-        overlayed: next, ..
-    } = applied
-    else {
-        panic!("expected Apply after studio published new nodes");
-    };
+    let applied = engine.refresh_detailed(false, |_| Ok(())).await;
+    assert_eq!(
+        applied.status,
+        RefreshStatus::Applied,
+        "expected Applied after studio published new nodes"
+    );
+    let next = applied.applied_overlay.expect("applied overlay");
     let tags: Vec<&str> = next["outbounds"]
         .as_array()
         .unwrap()
@@ -280,6 +294,8 @@ async fn test_gateway_refresh_applies_studio_updates_and_skips_unchanged() {
         .collect();
     assert!(tags.contains(&"HK-01"), "{tags:?}");
     assert!(tags.contains(&"HK-02"), "{tags:?}");
+    let next_meta = read_source_cache_meta(engine.meta_path()).expect("meta refreshed");
+    assert_ne!(next_meta.validators.etag, initial_meta.validators.etag);
 }
 
 #[tokio::test]

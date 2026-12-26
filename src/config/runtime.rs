@@ -9,14 +9,40 @@ use crate::config::overlay::{
 };
 use crate::config::settings::{NetworkSettings, Settings};
 use crate::config::source::{
-    HttpFetcher, RefreshOutcome, SourceFetcher, SourceLocator, parse_source_object,
-    read_source_cache, source_cache_path, write_source_cache,
+    ConditionalFetchResult, FetchCondition, HttpFetcher, HttpValidators, InitialConfigReport,
+    RefreshOutcome, RefreshReport, RefreshStatus, SourceCacheMeta, SourceFetcher, SourceLocator,
+    StartupLoadSource, parse_source_object, read_source_cache, read_source_cache_meta,
+    source_cache_meta_path, source_cache_path, write_source_cache, write_source_cache_meta,
 };
 use crate::config::validator::{ConfigValidator, SingBoxValidator};
 use crate::error::{CantoError, Result};
+use crate::time::now_rfc3339;
 
-/// Deep module managing gateway source ingestion, overlay injection,
-/// syntax validation, last-good caching, and atomic runtime configuration updates.
+struct StagingFileGuard {
+    path: PathBuf,
+    active: bool,
+}
+
+impl StagingFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, active: true }
+    }
+
+    fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for StagingFileGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Deep module managing gateway source ingestion, conditional HTTP fetching,
+/// overlay injection, syntax validation, last-good caching, and atomic runtime updates.
 pub struct RuntimeConfigEngine<F = HttpFetcher, V = SingBoxValidator> {
     locator: SourceLocator,
     network: NetworkSettings,
@@ -24,6 +50,7 @@ pub struct RuntimeConfigEngine<F = HttpFetcher, V = SingBoxValidator> {
     work_dir: PathBuf,
     runtime_path: PathBuf,
     cache_path: PathBuf,
+    meta_path: PathBuf,
     fetcher: F,
     validator: V,
 }
@@ -36,6 +63,7 @@ impl RuntimeConfigEngine<HttpFetcher, SingBoxValidator> {
         let work_dir = settings.canto.work_dir.clone();
         let runtime_path = settings.singbox.config_path.clone();
         let cache_path = source_cache_path(&work_dir);
+        let meta_path = source_cache_meta_path(&work_dir);
         let fetcher = HttpFetcher::default();
         let validator = SingBoxValidator::new(settings.singbox.binary.clone());
         Ok(Self {
@@ -45,6 +73,7 @@ impl RuntimeConfigEngine<HttpFetcher, SingBoxValidator> {
             work_dir,
             runtime_path,
             cache_path,
+            meta_path,
             fetcher,
             validator,
         })
@@ -66,6 +95,7 @@ where
         validator: V,
     ) -> Self {
         let cache_path = source_cache_path(&work_dir);
+        let meta_path = source_cache_meta_path(&work_dir);
         Self {
             locator,
             network,
@@ -73,6 +103,7 @@ where
             work_dir,
             runtime_path,
             cache_path,
+            meta_path,
             fetcher,
             validator,
         }
@@ -94,6 +125,10 @@ where
         &self.cache_path
     }
 
+    pub fn meta_path(&self) -> &Path {
+        &self.meta_path
+    }
+
     /// Obtains raw source config from file or URL (falling back to cache on failure).
     pub async fn obtain_raw_source(&self) -> Result<Value> {
         match &self.locator {
@@ -111,137 +146,418 @@ where
         }
     }
 
-    /// Prepares initial runtime config: fetches source, applies overlay, validates syntax,
-    /// atomically writes to runtime path, and writes source cache if URL.
+    /// Prepares initial runtime config, returning only the overlayed JSON.
     pub async fn prepare_initial(&self) -> Result<Value> {
+        Ok(self.prepare_initial_detailed().await?.overlayed)
+    }
+
+    /// Prepares initial runtime config with full startup provenance:
+    /// uses conditional HTTP requests when valid cache metadata matches the current URL,
+    /// always re-applies gateway overlays and validates before atomic install, and records
+    /// `StartupLoadSource::CacheFallback` when falling back to `source-cache.json`.
+    pub async fn prepare_initial_detailed(&self) -> Result<InitialConfigReport> {
         if let Some(parent) = self.runtime_path.parent() {
             fs::create_dir_all(parent)?;
         }
         fs::create_dir_all(&self.work_dir)?;
         info!("Loading source config from {}", self.locator);
-        let raw = self.obtain_raw_source().await?;
-        let overlayed = apply_runtime_overlay(raw.clone(), &self.network, &self.overlay_options)?;
 
-        let next = self.runtime_path.with_extension("json.next");
-        write_runtime_config(&overlayed, &next)?;
-
-        if let Err(e) = self.validator.validate_config(&next) {
-            let _ = fs::remove_file(&next);
-            return Err(e);
+        match &self.locator {
+            SourceLocator::File(path) => {
+                let raw = load_source(path)?;
+                let overlayed = apply_runtime_overlay(raw, &self.network, &self.overlay_options)?;
+                self.stage_validate_and_install_with(&overlayed, |_| Ok(()))?;
+                info!(
+                    "Runtime configuration successfully initialized at {}",
+                    self.runtime_path.display()
+                );
+                Ok(InitialConfigReport {
+                    overlayed,
+                    load_source: StartupLoadSource::File,
+                    fallback_error: None,
+                })
+            }
+            SourceLocator::Url(url) => self.prepare_initial_url(url).await,
         }
-
-        if let Err(e) = fs::rename(&next, &self.runtime_path) {
-            let _ = fs::remove_file(&next);
-            return Err(CantoError::Io(e));
-        }
-
-        if self.locator.is_url()
-            && let Err(e) = write_source_cache(&self.cache_path, &raw)
-        {
-            warn!("Failed to write source cache: {e}");
-        }
-
-        info!(
-            "Runtime configuration successfully initialized at {}",
-            self.runtime_path.display()
-        );
-        Ok(overlayed)
     }
 
-    /// Refreshes source at runtime.
-    ///
-    /// Fetches live source (if URL). If fetch fails or config check fails,
-    /// upholds ADR-0004 by keeping current runtime configuration intact.
-    /// Returns `Ok(RefreshOutcome::Apply)` if configuration changed and was atomically applied,
-    /// or `Ok(RefreshOutcome::KeepCurrent)` if unchanged or failed.
+    async fn prepare_initial_url(&self, url: &str) -> Result<InitialConfigReport> {
+        let cached = read_source_cache(&self.cache_path);
+        let existing_meta = read_source_cache_meta(&self.meta_path);
+        let condition = build_condition(url, cached.is_some(), existing_meta.as_ref());
+
+        match self.fetcher.fetch_conditional(url, &condition).await {
+            Ok(ConditionalFetchResult::NotModified(validators)) => {
+                let Some(raw) = cached else {
+                    return Err(CantoError::Config(format!(
+                        "Source '{url}' returned HTTP 304 Not Modified without a usable local cache"
+                    )));
+                };
+                let overlayed = apply_runtime_overlay(raw, &self.network, &self.overlay_options)?;
+                self.stage_validate_and_install_with(&overlayed, |_| Ok(()))?;
+                self.update_meta_if_changed(url, existing_meta.as_ref(), &validators, false);
+                info!(
+                    "Source '{}' returned 304 Not Modified; re-applied overlay from local cache",
+                    url
+                );
+                Ok(InitialConfigReport {
+                    overlayed,
+                    load_source: StartupLoadSource::Live,
+                    fallback_error: None,
+                })
+            }
+            Ok(ConditionalFetchResult::Modified { body, validators }) => {
+                match parse_source_object(&body, url) {
+                    Ok(raw) => {
+                        let overlayed = apply_runtime_overlay(
+                            raw.clone(),
+                            &self.network,
+                            &self.overlay_options,
+                        )?;
+                        self.stage_validate_and_install_with(&overlayed, |_| Ok(()))?;
+                        self.persist_cache_and_meta(url, &raw, &validators);
+                        info!(
+                            "Runtime configuration successfully initialized at {}",
+                            self.runtime_path.display()
+                        );
+                        Ok(InitialConfigReport {
+                            overlayed,
+                            load_source: StartupLoadSource::Live,
+                            fallback_error: None,
+                        })
+                    }
+                    Err(err) => self.fallback_initial_from_cache(url, cached, err),
+                }
+            }
+            Err(err) => self.fallback_initial_from_cache(url, cached, err),
+        }
+    }
+
+    fn fallback_initial_from_cache(
+        &self,
+        url: &str,
+        cached: Option<Value>,
+        err: CantoError,
+    ) -> Result<InitialConfigReport> {
+        let Some(raw) = cached else {
+            return Err(err);
+        };
+        let reason = err.to_string();
+        warn!("Failed to fetch live source '{url}' ({reason}); falling back to last-good cache");
+        let overlayed = apply_runtime_overlay(raw, &self.network, &self.overlay_options)?;
+        self.stage_validate_and_install_with(&overlayed, |_| Ok(()))?;
+        info!(
+            "Runtime configuration initialized from cache fallback at {}",
+            self.runtime_path.display()
+        );
+        Ok(InitialConfigReport {
+            overlayed,
+            load_source: StartupLoadSource::CacheFallback,
+            fallback_error: Some(reason),
+        })
+    }
+
+    fn stage_validate_and_install_with<H>(
+        &self,
+        overlayed: &Value,
+        on_before_commit: H,
+    ) -> Result<()>
+    where
+        H: FnOnce(RuntimeNetworkHints) -> Result<()>,
+    {
+        let next = self.runtime_path.with_extension("json.next");
+        let mut staging_guard = StagingFileGuard::new(next.clone());
+        write_runtime_config(overlayed, &next)
+            .map_err(|e| CantoError::Config(format!("Failed to write staging config: {e}")))?;
+
+        self.validator
+            .validate_config(&next)
+            .map_err(|e| CantoError::Config(format!("Refreshed config failed validation: {e}")))?;
+
+        let next_hints = extract_runtime_network_hints(overlayed);
+        on_before_commit(next_hints)
+            .map_err(|e| CantoError::Network(format!("Pre-commit network refresh failed: {e}")))?;
+
+        fs::rename(&next, &self.runtime_path).map_err(|e| {
+            CantoError::Io(std::io::Error::new(
+                e.kind(),
+                format!("Failed to install refreshed runtime config: {e}"),
+            ))
+        })?;
+        staging_guard.disarm();
+        Ok(())
+    }
+
+    /// Refreshes source at runtime using conditional requests.
     pub async fn refresh(&self) -> Result<RefreshOutcome> {
         self.refresh_with(|_| Ok(())).await
     }
 
     /// Refreshes source at runtime, invoking `on_before_commit` after staging and validation
     /// but BEFORE atomically replacing `runtime_path` or updating `source-cache.json`.
-    ///
-    /// If `on_before_commit` fails (for example, `nft -f -` fails), staging is removed and
-    /// `RefreshOutcome::KeepCurrent` is returned so config and nft rules never drift out of sync.
     pub async fn refresh_with<H>(&self, on_before_commit: H) -> Result<RefreshOutcome>
     where
         H: FnOnce(RuntimeNetworkHints) -> Result<()>,
     {
-        let SourceLocator::Url(url) = &self.locator else {
-            return Ok(RefreshOutcome::KeepCurrent);
-        };
-
-        let body = match self.fetcher.fetch(url).await {
-            Ok(body) => body,
-            Err(e) => {
-                warn!("Source refresh fetch failed: {e}; keeping current config");
-                info!("Source refresh kept the current configuration");
-                return Ok(RefreshOutcome::KeepCurrent);
+        let (report, applied_raw) = self.refresh_inner(false, on_before_commit).await;
+        match (report.status, applied_raw, report.applied_overlay) {
+            (RefreshStatus::Applied, Some(raw), Some(overlayed)) => {
+                Ok(RefreshOutcome::Apply { raw, overlayed })
             }
-        };
+            _ => Ok(RefreshOutcome::KeepCurrent),
+        }
+    }
 
-        let raw = match parse_source_object(&body, url) {
-            Ok(raw) => raw,
-            Err(e) => {
-                warn!("Source refresh JSON parse failed: {e}; keeping current config");
+    /// Refreshes source (both URL and local file) and returns a detailed outcome report.
+    ///
+    /// When `force` is `true`, skips HTTP `If-None-Match` / `If-Modified-Since` headers,
+    /// while still comparing the overlayed JSON to avoid unnecessary restarts.
+    pub async fn refresh_detailed<H>(&self, force: bool, on_before_commit: H) -> RefreshReport
+    where
+        H: FnOnce(RuntimeNetworkHints) -> Result<()>,
+    {
+        self.refresh_inner(force, on_before_commit).await.0
+    }
+
+    async fn refresh_inner<H>(
+        &self,
+        force: bool,
+        on_before_commit: H,
+    ) -> (RefreshReport, Option<Value>)
+    where
+        H: FnOnce(RuntimeNetworkHints) -> Result<()>,
+    {
+        let result = match &self.locator {
+            SourceLocator::Url(url) => self.refresh_url_inner(url, force, on_before_commit).await,
+            SourceLocator::File(path) => self.refresh_file_inner(path, on_before_commit),
+        };
+        match result {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                let message = err.to_string();
+                warn!("{message}; keeping current config");
                 info!("Source refresh kept the current configuration");
-                return Ok(RefreshOutcome::KeepCurrent);
+                (
+                    RefreshReport {
+                        status: RefreshStatus::Failed,
+                        message,
+                        applied_overlay: None,
+                    },
+                    None,
+                )
             }
+        }
+    }
+
+    async fn refresh_url_inner<H>(
+        &self,
+        url: &str,
+        force: bool,
+        on_before_commit: H,
+    ) -> Result<(RefreshReport, Option<Value>)>
+    where
+        H: FnOnce(RuntimeNetworkHints) -> Result<()>,
+    {
+        let cached = read_source_cache(&self.cache_path);
+        let existing_meta = read_source_cache_meta(&self.meta_path);
+        let condition = if force {
+            FetchCondition::default()
+        } else {
+            build_condition(url, cached.is_some(), existing_meta.as_ref())
         };
 
-        let overlayed =
-            match apply_runtime_overlay(raw.clone(), &self.network, &self.overlay_options) {
-                Ok(val) => val,
-                Err(e) => {
-                    warn!("Source refresh overlay failed: {e}; keeping current config");
-                    info!("Source refresh kept the current configuration");
-                    return Ok(RefreshOutcome::KeepCurrent);
-                }
-            };
+        let (body, validators) = match self
+            .fetcher
+            .fetch_conditional(url, &condition)
+            .await
+            .map_err(|e| CantoError::Config(format!("Source refresh fetch failed: {e}")))?
+        {
+            ConditionalFetchResult::NotModified(validators) => {
+                self.update_meta_if_changed(url, existing_meta.as_ref(), &validators, false);
+                info!("Source refresh received HTTP 304 Not Modified");
+                info!("Source refresh kept the current configuration");
+                return Ok((
+                    RefreshReport {
+                        status: RefreshStatus::NotModified,
+                        message: "Source not modified (HTTP 304)".to_string(),
+                        applied_overlay: None,
+                    },
+                    None,
+                ));
+            }
+            ConditionalFetchResult::Modified { body, validators } => (body, validators),
+        };
+
+        let raw = parse_source_object(&body, url)
+            .map_err(|e| CantoError::Config(format!("Source refresh JSON parse failed: {e}")))?;
+
+        let (report, applied_raw) = self.apply_candidate_raw(&raw, on_before_commit)?;
+        match report.status {
+            RefreshStatus::Applied => {
+                self.persist_cache_and_meta(url, &raw, &validators);
+            }
+            RefreshStatus::Unchanged => {
+                self.sync_cache_and_meta_on_unchanged(
+                    url,
+                    &raw,
+                    cached.as_ref(),
+                    existing_meta.as_ref(),
+                    &validators,
+                );
+            }
+            RefreshStatus::NotModified | RefreshStatus::Failed => {}
+        }
+        Ok((report, applied_raw))
+    }
+
+    fn refresh_file_inner<H>(
+        &self,
+        path: &Path,
+        on_before_commit: H,
+    ) -> Result<(RefreshReport, Option<Value>)>
+    where
+        H: FnOnce(RuntimeNetworkHints) -> Result<()>,
+    {
+        let raw = load_source(path)
+            .map_err(|e| CantoError::Config(format!("Source refresh file read failed: {e}")))?;
+        self.apply_candidate_raw(&raw, on_before_commit)
+    }
+
+    fn apply_candidate_raw<H>(
+        &self,
+        raw: &Value,
+        on_before_commit: H,
+    ) -> Result<(RefreshReport, Option<Value>)>
+    where
+        H: FnOnce(RuntimeNetworkHints) -> Result<()>,
+    {
+        let overlayed = apply_runtime_overlay(raw.clone(), &self.network, &self.overlay_options)
+            .map_err(|e| CantoError::Config(format!("Source refresh overlay failed: {e}")))?;
 
         if let Some(current) = self.read_current_runtime_json()
             && current == overlayed
         {
             info!("Source refresh kept the current configuration");
-            return Ok(RefreshOutcome::KeepCurrent);
+            return Ok((
+                RefreshReport {
+                    status: RefreshStatus::Unchanged,
+                    message: "Overlayed configuration unchanged".to_string(),
+                    applied_overlay: None,
+                },
+                None,
+            ));
         }
 
-        let next = self.runtime_path.with_extension("json.next");
-        if let Err(e) = write_runtime_config(&overlayed, &next) {
-            warn!("Failed to write staging config: {e}");
-            let _ = fs::remove_file(&next);
-            info!("Source refresh kept the current configuration");
-            return Ok(RefreshOutcome::KeepCurrent);
-        }
-
-        if let Err(e) = self.validator.validate_config(&next) {
-            warn!("Refreshed config failed validation: {e}; keeping current config");
-            let _ = fs::remove_file(&next);
-            info!("Source refresh kept the current configuration");
-            return Ok(RefreshOutcome::KeepCurrent);
-        }
-
-        let next_hints = extract_runtime_network_hints(&overlayed);
-        if let Err(e) = on_before_commit(next_hints) {
-            warn!("Pre-commit network refresh failed: {e}; keeping current config");
-            let _ = fs::remove_file(&next);
-            info!("Source refresh kept the current configuration");
-            return Ok(RefreshOutcome::KeepCurrent);
-        }
-
-        if let Err(e) = fs::rename(&next, &self.runtime_path) {
-            warn!("Failed to install refreshed runtime config: {e}");
-            let _ = fs::remove_file(&next);
-            info!("Source refresh kept the current configuration");
-            return Ok(RefreshOutcome::KeepCurrent);
-        }
-
-        if let Err(e) = write_source_cache(&self.cache_path, &raw) {
-            warn!("Failed to write source cache: {e}");
-        }
-
+        self.stage_validate_and_install_with(&overlayed, on_before_commit)?;
         info!("Refreshed runtime configuration successfully applied");
-        Ok(RefreshOutcome::Apply { raw, overlayed })
+        Ok((
+            RefreshReport {
+                status: RefreshStatus::Applied,
+                message: "Refreshed runtime configuration applied".to_string(),
+                applied_overlay: Some(overlayed),
+            },
+            Some(raw.clone()),
+        ))
+    }
+
+    /// Writes `source-cache.json` first and only updates `source-cache.meta.json` if the
+    /// cache write succeeds, preventing a new ETag from ever pointing at stale cached content.
+    fn persist_cache_and_meta(&self, url: &str, raw: &Value, validators: &HttpValidators) {
+        if let Err(e) = write_source_cache(&self.cache_path, raw) {
+            warn!(
+                "Failed to write source cache (skipping metadata update to keep cache/meta aligned): {e}"
+            );
+            return;
+        }
+        let now = now_rfc3339();
+        let meta = SourceCacheMeta {
+            source_url: url.to_string(),
+            validators: validators.clone(),
+            cached_at: now.clone(),
+            last_applied_at: now,
+        };
+        if let Err(e) = write_source_cache_meta(&self.meta_path, &meta) {
+            warn!("Failed to write source cache metadata: {e}");
+        }
+    }
+
+    /// Keeps `source-cache.json` and `source-cache.meta.json` consistent on `Unchanged` refreshes
+    /// (for example when only overlaid fields changed or the cache file was deleted).
+    /// Performs zero disk writes when both cache content and validators already match.
+    fn sync_cache_and_meta_on_unchanged(
+        &self,
+        url: &str,
+        raw: &Value,
+        cached: Option<&Value>,
+        existing: Option<&SourceCacheMeta>,
+        validators: &HttpValidators,
+    ) {
+        let cache_matches = cached == Some(raw);
+        let same_url = existing.is_some_and(|meta| meta.source_url == url);
+        let meta_matches = existing.is_some_and(|meta| same_url && meta.validators == *validators);
+
+        if cache_matches && meta_matches {
+            return;
+        }
+
+        if !cache_matches {
+            if let Err(e) = write_source_cache(&self.cache_path, raw) {
+                warn!(
+                    "Failed to refresh source cache on unchanged overlay (skipping metadata update): {e}"
+                );
+                return;
+            }
+            let now = now_rfc3339();
+            let last_applied_at = existing
+                .filter(|_| same_url)
+                .map(|meta| meta.last_applied_at.clone())
+                .unwrap_or_else(|| now.clone());
+            let next_meta = SourceCacheMeta {
+                source_url: url.to_string(),
+                validators: validators.clone(),
+                cached_at: now,
+                last_applied_at,
+            };
+            if let Err(e) = write_source_cache_meta(&self.meta_path, &next_meta) {
+                warn!("Failed to write source cache metadata: {e}");
+            }
+            return;
+        }
+
+        self.update_meta_if_changed(url, existing, validators, true);
+    }
+
+    fn update_meta_if_changed(
+        &self,
+        url: &str,
+        existing: Option<&SourceCacheMeta>,
+        validators: &HttpValidators,
+        allow_url_switch: bool,
+    ) {
+        let same_url = existing.is_some_and(|meta| meta.source_url == url);
+        if !same_url && !allow_url_switch && existing.is_some() {
+            return;
+        }
+        if let Some(meta) = existing
+            && same_url
+            && meta.validators == *validators
+        {
+            return;
+        }
+        let now = now_rfc3339();
+        let (cached_at, last_applied_at) = match existing.filter(|_| same_url) {
+            Some(meta) => (meta.cached_at.clone(), meta.last_applied_at.clone()),
+            None => (now.clone(), now),
+        };
+        let next_meta = SourceCacheMeta {
+            source_url: url.to_string(),
+            validators: validators.clone(),
+            cached_at,
+            last_applied_at,
+        };
+        if let Err(e) = write_source_cache_meta(&self.meta_path, &next_meta) {
+            warn!("Failed to write source cache metadata: {e}");
+        }
     }
 
     /// Exports overlay config to a custom output path (used by `canto config generate`).
@@ -259,256 +575,20 @@ where
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashMap;
-
-    struct FakeFetcher {
-        responses: HashMap<String, std::result::Result<String, String>>,
+fn build_condition(
+    url: &str,
+    has_valid_cache: bool,
+    meta: Option<&SourceCacheMeta>,
+) -> FetchCondition {
+    if !has_valid_cache {
+        return FetchCondition::default();
     }
-
-    impl SourceFetcher for FakeFetcher {
-        async fn fetch(&self, url: &str) -> Result<String> {
-            match self.responses.get(url) {
-                Some(Ok(body)) => Ok(body.clone()),
-                Some(Err(message)) => Err(CantoError::Config(message.clone())),
-                None => Err(CantoError::Config(format!("unexpected fetch of {url}"))),
-            }
-        }
-    }
-
-    fn temp_test_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "canto_runtime_engine_{name}_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[tokio::test]
-    async fn test_prepare_initial_with_valid_url_source() {
-        let dir = temp_test_dir("init_ok");
-        let url = "https://config.example/source.json";
-        let fetcher = FakeFetcher {
-            responses: HashMap::from([(
-                url.to_string(),
-                Ok(r#"{"inbounds":[{"type":"tun","tag":"tun-in"}],"outbounds":[{"tag":"direct","type":"direct"}]}"#.to_string()),
-            )]),
-        };
-        let runtime_path = dir.join("config.json");
-        let locator = SourceLocator::parse(url).unwrap();
-        let engine = RuntimeConfigEngine::new(
-            locator,
-            NetworkSettings::default(),
-            dir.clone(),
-            runtime_path.clone(),
-            fetcher,
-            crate::config::validator::NoopValidator,
-        );
-
-        let prepared = engine.prepare_initial().await.unwrap();
-        assert_eq!(prepared["inbounds"][0]["tag"], "mixed-in");
-
-        assert!(runtime_path.exists());
-        assert!(engine.cache_path().exists());
-        let content: Value =
-            serde_json::from_str(&fs::read_to_string(&runtime_path).unwrap()).unwrap();
-        assert_eq!(content["inbounds"][0]["tag"], "mixed-in");
-        assert_eq!(content["inbounds"][1]["tag"], "tproxy-in");
-
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[tokio::test]
-    async fn test_prepare_initial_fails_and_cleans_up_on_validator_error() {
-        let dir = temp_test_dir("init_fail");
-        let url = "https://config.example/source.json";
-        let fetcher = FakeFetcher {
-            responses: HashMap::from([(
-                url.to_string(),
-                Ok(r#"{"inbounds":[{"type":"tun","tag":"tun-in"}]}"#.to_string()),
-            )]),
-        };
-        let runtime_path = dir.join("config.json");
-        let locator = SourceLocator::parse(url).unwrap();
-        let engine = RuntimeConfigEngine::new(
-            locator,
-            NetworkSettings::default(),
-            dir.clone(),
-            runtime_path.clone(),
-            fetcher,
-            |_: &Path| {
-                Err(CantoError::Config(
-                    "syntax error in sing-box check".to_string(),
-                ))
-            },
-        );
-
-        let err = engine.prepare_initial().await.unwrap_err();
-        assert!(err.to_string().contains("syntax error"));
-        assert!(!runtime_path.exists());
-        assert!(!dir.join("config.json.next").exists());
-        assert!(!engine.cache_path().exists());
-
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[tokio::test]
-    async fn test_refresh_keeps_current_on_check_failure() {
-        let dir = temp_test_dir("refresh_fail");
-        let url = "https://config.example/source.json";
-        let initial_payload = r#"{"inbounds":[{"type":"tun","tag":"tun-in"}],"outbounds":[{"tag":"old","type":"direct"}]}"#;
-        let updated_payload = r#"{"inbounds":[{"type":"tun","tag":"tun-in"}],"outbounds":[{"tag":"new","type":"direct"}]}"#;
-
-        let fetcher = FakeFetcher {
-            responses: HashMap::from([(url.to_string(), Ok(initial_payload.to_string()))]),
-        };
-        let runtime_path = dir.join("config.json");
-        let locator = SourceLocator::parse(url).unwrap();
-
-        // 1. Initial success
-        let engine = RuntimeConfigEngine::new(
-            locator.clone(),
-            NetworkSettings::default(),
-            dir.clone(),
-            runtime_path.clone(),
-            fetcher,
-            crate::config::validator::NoopValidator,
-        );
-        engine.prepare_initial().await.unwrap();
-
-        // 2. Refresh with failing validator
-        let fetcher_updated = FakeFetcher {
-            responses: HashMap::from([(url.to_string(), Ok(updated_payload.to_string()))]),
-        };
-        let engine_refresh = RuntimeConfigEngine::new(
-            locator,
-            NetworkSettings::default(),
-            dir.clone(),
-            runtime_path.clone(),
-            fetcher_updated,
-            |_: &Path| Err(CantoError::Config("invalid new config".to_string())),
-        );
-
-        let outcome = engine_refresh.refresh().await.unwrap();
-        assert!(matches!(outcome, RefreshOutcome::KeepCurrent));
-
-        // Ensure old config remains active
-        let current: Value =
-            serde_json::from_str(&fs::read_to_string(&runtime_path).unwrap()).unwrap();
-        assert_eq!(current["outbounds"][0]["tag"], "old");
-
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[tokio::test]
-    async fn test_refresh_applies_and_updates_cache_when_valid() {
-        let dir = temp_test_dir("refresh_ok");
-        let url = "https://config.example/source.json";
-        let initial_payload = r#"{"inbounds":[{"type":"tun","tag":"tun-in"}],"outbounds":[{"tag":"v1","type":"direct"}]}"#;
-        let updated_payload = r#"{"inbounds":[{"type":"tun","tag":"tun-in"}],"outbounds":[{"tag":"v2","type":"direct"}]}"#;
-
-        let fetcher = FakeFetcher {
-            responses: HashMap::from([(url.to_string(), Ok(initial_payload.to_string()))]),
-        };
-        let runtime_path = dir.join("config.json");
-        let locator = SourceLocator::parse(url).unwrap();
-
-        let engine = RuntimeConfigEngine::new(
-            locator.clone(),
-            NetworkSettings::default(),
-            dir.clone(),
-            runtime_path.clone(),
-            fetcher,
-            crate::config::validator::NoopValidator,
-        );
-        engine.prepare_initial().await.unwrap();
-
-        let fetcher_updated = FakeFetcher {
-            responses: HashMap::from([(url.to_string(), Ok(updated_payload.to_string()))]),
-        };
-        let engine_refresh = RuntimeConfigEngine::new(
-            locator,
-            NetworkSettings::default(),
-            dir.clone(),
-            runtime_path.clone(),
-            fetcher_updated,
-            crate::config::validator::NoopValidator,
-        );
-
-        let outcome = engine_refresh.refresh().await.unwrap();
-        let RefreshOutcome::Apply { overlayed, .. } = outcome else {
-            panic!("expected Apply");
-        };
-        assert_eq!(overlayed["outbounds"][0]["tag"], "v2");
-
-        let current: Value =
-            serde_json::from_str(&fs::read_to_string(&runtime_path).unwrap()).unwrap();
-        assert_eq!(current["outbounds"][0]["tag"], "v2");
-
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[tokio::test]
-    async fn test_refresh_with_keeps_current_and_cleans_staging_on_pre_commit_error() {
-        let dir = temp_test_dir("pre_commit_fail");
-        let url = "https://config.example/source.json";
-        let initial_payload = r#"{"inbounds":[{"type":"tun","tag":"tun-in"}],"outbounds":[{"tag":"v1","type":"direct"}]}"#;
-        let updated_payload = r#"{"inbounds":[{"type":"tun","tag":"tun-in"}],"outbounds":[{"tag":"v2","type":"direct"}],"experimental":{"clash_api":{"external_controller":"0.0.0.0:9091"}}}"#;
-
-        let fetcher = FakeFetcher {
-            responses: HashMap::from([(url.to_string(), Ok(initial_payload.to_string()))]),
-        };
-        let runtime_path = dir.join("config.json");
-        let locator = SourceLocator::parse(url).unwrap();
-
-        let engine = RuntimeConfigEngine::new(
-            locator.clone(),
-            NetworkSettings::default(),
-            dir.clone(),
-            runtime_path.clone(),
-            fetcher,
-            crate::config::validator::NoopValidator,
-        );
-        engine.prepare_initial().await.unwrap();
-
-        let fetcher_updated = FakeFetcher {
-            responses: HashMap::from([(url.to_string(), Ok(updated_payload.to_string()))]),
-        };
-        let engine_refresh = RuntimeConfigEngine::new(
-            locator,
-            NetworkSettings::default(),
-            dir.clone(),
-            runtime_path.clone(),
-            fetcher_updated,
-            crate::config::validator::NoopValidator,
-        );
-
-        let outcome = engine_refresh
-            .refresh_with(|hints| {
-                assert_eq!(hints.clash_api_port, Some(9091));
-                Err(CantoError::Network("nft transaction failed".to_string()))
-            })
-            .await
-            .unwrap();
-        assert!(matches!(outcome, RefreshOutcome::KeepCurrent));
-        assert!(!dir.join("config.json.next").exists());
-
-        let current: Value =
-            serde_json::from_str(&fs::read_to_string(&runtime_path).unwrap()).unwrap();
-        assert_eq!(current["outbounds"][0]["tag"], "v1");
-
-        let cached: Value =
-            serde_json::from_str(&fs::read_to_string(engine_refresh.cache_path()).unwrap())
-                .unwrap();
-        assert_eq!(cached["outbounds"][0]["tag"], "v1");
-
-        fs::remove_dir_all(&dir).ok();
-    }
+    let Some(meta) = meta.filter(|m| m.source_url == url) else {
+        return FetchCondition::default();
+    };
+    meta.validators.clone()
 }
+
+#[cfg(test)]
+#[path = "runtime_tests.rs"]
+mod tests;
