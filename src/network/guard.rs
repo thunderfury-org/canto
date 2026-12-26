@@ -1,29 +1,34 @@
 use std::path::Path;
-#[cfg(target_os = "linux")]
-use tracing::warn;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
-use crate::config::NetworkSettings;
 use crate::config::source::SourceFetcher;
+use crate::config::{NetworkSettings, RuntimeNetworkHints};
 use crate::error::{CantoError, Result};
 use crate::network::cnip::{cn_ip_path, load_cn_ip, read_cn_ip_file};
-use crate::network::lan::resolve_lan_cidrs;
-use crate::network::nftables::NftablesManager;
+use crate::network::host::{
+    check_bridge_nf_tproxy_warning, check_fw4_syn_flood_warning, prepare_kernel_tproxy,
+    resolve_dns_bypass_gids,
+};
+use crate::network::lan::{resolve_lan_cidrs, resolve_lan_ipv6_cidrs};
+use crate::network::nftables::{NftablesManager, ResolvedNetworkAssets};
+use crate::network::route::{setup_policy_routing, teardown_policy_routing};
 
 pub const SING_BOX_TABLE: &str = "sing-box";
-const ROUTING_TABLE_ID: u32 = 167;
 
 pub struct NetworkGuard {
     settings: NetworkSettings,
+    assets: ResolvedNetworkAssets,
 }
 
 impl NetworkGuard {
     /// Starts transparent proxy network capture asynchronously:
-    /// loads assets (CN IP list & LAN CIDRs), prepares kernel tproxy,
-    /// configures policy routing table 167, and applies nftables rules.
+    /// loads assets (CN IP list, LAN IPv4/IPv6 CIDRs, DNS bypass GIDs), prepares kernel tproxy,
+    /// checks OpenWrt fw4 syn_flood and br_netfilter risks, configures policy routing table 167,
+    /// and applies nftables rules atomically.
     pub async fn start(
-        mut settings: NetworkSettings,
+        settings: NetworkSettings,
         work_dir: &Path,
+        hints: RuntimeNetworkHints,
         fetcher: &impl SourceFetcher,
     ) -> Result<Self> {
         settings.validate()?;
@@ -39,22 +44,78 @@ impl NetworkGuard {
             ));
         }
 
-        settings.lan_cidrs = resolve_lan_cidrs(&settings.lan_cidrs)?;
+        let assets = ResolvedNetworkAssets {
+            lan_ipv4: resolve_lan_cidrs(&settings.lan_cidrs)?,
+            lan_ipv6: resolve_lan_ipv6_cidrs(&settings.lan_ipv6_cidrs)?,
+            cnip,
+            dns_bypass_gids: resolve_dns_bypass_gids(&settings.dns_bypass_gids),
+            hints,
+        };
+
+        if let Some(warning) = check_fw4_syn_flood_warning(settings.fwmark) {
+            warn!("{warning}");
+        }
+        if let Some(warning) = check_bridge_nf_tproxy_warning(settings.lan, settings.docker) {
+            warn!("{warning}");
+        }
+
         prepare_kernel_tproxy()?;
 
         info!("Initializing transparent proxy network rules");
-        setup_policy_routing(settings.fwmark)?;
-        let nft = NftablesManager::new(&settings).with_cnip(&cnip);
-        nft.apply()?;
+        setup_policy_routing(settings.fwmark, settings.rule_priority)?;
+        if let Err(e) = NftablesManager::new(&settings).with_assets(&assets).apply() {
+            let _ = teardown_policy_routing(settings.fwmark);
+            return Err(e);
+        }
 
-        Ok(Self { settings })
+        Ok(Self { settings, assets })
+    }
+
+    /// Atomically refreshes `table inet canto` if FakeIP ranges or `clash_api` port changed.
+    pub fn refresh_hints(&mut self, next_hints: RuntimeNetworkHints) -> Result<bool> {
+        if self.assets.hints == next_hints {
+            return Ok(false);
+        }
+        let mut next_assets = self.assets.clone();
+        next_assets.hints = next_hints;
+        NftablesManager::new(&self.settings)
+            .with_assets(&next_assets)
+            .apply()?;
+        self.assets = next_assets;
+        info!("Refreshed nftables rules for updated runtime config hints");
+        Ok(true)
+    }
+
+    /// Atomically refreshes `table inet canto` if `cn_ip.txt` CIDRs changed.
+    pub fn refresh_cnip(&mut self, next_cnip: Vec<String>) -> Result<bool> {
+        if !self.settings.bypass_cn || self.assets.cnip == next_cnip {
+            return Ok(false);
+        }
+        let mut next_assets = self.assets.clone();
+        next_assets.cnip = next_cnip;
+        NftablesManager::new(&self.settings)
+            .with_assets(&next_assets)
+            .apply()?;
+        self.assets = next_assets;
+        info!(
+            "Refreshed nftables rules with {} updated CN CIDRs",
+            self.assets.cnip.len()
+        );
+        Ok(true)
     }
 
     /// Generates the complete nftables ruleset string for inspection or dumping.
-    pub fn dump_ruleset(settings: &NetworkSettings, work_dir: &Path) -> Result<String> {
-        let mut network = settings.clone();
-        network.lan_cidrs = resolve_lan_cidrs(&network.lan_cidrs)?;
-        info!("LAN CIDRs: {}", network.lan_cidrs.join(", "));
+    pub fn dump_ruleset(
+        settings: &NetworkSettings,
+        work_dir: &Path,
+        hints: &RuntimeNetworkHints,
+    ) -> Result<String> {
+        settings.validate()?;
+        let lan_ipv4 = resolve_lan_cidrs(&settings.lan_cidrs)?;
+        let lan_ipv6 = resolve_lan_ipv6_cidrs(&settings.lan_ipv6_cidrs)?;
+        let dns_bypass_gids = resolve_dns_bypass_gids(&settings.dns_bypass_gids);
+        info!("LAN CIDRs: {}", lan_ipv4.join(", "));
+        info!("LAN IPv6 CIDRs: {}", lan_ipv6.join(", "));
 
         let cnip = match read_cn_ip_file(work_dir) {
             Ok(Some(cidrs)) => {
@@ -66,8 +127,8 @@ impl NetworkGuard {
                 cidrs
             }
             Ok(None) => {
-                if network.bypass_cn {
-                    tracing::warn!(
+                if settings.bypass_cn {
+                    warn!(
                         "bypass_cn is true but {} is missing; dump omits set cnip",
                         cn_ip_path(work_dir).display()
                     );
@@ -77,83 +138,20 @@ impl NetworkGuard {
             Err(e) => return Err(e),
         };
 
-        Ok(NftablesManager::new(&network).with_cnip(&cnip).dump())
+        let assets = ResolvedNetworkAssets {
+            lan_ipv4,
+            lan_ipv6,
+            cnip,
+            dns_bypass_gids,
+            hints: hints.clone(),
+        };
+        Ok(NftablesManager::new(settings).with_assets(&assets).dump())
     }
 
-    /// Manually triggers teardown of all network rules and policy routing
+    /// Manually triggers teardown of all network rules and policy routing.
     pub fn teardown_manual(settings: &NetworkSettings) -> Result<()> {
         info!("Flushing transparent proxy network rules and route policies");
         leftover_cleanup(settings);
-        Ok(())
-    }
-}
-
-fn setup_policy_routing(fwmark: u32) -> Result<()> {
-    let mark_hex = format!("{:#x}", fwmark);
-    let table = ROUTING_TABLE_ID.to_string();
-
-    #[cfg(target_os = "linux")]
-    {
-        info!("Configuring policy routing: fwmark {mark_hex} -> table {table}");
-        let _ = teardown_policy_routing(fwmark);
-
-        let rule_status = std::process::Command::new("ip")
-            .args(["rule", "add", "fwmark", &mark_hex, "table", &table])
-            .status()
-            .map_err(|e| CantoError::Network(format!("Failed to execute 'ip rule': {e}")))?;
-
-        if !rule_status.success() {
-            tracing::warn!("'ip rule add' returned non-zero exit status");
-        }
-
-        let route_status = std::process::Command::new("ip")
-            .args([
-                "route", "add", "local", "default", "dev", "lo", "table", &table,
-            ])
-            .status()
-            .map_err(|e| CantoError::Network(format!("Failed to execute 'ip route': {e}")))?;
-
-        if !route_status.success() {
-            tracing::warn!("'ip route add' returned non-zero exit status");
-        }
-
-        info!("Policy routing configured successfully");
-        Ok(())
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    {
-        tracing::debug!(
-            "Skipping policy routing configuration (mark {mark_hex}, table {table}) on non-Linux OS"
-        );
-        Ok(())
-    }
-}
-
-fn teardown_policy_routing(fwmark: u32) -> Result<()> {
-    let mark_hex = format!("{:#x}", fwmark);
-    let table = ROUTING_TABLE_ID.to_string();
-
-    #[cfg(target_os = "linux")]
-    {
-        tracing::debug!("Removing policy routing rules for table {table}");
-
-        let _ = std::process::Command::new("ip")
-            .args(["route", "flush", "table", &table])
-            .output();
-
-        let _ = std::process::Command::new("ip")
-            .args(["rule", "del", "fwmark", &mark_hex, "table", &table])
-            .output();
-
-        Ok(())
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    {
-        tracing::debug!(
-            "Skipping policy routing teardown (mark {mark_hex}, table {table}) on non-Linux OS"
-        );
         Ok(())
     }
 }
@@ -168,61 +166,6 @@ fn leftover_cleanup(settings: &NetworkSettings) {
         error!("Error tearing down routes: {e}");
     }
     delete_sing_box_table();
-}
-
-fn prepare_kernel_tproxy() -> Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        enable_ip_forward()?;
-        // Local tproxy delivers marked packets via lo; strict rp_filter drops them.
-        set_sysctl("/proc/sys/net/ipv4/conf/all/route_localnet", "1")?;
-        set_sysctl("/proc/sys/net/ipv4/conf/lo/route_localnet", "1")?;
-        set_sysctl("/proc/sys/net/ipv4/conf/all/rp_filter", "2")?;
-        set_sysctl("/proc/sys/net/ipv4/conf/lo/rp_filter", "2")?;
-        load_tproxy_module();
-        Ok(())
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    {
-        Ok(())
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn set_sysctl(path: &str, value: &str) -> Result<()> {
-    if let Ok(current) = std::fs::read_to_string(path)
-        && current.trim() == value
-    {
-        return Ok(());
-    }
-    std::fs::write(path, format!("{value}\n"))
-        .map_err(|e| CantoError::Network(format!("Failed to set {path}={value}: {e}")))?;
-    info!("Set {path} = {value}");
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn enable_ip_forward() -> Result<()> {
-    set_sysctl("/proc/sys/net/ipv4/ip_forward", "1")
-}
-
-#[cfg(target_os = "linux")]
-fn load_tproxy_module() {
-    let status = std::process::Command::new("modprobe")
-        .arg("nft_tproxy")
-        .status();
-    match status {
-        Ok(code) if code.success() => {
-            info!("Loaded nft_tproxy module");
-        }
-        Ok(_) => {
-            warn!("modprobe nft_tproxy failed; kernel may already have tproxy built in");
-        }
-        Err(e) => {
-            warn!("Could not invoke modprobe nft_tproxy: {e}");
-        }
-    }
 }
 
 fn delete_sing_box_table() {
@@ -244,5 +187,50 @@ impl Drop for NetworkGuard {
     fn drop(&mut self) {
         info!("NetworkGuard dropped: Restoring default system routing and firewall");
         leftover_cleanup(&self.settings);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_dump_ruleset_validates_network_settings() {
+        let dir = std::env::temp_dir();
+        let hints = RuntimeNetworkHints::default();
+
+        let bad_docker = NetworkSettings {
+            docker_cidrs: vec!["not-a-cidr".to_string()],
+            ..NetworkSettings::default()
+        };
+        assert!(
+            NetworkGuard::dump_ruleset(&bad_docker, &dir, &hints)
+                .unwrap_err()
+                .to_string()
+                .contains("docker_cidrs")
+        );
+
+        let same_marks = NetworkSettings {
+            fwmark: 42,
+            routing_mark: 42,
+            ..NetworkSettings::default()
+        };
+        assert!(
+            NetworkGuard::dump_ruleset(&same_marks, &dir, &hints)
+                .unwrap_err()
+                .to_string()
+                .contains("must be different")
+        );
+
+        let bad_priority = NetworkSettings {
+            rule_priority: 1,
+            ..NetworkSettings::default()
+        };
+        assert!(
+            NetworkGuard::dump_ruleset(&bad_priority, &dir, &hints)
+                .unwrap_err()
+                .to_string()
+                .contains("rule_priority")
+        );
     }
 }

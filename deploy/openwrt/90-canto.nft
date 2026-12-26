@@ -1,0 +1,4 @@
+# Install to /usr/share/nftables.d/chain-pre/input/90-canto.nft
+# Allows packets already marked by canto tproxy to bypass OpenWrt fw4 syn_flood rate limiting.
+# Keep the mark aligned with [network].fwmark in /etc/canto/canto.toml (default 424081 = 0x00067891).
+meta mark 0x00067891 accept comment "!canto: bypass fw4 syn_flood for tproxy traffic";

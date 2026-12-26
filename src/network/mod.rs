@@ -1,9 +1,22 @@
 pub mod cnip;
 pub mod guard;
+pub mod host;
 pub mod lan;
 pub mod nftables;
+pub mod route;
 
-pub use cnip::{DEFAULT_CN_IP_URL, cn_ip_path, load_cn_ip, parse_cn_ip_text, read_cn_ip_file};
+pub use cnip::{
+    DEFAULT_CN_IP_URL, cn_ip_path, fetch_cn_ip, load_cn_ip, parse_cn_ip_text, read_cn_ip_file,
+    update_cn_ip, write_cn_ip_file,
+};
 pub use guard::NetworkGuard;
-pub use lan::{fallback_lan_cidrs, parse_scope_link_cidrs, resolve_lan_cidrs};
-pub use nftables::NftablesManager;
+pub use host::{
+    BridgeNetfilterState, check_bridge_nf_tproxy_warning, check_fw4_syn_flood_warning,
+    detect_bridge_nf_tproxy_risk, detect_fw4_syn_flood_risk, is_sysctl_enabled, parse_group_gid,
+    resolve_dns_bypass_gids, should_relax_rp_filter,
+};
+pub use lan::{
+    baseline_lan_ipv6_cidrs, fallback_lan_cidrs, parse_ipv6_lan_cidrs, parse_scope_link_cidrs,
+    resolve_lan_cidrs, resolve_lan_ipv6_cidrs,
+};
+pub use nftables::{NftablesManager, ResolvedNetworkAssets};

@@ -1,8 +1,13 @@
+use std::net::Ipv6Addr;
 use tracing::{info, warn};
 
+pub use crate::config::cidr::{
+    is_ipv4_cidr, is_ipv6_cidr, validate_ipv4_cidrs, validate_ipv6_cidrs,
+};
 use crate::error::{CantoError, Result};
 
 const FALLBACK_LAN_CIDRS: &[&str] = &["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
+const BASELINE_LAN_IPV6_CIDRS: &[&str] = &["fe80::/10", "fc00::/7"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LanLink {
@@ -18,13 +23,20 @@ pub fn fallback_lan_cidrs() -> Vec<String> {
         .collect()
 }
 
+pub fn baseline_lan_ipv6_cidrs() -> Vec<String> {
+    BASELINE_LAN_IPV6_CIDRS
+        .iter()
+        .map(|cidr| (*cidr).to_string())
+        .collect()
+}
+
 /// Resolves LAN CIDRs used as the nftables source allowlist.
 ///
 /// Non-empty `configured` values win. Otherwise Linux auto-detects
 /// `scope link` routes; other platforms and detection failures fall back to RFC1918.
 pub fn resolve_lan_cidrs(configured: &[String]) -> Result<Vec<String>> {
     if !configured.is_empty() {
-        let cidrs = validate_cidrs(configured)?;
+        let cidrs = validate_ipv4_cidrs(configured, "network.lan_cidrs")?;
         info!("Using configured LAN CIDRs: {}", cidrs.join(", "));
         return Ok(cidrs);
     }
@@ -46,46 +58,121 @@ pub fn resolve_lan_cidrs(configured: &[String]) -> Result<Vec<String>> {
     }
 }
 
-fn validate_cidrs(cidrs: &[String]) -> Result<Vec<String>> {
-    let mut out = Vec::new();
-    for cidr in cidrs {
-        let trimmed = cidr.trim();
-        if !is_ipv4_cidr(trimmed) {
-            return Err(CantoError::Config(format!(
-                "invalid IPv4 CIDR in network.lan_cidrs: {trimmed}"
-            )));
+/// Resolves LAN IPv6 CIDRs used for DNS anti-leak redirection and input protection.
+///
+/// Always includes baseline `fe80::/10` and `fc00::/7`. Non-empty `configured` prefixes
+/// are validated and merged onto the baseline; otherwise direct global unicast LAN prefixes
+/// are auto-detected from `ip -6 route show` (excluding `via` gateway routes).
+pub fn resolve_lan_ipv6_cidrs(configured: &[String]) -> Result<Vec<String>> {
+    let mut cidrs = baseline_lan_ipv6_cidrs();
+    if !configured.is_empty() {
+        let extras = validate_ipv6_cidrs(configured, "network.lan_ipv6_cidrs")?;
+        for cidr in extras {
+            if !is_covered_by_baseline_ipv6(&cidr)
+                && !cidrs.iter().any(|existing| existing == &cidr)
+            {
+                cidrs.push(cidr);
+            }
         }
-        if !out.iter().any(|existing: &String| existing == trimmed) {
-            out.push(trimmed.to_string());
+        info!("Using LAN IPv6 CIDRs: {}", cidrs.join(", "));
+        return Ok(cidrs);
+    }
+
+    if let Ok(detected) = detect_lan_ipv6_cidrs() {
+        for cidr in detected {
+            if !cidrs.iter().any(|existing| existing == &cidr) {
+                cidrs.push(cidr);
+            }
         }
     }
-    if out.is_empty() {
-        return Err(CantoError::Config(
-            "network.lan_cidrs is empty after validation".to_string(),
-        ));
-    }
-    Ok(out)
+    info!("Resolved LAN IPv6 CIDRs: {}", cidrs.join(", "));
+    Ok(cidrs)
 }
 
-pub(crate) fn is_ipv4_cidr(value: &str) -> bool {
-    let Some((ip, prefix)) = value.split_once('/') else {
-        return false;
-    };
-    let Ok(prefix) = prefix.parse::<u8>() else {
-        return false;
-    };
-    if prefix > 32 {
-        return false;
+fn detect_lan_ipv6_cidrs() -> Result<Vec<String>> {
+    #[cfg(target_os = "linux")]
+    {
+        let output = std::process::Command::new("ip")
+            .args(["-6", "route", "show"])
+            .output()
+            .map_err(|e| CantoError::Network(format!("Failed to execute 'ip -6 route': {e}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(CantoError::CommandFailed {
+                command: "ip -6 route show".to_string(),
+                code: output.status.code().unwrap_or(-1),
+                stderr: stderr.to_string(),
+            });
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(parse_ipv6_lan_cidrs(&stdout))
     }
-    let octets: Vec<&str> = ip.split('.').collect();
-    if octets.len() != 4 {
-        return false;
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(CantoError::Network(
+            "LAN IPv6 CIDR auto-detect is only available on Linux".to_string(),
+        ))
     }
-    octets.iter().all(|octet| {
-        octet
-            .parse::<u8>()
-            .is_ok_and(|n| *octet == "0" || !octet.starts_with('0') || n == 0 && octet.len() == 1)
-    })
+}
+
+/// Extracts global unicast IPv6 prefixes belonging to LAN interfaces, skipping
+/// prefixes already covered by baseline `fe80::/10`, `fc00::/7`, loopback, or multicast.
+pub fn parse_ipv6_lan_cidrs(route_table: &str) -> Vec<String> {
+    let mut cidrs = Vec::new();
+    for line in route_table.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let first = parts[0];
+        if matches!(
+            first,
+            "default"
+                | "unreachable"
+                | "prohibit"
+                | "blackhole"
+                | "local"
+                | "multicast"
+                | "anycast"
+        ) {
+            continue;
+        }
+        if !is_ipv6_cidr(first) || parts.contains(&"via") {
+            continue;
+        }
+        let Some(iface) = parts
+            .windows(2)
+            .find(|pair| pair[0] == "dev")
+            .map(|pair| pair[1])
+        else {
+            continue;
+        };
+        if is_skipped_iface(iface, true) || is_covered_by_baseline_ipv6(first) {
+            continue;
+        }
+        if !cidrs.iter().any(|existing: &String| existing == first) {
+            cidrs.push(first.to_string());
+        }
+    }
+    cidrs
+}
+
+fn is_covered_by_baseline_ipv6(cidr: &str) -> bool {
+    let Some((ip_str, prefix_str)) = cidr.split_once('/') else {
+        return true;
+    };
+    let (Ok(addr), Ok(prefix)) = (ip_str.parse::<Ipv6Addr>(), prefix_str.parse::<u8>()) else {
+        return true;
+    };
+    if prefix == 0 || addr.is_unspecified() || addr.is_loopback() {
+        return true;
+    }
+    let seg0 = addr.segments()[0];
+    let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+    let is_ula = (seg0 & 0xfe00) == 0xfc00;
+    let is_multicast = (seg0 & 0xff00) == 0xff00;
+    is_link_local || is_ula || is_multicast
 }
 
 fn detect_lan_links(skip_veth: bool) -> Result<Vec<LanLink>> {
@@ -277,5 +364,30 @@ mod tests {
         let cidrs = resolve_lan_cidrs(&[]).unwrap();
         assert!(!cidrs.is_empty());
         assert!(cidrs.iter().all(|cidr| is_ipv4_cidr(cidr)));
+    }
+
+    #[test]
+    fn test_parse_ipv6_lan_cidrs_keeps_gua_and_skips_baseline_wan_and_via() {
+        let table = "\
+default from 2408:8266:e00:9259::/64 via fe80::ce1a:faff:feee:daa0 dev pppoe-wan proto static metric 512 pref medium
+default from 2408:8266:e3a:13a0::/60 via fe80::ce1a:faff:feee:daa0 dev pppoe-wan proto static metric 512 pref medium
+unreachable 2408:8266:e3a:13a0::/60 dev lo proto static metric 2147483647 pref medium
+2000::/3 via fe80::1 dev eth1 proto static metric 1024 pref medium
+2408:dead::/48 via fe80::2 dev br-lan proto static metric 1024 pref medium
+2408:8266:e3a:13a0::/64 dev br-lan proto static metric 1024 pref medium
+fd7a:115c:a1e0::9c3b:e057 dev tailscale0 proto kernel metric 256 pref medium
+fdf5:9998:acfb::/64 dev br-lan proto static metric 1024 pref medium
+fe80::/64 dev br-lan proto kernel metric 256 pref medium
+fe80::/64 dev docker0 proto kernel metric 256 pref medium
+";
+        assert_eq!(
+            parse_ipv6_lan_cidrs(table),
+            vec!["2408:8266:e3a:13a0::/64".to_string()]
+        );
+
+        let configured =
+            resolve_lan_ipv6_cidrs(&["2408::/32".to_string(), "fd12::/48".to_string()]).unwrap();
+        assert_eq!(configured, vec!["fe80::/10", "fc00::/7", "2408::/32"]);
+        assert!(resolve_lan_ipv6_cidrs(&["192.168.5.0/24".to_string()]).is_err());
     }
 }

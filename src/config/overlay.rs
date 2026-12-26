@@ -1,14 +1,136 @@
 use serde_json::{Value, json};
 use std::fs;
-use std::path::Path;
-use tracing::info;
+use std::path::{Path, PathBuf};
+use tracing::{info, warn};
 
-use crate::config::NetworkSettings;
+use crate::config::{NetworkSettings, SingBoxSettings};
 use crate::error::{CantoError, Result};
 
 const MIXED_IN: &str = "mixed-in";
 const TPROXY_IN: &str = "tproxy-in";
 const DNS_IN: &str = "dns-in";
+const CANTO_HOSTS_TAG: &str = "canto-hosts";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverlayOptions {
+    pub hosts_enabled: bool,
+    pub hosts_paths: Vec<PathBuf>,
+    pub clash_api_listen: Option<String>,
+}
+
+impl Default for OverlayOptions {
+    fn default() -> Self {
+        Self::from_singbox(&SingBoxSettings::default())
+    }
+}
+
+impl OverlayOptions {
+    pub fn from_singbox(singbox: &SingBoxSettings) -> Self {
+        Self {
+            hosts_enabled: singbox.hosts_enabled,
+            hosts_paths: singbox.hosts_paths.clone(),
+            clash_api_listen: singbox.clash_api_listen.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuntimeNetworkHints {
+    pub fakeip_ipv4: Vec<String>,
+    pub clash_api_port: Option<u16>,
+}
+
+/// Extracts nft-relevant runtime facts from an overlayed sing-box config JSON.
+pub fn extract_runtime_network_hints(config: &Value) -> RuntimeNetworkHints {
+    let mut fakeip_ipv4 = Vec::new();
+    if let Some(servers) = config
+        .get("dns")
+        .and_then(|dns| dns.get("servers"))
+        .and_then(Value::as_array)
+    {
+        for server in servers {
+            if server.get("type").and_then(Value::as_str) != Some("fakeip") {
+                continue;
+            }
+            if let Some(range) = server.get("inet4_range").and_then(Value::as_str) {
+                let trimmed = range.trim();
+                if crate::config::cidr::is_ipv4_cidr(trimmed)
+                    && !fakeip_ipv4.iter().any(|existing| existing == trimmed)
+                {
+                    fakeip_ipv4.push(trimmed.to_string());
+                }
+            }
+        }
+    }
+
+    let clash_api_port = config
+        .get("experimental")
+        .and_then(|exp| exp.get("clash_api"))
+        .and_then(|api| api.get("external_controller"))
+        .and_then(Value::as_str)
+        .and_then(|addr| parse_listen_port(addr).ok());
+
+    RuntimeNetworkHints {
+        fakeip_ipv4,
+        clash_api_port,
+    }
+}
+
+/// Validates and extracts a non-zero TCP/UDP port from a listen address
+/// such as `0.0.0.0:9090`, `[::]:9090`, `127.0.0.1:9090`, or `:9090`.
+pub fn parse_listen_port(addr: &str) -> Result<u16> {
+    let trimmed = addr.trim();
+    if trimmed.is_empty() {
+        return Err(CantoError::Config(
+            "listen address must not be empty".to_string(),
+        ));
+    }
+    let port_str = if let Some(rest) = trimmed.strip_prefix('[') {
+        let Some((_host, port)) = rest.split_once("]:") else {
+            return Err(CantoError::Config(format!(
+                "invalid IPv6 listen address '{trimmed}'; expected '[addr]:port'"
+            )));
+        };
+        port
+    } else if let Some(port) = trimmed.strip_prefix(':') {
+        port
+    } else {
+        let Some((host, port)) = trimmed.rsplit_once(':') else {
+            return Err(CantoError::Config(format!(
+                "invalid listen address '{trimmed}'; expected 'host:port' or ':port'"
+            )));
+        };
+        if host.is_empty() || host.contains(':') {
+            return Err(CantoError::Config(format!(
+                "invalid listen address '{trimmed}'; wrap IPv6 hosts in brackets"
+            )));
+        }
+        port
+    };
+
+    let port = port_str.parse::<u16>().map_err(|_| {
+        CantoError::Config(format!("invalid port '{port_str}' in address '{trimmed}'"))
+    })?;
+    if port == 0 {
+        return Err(CantoError::Config(format!(
+            "port must be non-zero in address '{trimmed}'"
+        )));
+    }
+    Ok(port)
+}
+
+/// Returns whether `route.rules` includes any rule with `action == "sniff"`.
+pub fn has_sniff_rule(config: &Value) -> bool {
+    config
+        .get("route")
+        .and_then(|route| route.get("rules"))
+        .and_then(Value::as_array)
+        .is_some_and(|rules| {
+            rules
+                .iter()
+                .any(|rule| rule.get("action").and_then(Value::as_str) == Some("sniff"))
+        })
+}
 
 /// Loads a complete sing-box JSON object from a local source file.
 pub fn load_source(path: &Path) -> Result<Value> {
@@ -67,10 +189,14 @@ pub fn write_runtime_config(value: &Value, output_path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Overlays gateway inbounds and routing fields onto a complete source config.
+/// Overlays gateway inbounds, routing fields, local hosts DNS, and optional clash_api listener.
 ///
-/// Keeps dns, outbounds, endpoints, experimental, and log untouched.
-pub fn apply_runtime_overlay(mut config: Value, network: &NetworkSettings) -> Result<Value> {
+/// Keeps outbounds, endpoints, log, and route分流 rules untouched.
+pub fn apply_runtime_overlay(
+    mut config: Value,
+    network: &NetworkSettings,
+    options: &OverlayOptions,
+) -> Result<Value> {
     if !config.is_object() {
         return Err(CantoError::Config(
             "sing-box source must be a JSON object".to_string(),
@@ -78,6 +204,13 @@ pub fn apply_runtime_overlay(mut config: Value, network: &NetworkSettings) -> Re
     }
     network.validate()?;
     apply_tproxy_overlay(&mut config, network)?;
+    if !has_sniff_rule(&config) {
+        warn!(
+            "source config route.rules has no action=\"sniff\" rule; domain routing and FakeIP reversal may be incomplete"
+        );
+    }
+    inject_hosts_dns_if_needed(&mut config, options)?;
+    override_clash_api_listen(&mut config, options)?;
     Ok(config)
 }
 
@@ -95,7 +228,7 @@ fn tproxy_inbounds(network: &NetworkSettings) -> Value {
         {
             "type": "mixed",
             "tag": MIXED_IN,
-            "listen": "0.0.0.0",
+            "listen": "::",
             "listen_port": network.mixed_port
         },
         {
@@ -107,10 +240,104 @@ fn tproxy_inbounds(network: &NetworkSettings) -> Value {
         {
             "type": "direct",
             "tag": DNS_IN,
-            "listen": "0.0.0.0",
+            "listen": "::",
             "listen_port": network.dns_port
         }
     ])
+}
+
+fn inject_hosts_dns_if_needed(config: &mut Value, options: &OverlayOptions) -> Result<()> {
+    if !options.hosts_enabled {
+        return Ok(());
+    }
+    let paths: Vec<String> = options
+        .hosts_paths
+        .iter()
+        .map(|p| p.to_string_lossy().trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if paths.is_empty() {
+        return Ok(());
+    }
+
+    let Some(dns) = config.get_mut("dns").and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+
+    if !dns.contains_key("servers") {
+        dns.insert("servers".to_string(), Value::Array(Vec::new()));
+    }
+    let servers = dns
+        .get_mut("servers")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| CantoError::Config("source dns.servers must be an array".to_string()))?;
+
+    let already_has_hosts = servers.iter().any(|server| {
+        server.get("type").and_then(Value::as_str) == Some("hosts")
+            || server.get("tag").and_then(Value::as_str) == Some(CANTO_HOSTS_TAG)
+    });
+    if already_has_hosts {
+        return Ok(());
+    }
+
+    servers.push(json!({
+        "type": "hosts",
+        "tag": CANTO_HOSTS_TAG,
+        "path": paths,
+    }));
+
+    if !dns.contains_key("rules") {
+        dns.insert("rules".to_string(), Value::Array(Vec::new()));
+    }
+    let rules = dns
+        .get_mut("rules")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| CantoError::Config("source dns.rules must be an array".to_string()))?;
+
+    rules.insert(
+        0,
+        json!({
+            "preferred_by": [CANTO_HOSTS_TAG],
+            "server": CANTO_HOSTS_TAG,
+        }),
+    );
+    Ok(())
+}
+
+fn override_clash_api_listen(config: &mut Value, options: &OverlayOptions) -> Result<()> {
+    let Some(raw) = options.clash_api_listen.as_deref() else {
+        return Ok(());
+    };
+    let addr = raw.trim();
+    if addr.is_empty() {
+        return Ok(());
+    }
+    parse_listen_port(addr)?;
+
+    let root = config
+        .as_object_mut()
+        .ok_or_else(|| CantoError::Config("sing-box source must be a JSON object".to_string()))?;
+    if !root.contains_key("experimental") {
+        root.insert("experimental".to_string(), json!({}));
+    }
+    let exp = root
+        .get_mut("experimental")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| {
+            CantoError::Config("source experimental must be a JSON object".to_string())
+        })?;
+
+    if !exp.contains_key("clash_api") {
+        exp.insert("clash_api".to_string(), json!({}));
+    }
+    let clash_api = exp
+        .get_mut("clash_api")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| {
+            CantoError::Config("source experimental.clash_api must be a JSON object".to_string())
+        })?;
+    clash_api.insert("external_controller".to_string(), json!(addr));
+    Ok(())
 }
 
 fn ensure_route_object(config: &mut Value) -> Result<()> {
@@ -196,7 +423,12 @@ mod tests {
     use serde_json::json;
 
     fn overlay(source: Value) -> Value {
-        apply_runtime_overlay(source, &NetworkSettings::default()).unwrap()
+        apply_runtime_overlay(
+            source,
+            &NetworkSettings::default(),
+            &OverlayOptions::default(),
+        )
+        .unwrap()
     }
 
     fn cnip_source() -> Value {
@@ -243,7 +475,7 @@ mod tests {
         assert_eq!(inbounds.len(), 3);
         assert_eq!(inbounds[0]["tag"], MIXED_IN);
         assert_eq!(inbounds[0]["type"], "mixed");
-        assert_eq!(inbounds[0]["listen"], "0.0.0.0");
+        assert_eq!(inbounds[0]["listen"], "::");
         assert_eq!(inbounds[0]["listen_port"], 7890);
         assert_eq!(inbounds[1]["tag"], TPROXY_IN);
         assert_eq!(inbounds[1]["type"], "tproxy");
@@ -252,6 +484,7 @@ mod tests {
         assert!(inbounds[1].get("network").is_none());
         assert_eq!(inbounds[2]["tag"], DNS_IN);
         assert_eq!(inbounds[2]["type"], "direct");
+        assert_eq!(inbounds[2]["listen"], "::");
         assert_eq!(inbounds[2]["listen_port"], 1053);
         assert!(inbounds.iter().all(|inbound| inbound["tag"] != "tun-in"));
         assert_eq!(config["route"]["default_mark"], 0x67890);
@@ -270,6 +503,7 @@ mod tests {
         apply_runtime_overlay(
             json!({ "outbounds": [{ "tag": "直连", "type": "direct" }] }),
             &NetworkSettings::default(),
+            &OverlayOptions::default(),
         )
         .unwrap();
     }
@@ -391,7 +625,12 @@ mod tests {
         .unwrap();
 
         let source = load_source(&path).unwrap();
-        let overlayed = apply_runtime_overlay(source, &NetworkSettings::default()).unwrap();
+        let overlayed = apply_runtime_overlay(
+            source,
+            &NetworkSettings::default(),
+            &OverlayOptions::default(),
+        )
+        .unwrap();
         write_runtime_config(&overlayed, &path).unwrap();
 
         let roundtrip: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -419,5 +658,117 @@ mod tests {
         let err = load_source(&path).unwrap_err().to_string();
         fs::remove_file(&path).ok();
         assert!(err.contains("must be a JSON object"));
+    }
+
+    #[test]
+    fn test_injects_canto_hosts_dns_and_skips_when_present_or_disabled() {
+        let source = json!({
+            "dns": {
+                "servers": [{ "tag": "dns_direct", "type": "https", "server": "doh.pub" }],
+                "rules": [{ "rule_set": ["cn"], "server": "dns_direct" }]
+            }
+        });
+        let config = overlay(source.clone());
+        let servers = config["dns"]["servers"].as_array().unwrap();
+        assert_eq!(servers.len(), 2);
+        assert_eq!(servers[1]["type"], "hosts");
+        assert_eq!(servers[1]["tag"], CANTO_HOSTS_TAG);
+        assert_eq!(servers[1]["path"], json!(["/etc/hosts"]));
+
+        let rules = config["dns"]["rules"].as_array().unwrap();
+        assert_eq!(rules[0]["preferred_by"], json!([CANTO_HOSTS_TAG]));
+        assert_eq!(rules[0]["server"], CANTO_HOSTS_TAG);
+        assert_eq!(rules[1]["server"], "dns_direct");
+
+        // Disabled skips injection
+        let disabled = apply_runtime_overlay(
+            source.clone(),
+            &NetworkSettings::default(),
+            &OverlayOptions {
+                hosts_enabled: false,
+                ..OverlayOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(disabled["dns"]["servers"].as_array().unwrap().len(), 1);
+
+        // Existing hosts server skips injection
+        let already = json!({
+            "dns": {
+                "servers": [{ "tag": "my-hosts", "type": "hosts", "path": ["/tmp/h"] }],
+                "rules": []
+            }
+        });
+        let untouched = overlay(already);
+        assert_eq!(untouched["dns"]["servers"].as_array().unwrap().len(), 1);
+        assert_eq!(untouched["dns"]["servers"][0]["tag"], "my-hosts");
+        assert!(untouched["dns"]["rules"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_clash_api_listen_override_and_validation() {
+        let config = apply_runtime_overlay(
+            json!({
+                "experimental": {
+                    "clash_api": { "external_controller": "127.0.0.1:9090" }
+                }
+            }),
+            &NetworkSettings::default(),
+            &OverlayOptions {
+                clash_api_listen: Some("0.0.0.0:9999".to_string()),
+                ..OverlayOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            config["experimental"]["clash_api"]["external_controller"],
+            "0.0.0.0:9999"
+        );
+
+        let err = apply_runtime_overlay(
+            json!({}),
+            &NetworkSettings::default(),
+            &OverlayOptions {
+                clash_api_listen: Some("bad-addr".to_string()),
+                ..OverlayOptions::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("invalid listen address"));
+    }
+
+    #[test]
+    fn test_extract_runtime_network_hints_and_parse_listen_port() {
+        let config = json!({
+            "dns": {
+                "servers": [
+                    { "type": "fakeip", "tag": "f1", "inet4_range": "198.18.0.0/16" },
+                    { "type": "fakeip", "tag": "f2", "inet4_range": "198.18.0.0/16" },
+                    { "type": "fakeip", "tag": "f3", "inet4_range": "198.19.0.0/16" },
+                    { "type": "fakeip", "tag": "bad", "inet4_range": "not-cidr" },
+                    { "type": "https", "tag": "h", "inet4_range": "1.1.1.0/24" }
+                ]
+            },
+            "experimental": {
+                "clash_api": { "external_controller": "[::]:9090" }
+            },
+            "route": {
+                "rules": [{ "action": "sniff" }]
+            }
+        });
+        let hints = extract_runtime_network_hints(&config);
+        assert_eq!(hints.fakeip_ipv4, vec!["198.18.0.0/16", "198.19.0.0/16"]);
+        assert_eq!(hints.clash_api_port, Some(9090));
+        assert!(has_sniff_rule(&config));
+        assert!(!has_sniff_rule(&json!({ "route": { "rules": [] } })));
+
+        assert_eq!(parse_listen_port("0.0.0.0:9090").unwrap(), 9090);
+        assert_eq!(parse_listen_port("127.0.0.1:9091").unwrap(), 9091);
+        assert_eq!(parse_listen_port("[::]:9092").unwrap(), 9092);
+        assert_eq!(parse_listen_port(":9093").unwrap(), 9093);
+        assert!(parse_listen_port("0.0.0.0:0").is_err());
+        assert!(parse_listen_port("::1:9090").is_err());
+        assert!(parse_listen_port("").is_err());
     }
 }

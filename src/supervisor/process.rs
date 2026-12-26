@@ -1,14 +1,27 @@
-use crate::config::validator::ConfigValidator;
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::select;
+use tokio::time::{Instant, Interval, MissedTickBehavior};
 use tracing::{error, info, warn};
 
+use crate::config::validator::ConfigValidator;
 use crate::error::{CantoError, Result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupervisorTick {
+    SourceRefresh,
+    CnIpRefresh,
+    CnIpFileReload,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TickAction {
+    Continue,
+    RestartSingBox,
+}
 
 pub struct ProcessSupervisor {
     binary: PathBuf,
@@ -60,82 +73,143 @@ impl ProcessSupervisor {
     /// Callers must verify the binary and check the config before applying
     /// network rules and invoking this method.
     pub async fn run_supervised(&self) -> Result<()> {
-        let mut child = self.spawn_child().await?;
-        Self::wait_for_exit_or_signal(&mut child).await
+        self.run_supervised_with_schedule(None, None, async |_| TickAction::Continue)
+            .await
     }
 
-    /// Supervises sing-box and restarts it when `on_refresh` returns true.
+    /// Supervises sing-box alongside optional independent source and CN IP refresh timers
+    /// plus `SIGHUP` for live `cn_ip.txt` refreshes on Unix.
     ///
-    /// Network rules are owned by the caller and must stay installed across
-    /// restarts. A false return keeps the current child running.
-    pub async fn run_supervised_with_refresh<F, Fut>(
+    /// Keeps persistent signal receivers across ticks and races `on_tick` against
+    /// `SIGINT`/`SIGTERM` so shutdown signals are never dropped during HTTP fetches.
+    pub async fn run_supervised_with_schedule<F>(
         &self,
-        interval: Duration,
-        mut on_refresh: F,
+        source_interval: Option<Duration>,
+        cnip_interval: Option<Duration>,
+        mut on_tick: F,
     ) -> Result<()>
     where
-        F: FnMut() -> Fut,
-        Fut: Future<Output = bool>,
+        F: AsyncFnMut(SupervisorTick) -> TickAction,
     {
+        let mut source_timer = make_interval(source_interval);
+        let mut cnip_timer = make_interval(cnip_interval);
+
+        #[cfg(unix)]
+        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .map_err(|e| CantoError::Process(format!("Failed to listen for SIGTERM: {e}")))?;
+        #[cfg(unix)]
+        let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+            .map_err(|e| CantoError::Process(format!("Failed to listen for SIGHUP: {e}")))?;
+
         loop {
             let mut child = self.spawn_child().await?;
             loop {
-                if Self::wait_or_refresh(&mut child, interval).await? {
-                    if on_refresh().await {
+                #[cfg(unix)]
+                let event = Self::wait_for_event(
+                    &mut child,
+                    source_timer.as_mut(),
+                    cnip_timer.as_mut(),
+                    &mut sigterm,
+                    &mut sighup,
+                )
+                .await?;
+                #[cfg(not(unix))]
+                let event =
+                    Self::wait_for_event(&mut child, source_timer.as_mut(), cnip_timer.as_mut())
+                        .await?;
+
+                let Some(tick) = event else {
+                    return Ok(());
+                };
+
+                #[cfg(unix)]
+                let action = {
+                    select! {
+                        action = on_tick(tick) => Some(action),
+                        _ = tokio::signal::ctrl_c() => {
+                            info!("Received SIGINT (Ctrl+C) during refresh. Terminating sing-box gracefully...");
+                            Self::terminate_child(&mut child).await;
+                            None
+                        }
+                        _ = sigterm.recv() => {
+                            info!("Received SIGTERM during refresh. Terminating sing-box gracefully...");
+                            Self::terminate_child(&mut child).await;
+                            None
+                        }
+                    }
+                };
+                #[cfg(not(unix))]
+                let action = {
+                    select! {
+                        action = on_tick(tick) => Some(action),
+                        _ = tokio::signal::ctrl_c() => {
+                            info!("Received SIGINT (Ctrl+C) during refresh. Terminating sing-box gracefully...");
+                            Self::terminate_child(&mut child).await;
+                            None
+                        }
+                    }
+                };
+
+                match action {
+                    Some(TickAction::RestartSingBox) => {
                         info!("Source refresh applied; restarting sing-box");
                         Self::terminate_child(&mut child).await;
                         break;
                     }
-                    continue;
+                    Some(TickAction::Continue) => {}
+                    None => return Ok(()),
                 }
-                return Ok(());
             }
         }
     }
 
-    /// Returns `true` when the refresh timer fired, `false` on signal after
-    /// the child was terminated. Child crash is returned as an error.
-    async fn wait_or_refresh(child: &mut Child, interval: Duration) -> Result<bool> {
-        #[cfg(unix)]
-        {
-            let mut sigterm = tokio::signal::unix::signal(
-                tokio::signal::unix::SignalKind::terminate(),
-            )
-            .map_err(|e| CantoError::Process(format!("Failed to listen for SIGTERM: {e}")))?;
-
-            select! {
-                status = child.wait() => {
-                    Self::map_exit_status(status)?;
-                    Ok(false)
-                }
-                _ = tokio::signal::ctrl_c() => {
-                    info!("Received SIGINT (Ctrl+C). Terminating sing-box gracefully...");
-                    Self::terminate_child(child).await;
-                    Ok(false)
-                }
-                _ = sigterm.recv() => {
-                    info!("Received SIGTERM. Terminating sing-box gracefully...");
-                    Self::terminate_child(child).await;
-                    Ok(false)
-                }
-                _ = tokio::time::sleep(interval) => Ok(true)
+    #[cfg(unix)]
+    async fn wait_for_event(
+        child: &mut Child,
+        source_timer: Option<&mut Interval>,
+        cnip_timer: Option<&mut Interval>,
+        sigterm: &mut tokio::signal::unix::Signal,
+        sighup: &mut tokio::signal::unix::Signal,
+    ) -> Result<Option<SupervisorTick>> {
+        select! {
+            status = child.wait() => {
+                Self::map_exit_status(status)?;
+                Ok(None)
             }
+            _ = tokio::signal::ctrl_c() => {
+                info!("Received SIGINT (Ctrl+C). Terminating sing-box gracefully...");
+                Self::terminate_child(child).await;
+                Ok(None)
+            }
+            _ = sigterm.recv() => {
+                info!("Received SIGTERM. Terminating sing-box gracefully...");
+                Self::terminate_child(child).await;
+                Ok(None)
+            }
+            _ = sighup.recv() => Ok(Some(SupervisorTick::CnIpFileReload)),
+            _ = next_tick(source_timer) => Ok(Some(SupervisorTick::SourceRefresh)),
+            _ = next_tick(cnip_timer) => Ok(Some(SupervisorTick::CnIpRefresh)),
         }
+    }
 
-        #[cfg(not(unix))]
-        {
-            select! {
-                status = child.wait() => {
-                    Self::map_exit_status(status)?;
-                    Ok(false)
-                }
-                _ = tokio::signal::ctrl_c() => {
-                    info!("Received SIGINT (Ctrl+C). Terminating sing-box gracefully...");
-                    Self::terminate_child(child).await;
-                    Ok(false)
-                }
-                _ = tokio::time::sleep(interval) => Ok(true)
+    #[cfg(not(unix))]
+    async fn wait_for_event(
+        child: &mut Child,
+        source_timer: Option<&mut Interval>,
+        cnip_timer: Option<&mut Interval>,
+    ) -> Result<Option<SupervisorTick>> {
+        select! {
+            status = child.wait() => {
+                Self::map_exit_status(status)?;
+                Ok(None)
             }
+            _ = tokio::signal::ctrl_c() => {
+                info!("Received SIGINT (Ctrl+C). Terminating sing-box gracefully...");
+                Self::terminate_child(child).await;
+                Ok(None)
+            }
+            _ = next_tick(source_timer) => Ok(Some(SupervisorTick::SourceRefresh)),
+            _ = next_tick(cnip_timer) => Ok(Some(SupervisorTick::CnIpRefresh)),
         }
     }
 
@@ -194,42 +268,6 @@ impl ProcessSupervisor {
         Ok(child)
     }
 
-    async fn wait_for_exit_or_signal(child: &mut Child) -> Result<()> {
-        #[cfg(unix)]
-        {
-            let mut sigterm = tokio::signal::unix::signal(
-                tokio::signal::unix::SignalKind::terminate(),
-            )
-            .map_err(|e| CantoError::Process(format!("Failed to listen for SIGTERM: {e}")))?;
-
-            select! {
-                status = child.wait() => Self::map_exit_status(status),
-                _ = tokio::signal::ctrl_c() => {
-                    info!("Received SIGINT (Ctrl+C). Terminating sing-box gracefully...");
-                    Self::terminate_child(child).await;
-                    Ok(())
-                }
-                _ = sigterm.recv() => {
-                    info!("Received SIGTERM. Terminating sing-box gracefully...");
-                    Self::terminate_child(child).await;
-                    Ok(())
-                }
-            }
-        }
-
-        #[cfg(not(unix))]
-        {
-            select! {
-                status = child.wait() => Self::map_exit_status(status),
-                _ = tokio::signal::ctrl_c() => {
-                    info!("Received SIGINT (Ctrl+C). Terminating sing-box gracefully...");
-                    Self::terminate_child(child).await;
-                    Ok(())
-                }
-            }
-        }
-    }
-
     fn map_exit_status(status: std::io::Result<std::process::ExitStatus>) -> Result<()> {
         match status {
             Ok(exit_status) => {
@@ -259,7 +297,7 @@ impl ProcessSupervisor {
                     .args(["-TERM", &pid.to_string()])
                     .status()
                     .await;
-                if tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+                if tokio::time::timeout(Duration::from_secs(5), child.wait())
                     .await
                     .is_ok()
                 {
@@ -274,6 +312,22 @@ impl ProcessSupervisor {
         }
         let _ = child.wait().await;
         info!("sing-box process terminated");
+    }
+}
+
+fn make_interval(duration: Option<Duration>) -> Option<Interval> {
+    duration.map(|d| {
+        let mut interval = tokio::time::interval_at(Instant::now() + d, d);
+        interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        interval
+    })
+}
+
+async fn next_tick(timer: Option<&mut Interval>) {
+    if let Some(interval) = timer {
+        interval.tick().await;
+    } else {
+        std::future::pending::<()>().await;
     }
 }
 
