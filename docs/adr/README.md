@@ -19,6 +19,7 @@
 - [0027](0027-gateway-control-socket-and-source-refresh.md)：网关 UDS 控制通道、源配置条件刷新、封顶退避与闪存友好状态观测
 - [0028](0028-cn-ip-list-refresh-and-source-governance.md)：大陆 IP 列表多源回退、CIDR 规范化合并、条件刷新与控制面观测契约
 - [0029](0029-sing-box-binary-download-verification-and-safe-update.md)：sing-box 二进制下载、强制 SHA256 校验、安全更新与自动回滚契约
+- [0030](0030-gateway-console-and-managed-config.md)：网关控制台、引导配置与网关配置彻底分离、四态生命周期、私网首次设密与安全边界（Epic `#90`：`#94`–`#97`）
 
 ## Web Studio 架构、持久化与编译契约
 
