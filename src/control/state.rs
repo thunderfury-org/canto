@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -9,10 +10,14 @@ use crate::config::{
     SourceLocator, StartupLoadSource,
 };
 use crate::control::protocol::{
-    GatewayStatusSnapshot, RefreshTrigger, RefreshTriggerResponse, SourceObservabilitySnapshot,
+    CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, GatewayStatusSnapshot, RefreshTrigger,
+    RefreshTriggerResponse, SourceObservabilitySnapshot,
 };
-use crate::control::schedule::SourceRefreshSchedule;
+use crate::control::schedule::RefreshSchedule;
 use crate::error::{CantoError, Result};
+use crate::network::{
+    cn_ip_content_hash, cn_ip_meta_path, read_cn_ip_file, read_cn_ip_meta, refresh_cn_ip,
+};
 use crate::time::{format_unix_utc, now_unix_secs};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,39 +35,91 @@ impl ControlRefreshError {
     }
 }
 
-type RefreshReplyResult = std::result::Result<RefreshTriggerResponse, ControlRefreshError>;
-type RefreshReplyTx = watch::Sender<Option<RefreshReplyResult>>;
-type RefreshReplyRx = watch::Receiver<Option<RefreshReplyResult>>;
+type RefreshReplyResult<R> = std::result::Result<R, ControlRefreshError>;
+type RefreshReplyTx<R> = watch::Sender<Option<RefreshReplyResult<R>>>;
+type RefreshReplyRx<R> = watch::Receiver<Option<RefreshReplyResult<R>>>;
 
-pub struct GatewayCommand {
-    pub force: bool,
-    pub guard: InflightGuard,
+pub type SourceInflightGuard = InflightGuard<RefreshTriggerResponse>;
+pub type CnIpInflightGuard = InflightGuard<CnIpRefreshTriggerResponse>;
+
+pub enum GatewayCommand {
+    RefreshSource {
+        force: bool,
+        guard: SourceInflightGuard,
+    },
+    RefreshCnIp {
+        force: bool,
+        guard: CnIpInflightGuard,
+    },
 }
 
 #[derive(Debug, Clone)]
-struct InflightEntry {
+pub struct InflightEntry<R> {
     generation: u64,
     force: bool,
-    tx: RefreshReplyTx,
+    tx: RefreshReplyTx<R>,
 }
 
-struct ControlInner {
-    schedule: SourceRefreshSchedule,
+pub trait RefreshSlotResponse: Clone + Send + 'static {
+    fn slot_mut(inner: &mut ControlInner) -> (&mut Option<InflightEntry<Self>>, &mut bool);
+    fn slot_ref(inner: &ControlInner) -> Option<&InflightEntry<Self>>;
+    fn into_command(force: bool, guard: InflightGuard<Self>) -> GatewayCommand;
+}
+
+impl RefreshSlotResponse for RefreshTriggerResponse {
+    fn slot_mut(inner: &mut ControlInner) -> (&mut Option<InflightEntry<Self>>, &mut bool) {
+        (
+            &mut inner.source_inflight,
+            &mut inner.snapshot.source.in_flight,
+        )
+    }
+
+    fn slot_ref(inner: &ControlInner) -> Option<&InflightEntry<Self>> {
+        inner.source_inflight.as_ref()
+    }
+
+    fn into_command(force: bool, guard: InflightGuard<Self>) -> GatewayCommand {
+        GatewayCommand::RefreshSource { force, guard }
+    }
+}
+
+impl RefreshSlotResponse for CnIpRefreshTriggerResponse {
+    fn slot_mut(inner: &mut ControlInner) -> (&mut Option<InflightEntry<Self>>, &mut bool) {
+        (
+            &mut inner.cn_ip_inflight,
+            &mut inner.snapshot.cn_ip.in_flight,
+        )
+    }
+
+    fn slot_ref(inner: &ControlInner) -> Option<&InflightEntry<Self>> {
+        inner.cn_ip_inflight.as_ref()
+    }
+
+    fn into_command(force: bool, guard: InflightGuard<Self>) -> GatewayCommand {
+        GatewayCommand::RefreshCnIp { force, guard }
+    }
+}
+
+pub struct ControlInner {
+    source_schedule: RefreshSchedule,
+    cn_ip_schedule: RefreshSchedule,
+    cn_ip_disabled_reason: Option<String>,
     snapshot: GatewayStatusSnapshot,
-    inflight: Option<InflightEntry>,
+    source_inflight: Option<InflightEntry<RefreshTriggerResponse>>,
+    cn_ip_inflight: Option<InflightEntry<CnIpRefreshTriggerResponse>>,
 }
 
 /// Completes or aborts a single in-flight refresh operation, ensuring every
 /// coalesced waiter is woken even if the supervisor exits or restarts fail.
-pub struct InflightGuard {
+pub struct InflightGuard<R: RefreshSlotResponse = RefreshTriggerResponse> {
     generation: u64,
     inner: Arc<Mutex<ControlInner>>,
-    tx: RefreshReplyTx,
+    tx: RefreshReplyTx<R>,
     finished: bool,
 }
 
-impl InflightGuard {
-    pub fn complete(mut self, result: std::result::Result<RefreshTriggerResponse, CantoError>) {
+impl<R: RefreshSlotResponse> InflightGuard<R> {
+    pub fn complete(mut self, result: std::result::Result<R, CantoError>) {
         let payload = result.map_err(|err| match err {
             CantoError::Process(msg) => ControlRefreshError::Process(msg),
             other => ControlRefreshError::Config(other.to_string()),
@@ -74,18 +131,18 @@ impl InflightGuard {
 
     fn clear_inflight(&self) {
         let mut inner = lock_unpoisoned(&self.inner);
-        if inner
-            .inflight
+        let (slot, in_flight) = R::slot_mut(&mut inner);
+        if slot
             .as_ref()
             .is_some_and(|entry| entry.generation == self.generation)
         {
-            inner.inflight = None;
-            inner.snapshot.source.in_flight = false;
+            *slot = None;
+            *in_flight = false;
         }
     }
 }
 
-impl Drop for InflightGuard {
+impl<R: RefreshSlotResponse> Drop for InflightGuard<R> {
     fn drop(&mut self) {
         self.clear_inflight();
         if !self.finished {
@@ -96,9 +153,9 @@ impl Drop for InflightGuard {
     }
 }
 
-/// Carries an in-flight refresh reply until after `sing-box` finishes restarting.
+/// Carries an in-flight source refresh reply until after `sing-box` finishes restarting.
 pub struct PendingRefreshReply {
-    guard: InflightGuard,
+    guard: SourceInflightGuard,
     status: RefreshStatus,
     message: String,
     source: String,
@@ -106,7 +163,7 @@ pub struct PendingRefreshReply {
 
 impl PendingRefreshReply {
     pub fn new(
-        guard: InflightGuard,
+        guard: SourceInflightGuard,
         status: RefreshStatus,
         message: String,
         source: String,
@@ -130,11 +187,47 @@ impl PendingRefreshReply {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct InitialCnIpStatusConfig {
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+    pub configured_sources: Vec<String>,
+    pub active_source_url: Option<String>,
+    pub cidr_count: usize,
+    pub updated_at_unix: Option<u64>,
+    pub downloaded_on_startup: bool,
+    pub interval: Option<Duration>,
+}
+
+impl InitialCnIpStatusConfig {
+    pub fn disabled(configured_sources: Vec<String>, reason: impl Into<String>) -> Self {
+        Self {
+            enabled: false,
+            disabled_reason: Some(reason.into()),
+            configured_sources,
+            active_source_url: None,
+            cidr_count: 0,
+            updated_at_unix: None,
+            downloaded_on_startup: false,
+            interval: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CnIpRefreshOutcomeRecord {
+    pub status: RefreshStatus,
+    pub reason: String,
+    pub cidr_count: usize,
+    pub active_source_url: Option<String>,
+    pub update_active_source: bool,
+}
+
 /// Shared in-process control handle used by the supervisor, UDS server, and future
-/// gateway management surfaces (#88/#89/#90).
+/// gateway management surfaces (#89/#90).
 ///
-/// Owns both the observability snapshot and `SourceRefreshSchedule` behind a single mutex
-/// to eliminate mirrored state and nested locking.
+/// Owns observability snapshots and independent `source` / `cn_ip` schedules and
+/// single-flight slots behind a single mutex to avoid nested locking.
 #[derive(Clone)]
 pub struct GatewayControlHandle {
     inner: Arc<Mutex<ControlInner>>,
@@ -147,6 +240,7 @@ pub struct InitialStatusConfig {
     pub startup_source: StartupLoadSource,
     pub startup_fallback_error: Option<String>,
     pub source_interval: Option<Duration>,
+    pub cn_ip: InitialCnIpStatusConfig,
 }
 
 impl GatewayControlHandle {
@@ -155,12 +249,65 @@ impl GatewayControlHandle {
         let now_instant = Instant::now();
         let now_unix = now_unix_secs();
         let now = format_unix_utc(now_unix);
-        let schedule = SourceRefreshSchedule::new(
+        let source_schedule = RefreshSchedule::new(
             cfg.source_interval,
             cfg.startup_source == StartupLoadSource::CacheFallback,
             now_instant,
             now_unix,
         );
+        let (cn_ip_schedule, cn_ip_disabled_reason, cn_ip_snapshot) = if cfg.cn_ip.enabled {
+            let sched = RefreshSchedule::new_with_last_updated(
+                cfg.cn_ip.interval,
+                cfg.cn_ip.updated_at_unix,
+                cfg.cn_ip.downloaded_on_startup,
+                now_instant,
+                now_unix,
+            );
+            let snap = CnIpObservabilitySnapshot {
+                enabled: true,
+                cidr_count: cfg.cn_ip.cidr_count,
+                configured_sources: cfg.cn_ip.configured_sources,
+                active_source_url: cfg.cn_ip.active_source_url,
+                refresh_interval_secs: cfg.cn_ip.interval.map(|d| d.as_secs()).unwrap_or(0),
+                in_flight: false,
+                last_attempt_at: None,
+                last_trigger: None,
+                last_success_at: None,
+                last_applied_at: cfg.cn_ip.updated_at_unix.map(format_unix_utc),
+                last_outcome: None,
+                last_reason: None,
+                consecutive_failures: sched.consecutive_failures(),
+                schedule_mode: sched.mode(),
+                next_refresh_at: sched.next_refresh_rfc3339(),
+            };
+            (sched, None, snap)
+        } else {
+            let sched =
+                RefreshSchedule::new_with_last_updated(None, None, false, now_instant, now_unix);
+            let reason = cfg
+                .cn_ip
+                .disabled_reason
+                .unwrap_or_else(|| "CN IP bypass is disabled".to_string());
+            let snap = CnIpObservabilitySnapshot {
+                enabled: false,
+                cidr_count: 0,
+                configured_sources: cfg.cn_ip.configured_sources,
+                active_source_url: None,
+                refresh_interval_secs: 0,
+                in_flight: false,
+                last_attempt_at: None,
+                last_trigger: None,
+                last_success_at: None,
+                last_applied_at: None,
+                last_outcome: None,
+                last_reason: Some(reason.clone()),
+                consecutive_failures: 0,
+                schedule_mode: sched.mode(),
+                next_refresh_at: None,
+            };
+            (sched, Some(reason), snap)
+        };
+
         let snapshot = GatewayStatusSnapshot {
             running: true,
             gateway_pid: std::process::id(),
@@ -179,16 +326,20 @@ impl GatewayControlHandle {
                 last_applied_at: Some(now),
                 last_outcome: None,
                 last_reason: None,
-                consecutive_failures: schedule.consecutive_failures(),
-                schedule_mode: schedule.mode(),
-                next_refresh_at: schedule.next_refresh_rfc3339(),
+                consecutive_failures: source_schedule.consecutive_failures(),
+                schedule_mode: source_schedule.mode(),
+                next_refresh_at: source_schedule.next_refresh_rfc3339(),
             },
+            cn_ip: cn_ip_snapshot,
         };
         let handle = Self {
             inner: Arc::new(Mutex::new(ControlInner {
-                schedule,
+                source_schedule,
+                cn_ip_schedule,
+                cn_ip_disabled_reason,
                 snapshot,
-                inflight: None,
+                source_inflight: None,
+                cn_ip_inflight: None,
             })),
             cmd_tx,
             next_generation: Arc::new(AtomicU64::new(1)),
@@ -200,42 +351,62 @@ impl GatewayControlHandle {
         lock_unpoisoned(&self.inner).snapshot.clone()
     }
 
-    /// Returns the next automatic refresh deadline, or `None` while a refresh is already
-    /// in flight so an expired timer never busy-loops behind a manual refresh.
+    /// Returns the next automatic source refresh deadline, or `None` while a source
+    /// refresh is already in flight so an expired timer never busy-loops.
     pub fn next_source_deadline(&self) -> Option<Instant> {
         let inner = lock_unpoisoned(&self.inner);
-        if inner.inflight.is_some() {
+        if inner.source_inflight.is_some() {
             return None;
         }
-        inner.schedule.next_deadline()
+        inner.source_schedule.next_deadline()
+    }
+
+    /// Returns the next automatic CN IP refresh deadline, or `None` while disabled
+    /// or while a CN IP refresh is already in flight.
+    pub fn next_cn_ip_deadline(&self) -> Option<Instant> {
+        let inner = lock_unpoisoned(&self.inner);
+        if !inner.snapshot.cn_ip.enabled || inner.cn_ip_inflight.is_some() {
+            return None;
+        }
+        inner.cn_ip_schedule.next_deadline()
     }
 
     pub fn set_sing_box_pid(&self, pid: Option<u32>) {
         lock_unpoisoned(&self.inner).snapshot.sing_box_pid = pid;
     }
 
-    pub fn begin_auto_refresh(&self) -> Option<InflightGuard> {
+    pub fn begin_auto_refresh(&self) -> Option<SourceInflightGuard> {
         let mut inner = lock_unpoisoned(&self.inner);
-        if inner.inflight.is_some() {
+        if inner.source_inflight.is_some() {
             return None;
         }
-        let (guard, _rx) = self.start_inflight(&mut inner, false);
+        let (guard, _rx) = self.start_inflight::<RefreshTriggerResponse>(&mut inner, false);
         Some(guard)
     }
 
-    fn start_inflight(
+    pub fn begin_auto_cn_ip_refresh(&self) -> Option<CnIpInflightGuard> {
+        let mut inner = lock_unpoisoned(&self.inner);
+        if !inner.snapshot.cn_ip.enabled || inner.cn_ip_inflight.is_some() {
+            return None;
+        }
+        let (guard, _rx) = self.start_inflight::<CnIpRefreshTriggerResponse>(&mut inner, false);
+        Some(guard)
+    }
+
+    fn start_inflight<R: RefreshSlotResponse>(
         &self,
         inner: &mut ControlInner,
         force: bool,
-    ) -> (InflightGuard, RefreshReplyRx) {
+    ) -> (InflightGuard<R>, RefreshReplyRx<R>) {
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = watch::channel(None);
-        inner.inflight = Some(InflightEntry {
+        let (slot, in_flight) = R::slot_mut(inner);
+        *slot = Some(InflightEntry {
             generation,
             force,
             tx: tx.clone(),
         });
-        inner.snapshot.source.in_flight = true;
+        *in_flight = true;
         let guard = InflightGuard {
             generation,
             inner: Arc::clone(&self.inner),
@@ -258,18 +429,19 @@ impl GatewayControlHandle {
         match trigger {
             RefreshTrigger::Periodic => {
                 inner
-                    .schedule
+                    .source_schedule
                     .on_automatic_outcome(status, now_instant, now_unix);
             }
             RefreshTrigger::Manual => {
                 inner
-                    .schedule
+                    .source_schedule
                     .on_manual_outcome(status, now_instant, now_unix);
             }
+            RefreshTrigger::Sighup => {}
         }
-        let consecutive_failures = inner.schedule.consecutive_failures();
-        let schedule_mode = inner.schedule.mode();
-        let next_refresh_at = inner.schedule.next_refresh_rfc3339();
+        let consecutive_failures = inner.source_schedule.consecutive_failures();
+        let schedule_mode = inner.source_schedule.mode();
+        let next_refresh_at = inner.source_schedule.next_refresh_rfc3339();
         let src = &mut inner.snapshot.source;
         src.last_attempt_at = Some(timestamp.clone());
         src.last_trigger = Some(trigger);
@@ -286,28 +458,97 @@ impl GatewayControlHandle {
         src.next_refresh_at = next_refresh_at;
     }
 
+    /// Updates CN IP observability. `RefreshTrigger::Sighup` never mutates the upstream
+    /// periodic timer or backoff state.
+    pub fn record_cn_ip_outcome(
+        &self,
+        trigger: RefreshTrigger,
+        record: &CnIpRefreshOutcomeRecord,
+        now_instant: Instant,
+        now_unix: u64,
+    ) {
+        let timestamp = format_unix_utc(now_unix);
+        let mut inner = lock_unpoisoned(&self.inner);
+        match trigger {
+            RefreshTrigger::Periodic => {
+                inner
+                    .cn_ip_schedule
+                    .on_automatic_outcome(record.status, now_instant, now_unix);
+            }
+            RefreshTrigger::Manual => {
+                inner
+                    .cn_ip_schedule
+                    .on_manual_outcome(record.status, now_instant, now_unix);
+            }
+            RefreshTrigger::Sighup => {}
+        }
+        let consecutive_failures = inner.cn_ip_schedule.consecutive_failures();
+        let schedule_mode = inner.cn_ip_schedule.mode();
+        let next_refresh_at = inner.cn_ip_schedule.next_refresh_rfc3339();
+        let cn = &mut inner.snapshot.cn_ip;
+        cn.last_attempt_at = Some(timestamp.clone());
+        cn.last_trigger = Some(trigger);
+        cn.last_outcome = Some(record.status);
+        cn.last_reason = Some(record.reason.clone());
+        if record.status.is_success() {
+            cn.last_success_at = Some(timestamp.clone());
+            cn.cidr_count = record.cidr_count;
+            if record.update_active_source {
+                cn.active_source_url = record.active_source_url.clone();
+            }
+        }
+        if record.status == RefreshStatus::Applied {
+            cn.last_applied_at = Some(timestamp);
+        }
+        cn.consecutive_failures = consecutive_failures;
+        cn.schedule_mode = schedule_mode;
+        cn.next_refresh_at = next_refresh_at;
+    }
+
     /// Triggers or coalesces into an in-flight source refresh and waits for its completion.
     pub async fn refresh_source(&self, force: bool) -> Result<RefreshTriggerResponse> {
-        enum Registration {
-            Join(RefreshReplyRx),
-            WaitThenRetry(RefreshReplyRx),
+        self.trigger_refresh::<RefreshTriggerResponse>(force).await
+    }
+
+    /// Triggers or coalesces into an in-flight CN IP refresh and waits for its completion.
+    pub async fn refresh_cn_ip(&self, force: bool) -> Result<CnIpRefreshTriggerResponse> {
+        {
+            let inner = lock_unpoisoned(&self.inner);
+            if !inner.snapshot.cn_ip.enabled {
+                let reason = inner
+                    .cn_ip_disabled_reason
+                    .clone()
+                    .unwrap_or_else(|| "CN IP refresh is disabled".to_string());
+                return Err(CantoError::Config(format!(
+                    "CN IP refresh is unavailable: {reason}"
+                )));
+            }
+        }
+        self.trigger_refresh::<CnIpRefreshTriggerResponse>(force)
+            .await
+    }
+
+    async fn trigger_refresh<R: RefreshSlotResponse>(&self, force: bool) -> Result<R> {
+        enum Registration<R: RefreshSlotResponse> {
+            Join(RefreshReplyRx<R>),
+            WaitThenRetry(RefreshReplyRx<R>),
             Dispatch {
-                guard: InflightGuard,
-                rx: RefreshReplyRx,
+                guard: InflightGuard<R>,
+                rx: RefreshReplyRx<R>,
             },
         }
 
         loop {
             let reg = {
                 let mut inner = lock_unpoisoned(&self.inner);
-                if let Some(existing) = inner.inflight.as_ref() {
+                if let Some(existing) = R::slot_ref(&inner) {
                     if !force || existing.force {
                         Registration::Join(existing.tx.subscribe())
                     } else {
                         Registration::WaitThenRetry(existing.tx.subscribe())
                     }
                 } else {
-                    let (guard, rx) = self.start_inflight(&mut inner, force);
+                    let (guard, rx) = self.start_inflight::<R>(&mut inner, force);
                     Registration::Dispatch { guard, rx }
                 }
             };
@@ -320,7 +561,7 @@ impl GatewayControlHandle {
                 Registration::Dispatch { guard, rx } => {
                     if self
                         .cmd_tx
-                        .send(GatewayCommand { force, guard })
+                        .send(R::into_command(force, guard))
                         .await
                         .is_err()
                     {
@@ -335,10 +576,8 @@ impl GatewayControlHandle {
     }
 
     #[cfg(test)]
-    fn inflight_subscriber_count(&self) -> usize {
-        lock_unpoisoned(&self.inner)
-            .inflight
-            .as_ref()
+    fn inflight_subscriber_count<R: RefreshSlotResponse>(&self) -> usize {
+        R::slot_ref(&lock_unpoisoned(&self.inner))
             .map(|entry| entry.tx.receiver_count())
             .unwrap_or(0)
     }
@@ -351,7 +590,7 @@ impl GatewayControlHandle {
 pub async fn execute_source_refresh<F, V, H>(
     trigger: RefreshTrigger,
     force: bool,
-    guard: InflightGuard,
+    guard: SourceInflightGuard,
     config_engine: &RuntimeConfigEngine<F, V>,
     control_handle: &GatewayControlHandle,
     on_before_commit: H,
@@ -393,7 +632,127 @@ where
     None
 }
 
-async fn await_refresh_reply(mut rx: RefreshReplyRx) -> Result<RefreshTriggerResponse> {
+/// Shared CN IP refresh orchestrator used by both `canto run` and integration tests.
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_cn_ip_refresh<F, H>(
+    trigger: RefreshTrigger,
+    force: bool,
+    guard: CnIpInflightGuard,
+    work_dir: &Path,
+    configured_urls: &[String],
+    current_cidrs: &[String],
+    fetcher: &F,
+    control_handle: &GatewayControlHandle,
+    on_before_commit: H,
+) where
+    F: SourceFetcher,
+    H: FnOnce(&[String]) -> Result<()>,
+{
+    let report = refresh_cn_ip(
+        work_dir,
+        configured_urls,
+        current_cidrs,
+        force,
+        fetcher,
+        on_before_commit,
+    )
+    .await;
+    let record = CnIpRefreshOutcomeRecord {
+        status: report.status,
+        reason: report.message.clone(),
+        cidr_count: report.cidr_count,
+        active_source_url: report.active_source_url.clone(),
+        update_active_source: report.status.is_success(),
+    };
+    control_handle.record_cn_ip_outcome(trigger, &record, Instant::now(), now_unix_secs());
+    guard.complete(Ok(CnIpRefreshTriggerResponse {
+        status: report.status,
+        message: report.message,
+        updated_nft: report.updated_nft,
+        cidr_count: report.cidr_count,
+        active_source_url: report.active_source_url,
+    }));
+}
+
+/// Reloads `work_dir/cn_ip.txt` on `SIGHUP` without issuing network requests,
+/// writing disk files, restarting `sing-box`, or resetting the periodic schedule.
+pub fn execute_cn_ip_sighup_reload<H>(
+    work_dir: &Path,
+    control_handle: &GatewayControlHandle,
+    on_apply: H,
+) where
+    H: FnOnce(Vec<String>) -> Result<bool>,
+{
+    let current_count = control_handle.snapshot().cn_ip.cidr_count;
+    let record = match read_cn_ip_file(work_dir) {
+        Ok(Some(cidrs)) => {
+            let next_count = cidrs.len();
+            let content_hash = cn_ip_content_hash(&cidrs);
+            match on_apply(cidrs) {
+                Ok(true) => {
+                    let active_source_url = read_cn_ip_meta(&cn_ip_meta_path(work_dir))
+                        .filter(|m| m.content_hash == content_hash)
+                        .map(|m| m.source_url);
+                    CnIpRefreshOutcomeRecord {
+                        status: RefreshStatus::Applied,
+                        reason: format!("Reloaded {next_count} CN CIDRs from cn_ip.txt on SIGHUP"),
+                        cidr_count: next_count,
+                        active_source_url,
+                        update_active_source: true,
+                    }
+                }
+                Ok(false) => CnIpRefreshOutcomeRecord {
+                    status: RefreshStatus::Unchanged,
+                    reason: format!("cn_ip.txt unchanged ({next_count} CIDRs) on SIGHUP"),
+                    cidr_count: next_count,
+                    active_source_url: None,
+                    update_active_source: false,
+                },
+                Err(e) => {
+                    tracing::warn!("Failed to refresh nftables from cn_ip.txt on SIGHUP: {e}");
+                    CnIpRefreshOutcomeRecord {
+                        status: RefreshStatus::Failed,
+                        reason: format!("Failed to apply cn_ip.txt on SIGHUP: {e}"),
+                        cidr_count: current_count,
+                        active_source_url: None,
+                        update_active_source: false,
+                    }
+                }
+            }
+        }
+        Ok(None) => {
+            tracing::warn!("SIGHUP received, but cn_ip.txt is missing; keeping current @cnip");
+            CnIpRefreshOutcomeRecord {
+                status: RefreshStatus::Failed,
+                reason: "SIGHUP received, but cn_ip.txt is missing; keeping current @cnip"
+                    .to_string(),
+                cidr_count: current_count,
+                active_source_url: None,
+                update_active_source: false,
+            }
+        }
+        Err(e) => {
+            tracing::warn!("Failed to read cn_ip.txt on SIGHUP: {e}; keeping current @cnip");
+            CnIpRefreshOutcomeRecord {
+                status: RefreshStatus::Failed,
+                reason: format!(
+                    "SIGHUP received, but cn_ip.txt is invalid: {e}; keeping current @cnip"
+                ),
+                cidr_count: current_count,
+                active_source_url: None,
+                update_active_source: false,
+            }
+        }
+    };
+    control_handle.record_cn_ip_outcome(
+        RefreshTrigger::Sighup,
+        &record,
+        Instant::now(),
+        now_unix_secs(),
+    );
+}
+
+async fn await_refresh_reply<R: RefreshSlotResponse>(mut rx: RefreshReplyRx<R>) -> Result<R> {
     loop {
         if let Some(result) = rx.borrow_and_update().clone() {
             return result.map_err(ControlRefreshError::into_canto_error);
@@ -413,125 +772,5 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::control::protocol::ScheduleMode;
-
-    fn make_handle() -> (GatewayControlHandle, mpsc::Receiver<GatewayCommand>) {
-        GatewayControlHandle::new(InitialStatusConfig {
-            locator: SourceLocator::parse("https://example.com/sub").unwrap(),
-            startup_source: StartupLoadSource::Live,
-            startup_fallback_error: None,
-            source_interval: Some(Duration::from_secs(3600)),
-        })
-    }
-
-    async fn wait_for_subscribers(handle: &GatewayControlHandle, expected: usize) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while handle.inflight_subscriber_count() < expected {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for {expected} inflight subscribers"
-            );
-            tokio::task::yield_now().await;
-        }
-    }
-
-    #[tokio::test]
-    async fn test_singleflight_coalesces_manual_and_auto_refreshes() {
-        let (handle, mut cmd_rx) = make_handle();
-        let h1 = handle.clone();
-        let h2 = handle.clone();
-
-        let t1 = tokio::spawn(async move { h1.refresh_source(false).await });
-        let cmd = cmd_rx.recv().await.unwrap();
-        assert!(handle.snapshot().source.in_flight);
-        assert!(handle.next_source_deadline().is_none());
-
-        let t2 = tokio::spawn(async move { h2.refresh_source(false).await });
-        wait_for_subscribers(&handle, 2).await;
-        assert!(cmd_rx.try_recv().is_err());
-
-        cmd.guard.complete(Ok(RefreshTriggerResponse {
-            status: RefreshStatus::NotModified,
-            message: "HTTP 304".to_string(),
-            restarted_sing_box: false,
-            sing_box_pid: Some(1234),
-            source: "https://example.com/sub".to_string(),
-        }));
-
-        let r1 = t1.await.unwrap().unwrap();
-        let r2 = t2.await.unwrap().unwrap();
-        assert_eq!(r1.status, RefreshStatus::NotModified);
-        assert_eq!(r2.status, RefreshStatus::NotModified);
-        assert!(!handle.snapshot().source.in_flight);
-        assert!(handle.next_source_deadline().is_some());
-    }
-
-    #[tokio::test]
-    async fn test_dropped_guard_wakes_waiters_as_process_error_and_clears_inflight() {
-        let (handle, _cmd_rx) = make_handle();
-        let guard = handle.begin_auto_refresh().unwrap();
-        assert!(handle.snapshot().source.in_flight);
-
-        let waiter = {
-            let h = handle.clone();
-            tokio::spawn(async move { h.refresh_source(false).await })
-        };
-        wait_for_subscribers(&handle, 1).await;
-        drop(guard);
-
-        let err = waiter.await.unwrap().unwrap_err();
-        assert!(matches!(err, CantoError::Process(_)), "{err:?}");
-        assert!(err.to_string().contains("interrupted"));
-        assert!(!handle.snapshot().source.in_flight);
-    }
-
-    #[tokio::test]
-    async fn test_force_waits_for_non_force_then_dispatches() {
-        let (handle, mut cmd_rx) = make_handle();
-        let guard = handle.begin_auto_refresh().unwrap();
-
-        let h = handle.clone();
-        let waiter = tokio::spawn(async move { h.refresh_source(true).await });
-        wait_for_subscribers(&handle, 1).await;
-        assert!(cmd_rx.try_recv().is_err());
-
-        guard.complete(Ok(RefreshTriggerResponse {
-            status: RefreshStatus::NotModified,
-            message: "304".to_string(),
-            restarted_sing_box: false,
-            sing_box_pid: Some(10),
-            source: "https://example.com/sub".to_string(),
-        }));
-
-        let forced_cmd = cmd_rx.recv().await.unwrap();
-        assert!(forced_cmd.force);
-        forced_cmd.guard.complete(Ok(RefreshTriggerResponse {
-            status: RefreshStatus::Applied,
-            message: "applied".to_string(),
-            restarted_sing_box: true,
-            sing_box_pid: Some(20),
-            source: "https://example.com/sub".to_string(),
-        }));
-
-        let res = waiter.await.unwrap().unwrap();
-        assert_eq!(res.status, RefreshStatus::Applied);
-        assert_eq!(res.sing_box_pid, Some(20));
-
-        handle.record_refresh_outcome(
-            RefreshTrigger::Manual,
-            RefreshStatus::Applied,
-            "applied",
-            Instant::now(),
-            1_767_225_600,
-        );
-        let snap = handle.snapshot();
-        assert_eq!(snap.source.schedule_mode, ScheduleMode::Periodic);
-        assert_eq!(snap.source.last_outcome, Some(RefreshStatus::Applied));
-        assert_eq!(
-            snap.source.last_applied_at.as_deref(),
-            Some("2026-01-01T00:00:00Z")
-        );
-    }
-}
+#[path = "state_tests.rs"]
+mod tests;

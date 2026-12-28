@@ -33,6 +33,7 @@ lan_cidrs = []
 # bypass_marks = ["0x80000/0xff0000"]
 # Linux auto-detects dnsmasq gid; add extra GIDs if needed
 # dns_bypass_gids = []
+# cn_ip_urls = []  # empty = built-in 3-mirror fallback (only http:// / https://)
 # cn_ip_refresh_interval_secs = 604800
 # rule_priority = 1000
 # fwmark = 424081

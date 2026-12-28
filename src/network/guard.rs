@@ -4,7 +4,7 @@ use tracing::{error, info, warn};
 use crate::config::source::SourceFetcher;
 use crate::config::{NetworkSettings, RuntimeNetworkHints};
 use crate::error::{CantoError, Result};
-use crate::network::cnip::{cn_ip_path, load_cn_ip, read_cn_ip_file};
+use crate::network::cnip::{LoadedCnIp, cn_ip_path, load_cn_ip, read_cn_ip_file};
 use crate::network::host::{
     check_bridge_nf_tproxy_warning, check_fw4_syn_flood_warning, prepare_kernel_tproxy,
     resolve_dns_bypass_gids,
@@ -18,6 +18,7 @@ pub const SING_BOX_TABLE: &str = "sing-box";
 pub struct NetworkGuard {
     settings: NetworkSettings,
     assets: ResolvedNetworkAssets,
+    initial_cnip: Option<LoadedCnIp>,
 }
 
 impl NetworkGuard {
@@ -32,11 +33,15 @@ impl NetworkGuard {
         fetcher: &impl SourceFetcher,
     ) -> Result<Self> {
         settings.validate()?;
-        let cnip = if settings.bypass_cn {
-            load_cn_ip(work_dir, fetcher).await?
+        let initial_cnip = if settings.bypass_cn {
+            Some(load_cn_ip(work_dir, &settings.cn_ip_urls, fetcher).await?)
         } else {
-            Vec::new()
+            None
         };
+        let cnip = initial_cnip
+            .as_ref()
+            .map(|loaded| loaded.cidrs.clone())
+            .unwrap_or_default();
 
         if settings.bypass_cn && cnip.is_empty() {
             return Err(CantoError::Config(
@@ -68,7 +73,19 @@ impl NetworkGuard {
             return Err(e);
         }
 
-        Ok(Self { settings, assets })
+        Ok(Self {
+            settings,
+            assets,
+            initial_cnip,
+        })
+    }
+
+    pub fn initial_cnip(&self) -> Option<&LoadedCnIp> {
+        self.initial_cnip.as_ref()
+    }
+
+    pub fn current_cnip(&self) -> &[String] {
+        &self.assets.cnip
     }
 
     /// Atomically refreshes `table inet canto` if FakeIP ranges or `clash_api` port changed.

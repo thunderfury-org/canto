@@ -401,6 +401,70 @@ source_refresh_ttl_secs = 900
     assert!(!example.web.enabled);
     assert_eq!(example.web.listen, "0.0.0.0:5800");
     assert_eq!(example.web.admin_token, "secret_admin_tok_canto_2026");
+    assert!(example.network.cn_ip_urls.is_empty());
+}
+
+#[test]
+fn test_cn_ip_urls_default_validation_and_no_env_override() {
+    let default_settings: Settings = toml::from_str("").unwrap();
+    assert!(default_settings.network.cn_ip_urls.is_empty());
+
+    let configured: Settings = toml::from_str(
+        r#"
+[network]
+enabled = true
+cn_ip_urls = [
+  "https://mirror-a.example/cn_ip.txt",
+  "http://mirror-b.example:8080/list.txt",
+  "https://mirror-a.example/cn_ip.txt",
+]
+"#,
+    )
+    .unwrap();
+    configured.network.validate().unwrap();
+    assert_eq!(
+        crate::network::cnip::resolve_cn_ip_urls(&configured.network.cn_ip_urls).unwrap(),
+        vec![
+            "https://mirror-a.example/cn_ip.txt".to_string(),
+            "http://mirror-b.example:8080/list.txt".to_string(),
+        ]
+    );
+
+    for bad in [
+        "",
+        "   ",
+        "/etc/canto/cn_ip.txt",
+        "./cn_ip.txt",
+        "ftp://example.com/cn_ip.txt",
+        "file:///etc/canto/cn_ip.txt",
+        "https://",
+        "https://example.com/has space.txt",
+    ] {
+        let network = NetworkSettings {
+            cn_ip_urls: vec![bad.to_string()],
+            ..NetworkSettings::default()
+        };
+        assert!(
+            network.validate().is_err(),
+            "expected cn_ip_urls entry {bad:?} to fail validation"
+        );
+    }
+
+    let mut env_settings = Settings::default();
+    env_settings.network.cn_ip_refresh_interval_secs = 604800;
+    env_settings.network.cn_ip_urls = vec!["https://keep.example/cn.txt".to_string()];
+    env_settings
+        .apply_env_overrides_with(|key| match key {
+            "CANTO_NETWORK_CN_IP_URLS" => Some("https://ignored.example/cn.txt".to_string()),
+            "CANTO_NETWORK_CN_IP_REFRESH_INTERVAL_SECS" => Some("60".to_string()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        env_settings.network.cn_ip_urls,
+        vec!["https://keep.example/cn.txt".to_string()]
+    );
+    assert_eq!(env_settings.network.cn_ip_refresh_interval_secs, 604800);
 }
 
 #[test]

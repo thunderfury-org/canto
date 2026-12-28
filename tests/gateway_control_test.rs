@@ -9,8 +9,8 @@ use canto::config::{
     SourceLocator, SourceLocatorKind, StartupLoadSource,
 };
 use canto::control::{
-    BoundControlSocket, ControlClient, GatewayControlHandle, InitialStatusConfig, RefreshTrigger,
-    ScheduleMode, control_socket_path, execute_source_refresh,
+    BoundControlSocket, ControlClient, GatewayControlHandle, InitialCnIpStatusConfig,
+    InitialStatusConfig, RefreshTrigger, ScheduleMode, control_socket_path, execute_source_refresh,
 };
 use canto::supervisor::{ProcessSupervisor, SupervisorTick, TickAction};
 use std::fs;
@@ -112,6 +112,7 @@ async fn with_running_gateway<F, Fut>(
         startup_source: initial.load_source,
         startup_fallback_error: initial.fallback_error,
         source_interval,
+        cn_ip: InitialCnIpStatusConfig::disabled(Vec::new(), "network.bypass_cn is false"),
     });
     let server = bound.into_server(handle.clone());
     let (control_shutdown_tx, control_shutdown_rx) = oneshot::channel();
@@ -134,7 +135,7 @@ async fn with_running_gateway<F, Fut>(
                 supervisor
                     .run_supervised_with_control(
                         || handle.next_source_deadline(),
-                        None,
+                        || None,
                         Some(cmd_rx),
                         |pid| handle.set_sing_box_pid(pid),
                         async |tick| match tick {
@@ -175,7 +176,8 @@ async fn with_running_gateway<F, Fut>(
                                 sighup_count_task.fetch_add(1, Ordering::SeqCst);
                                 TickAction::Continue
                             }
-                            SupervisorTick::CnIpRefresh => TickAction::Continue,
+                            SupervisorTick::CnIpRefresh
+                            | SupervisorTick::ManualCnIpRefresh { .. } => TickAction::Continue,
                         },
                     )
                     .await

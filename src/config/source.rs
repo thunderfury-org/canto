@@ -131,6 +131,13 @@ impl Default for HttpFetcher {
     }
 }
 
+impl HttpFetcher {
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+}
+
 impl SourceFetcher for HttpFetcher {
     async fn fetch(&self, url: &str) -> Result<String> {
         match self

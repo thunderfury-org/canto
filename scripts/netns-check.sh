@@ -359,6 +359,7 @@ write_url_source_config() {
     mkdir -p "$WORKDIR/http" "$WORKDIR/run"
     write_test_hosts
     source_json info >"$WORKDIR/http/source.json"
+    printf '%s\n' "${WAN_CN}/32" >"$WORKDIR/http/cn_ip.txt"
     write_cn_ip
     cat >"$WORKDIR/canto.toml" <<EOF
 [canto]
@@ -379,6 +380,8 @@ mixed_port = 7890
 fwmark = 424081
 routing_mark = 424080
 lan_cidrs = ["$LAN_NET"]
+cn_ip_urls = ["http://127.0.0.1:${SOURCE_HTTP_PORT}/cn_ip.txt"]
+cn_ip_refresh_interval_secs = 3600
 EOF
 }
 
@@ -653,12 +656,21 @@ if ! grep -F -q "gateway: Running" <<<"$status_out"; then
     printf '%s\n' "$status_out" >&2
     fail "canto status did not report live gateway state"
 fi
+if ! grep -F -q "cn_ip: enabled=true" <<<"$status_out"; then
+    printf '%s\n' "$status_out" >&2
+    fail "canto status did not report live cn_ip observability"
+fi
 refresh_out="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" refresh 2>&1)"
 if ! grep -F -q "source refresh skipped" <<<"$refresh_out"; then
     printf '%s\n' "$refresh_out" >&2
     fail "canto refresh on unchanged source did not skip restart"
 fi
-pass "canto status (live) and canto refresh (unchanged/304) verified"
+cn_refresh_unchanged="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" refresh cn-ip 2>&1)"
+if ! grep -F -q "cn_ip refresh skipped" <<<"$cn_refresh_unchanged"; then
+    printf '%s\n' "$cn_refresh_unchanged" >&2
+    fail "canto refresh cn-ip on unchanged list did not skip nft/write"
+fi
+pass "canto status (live) and canto refresh (source & cn-ip unchanged) verified"
 
 # python3 -m http.server emits 1-second resolution Last-Modified without ETag;
 # advance past the current second so If-Modified-Since observes the rewrite.
@@ -689,6 +701,24 @@ fi
 pass "refresh restarts sing-box and atomically refreshes fakeip/clash_api nft rules"
 
 sb_pid_before="$(pgrep -P "$CANTO_PID" | head -n1 || true)"
+[[ -n "$sb_pid_before" ]] || fail "could not determine sing-box child PID before cn-ip refresh"
+sleep 1.1
+printf '%s\n9.9.9.30/32\n' "${WAN_CN}/32" >"$WORKDIR/http/cn_ip.txt"
+cn_refresh_applied="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" refresh cn-ip 2>&1)"
+if ! grep -F -q "cn_ip refresh applied" <<<"$cn_refresh_applied"; then
+    printf '%s\n' "$cn_refresh_applied" >&2
+    fail "canto refresh cn-ip did not apply updated list"
+fi
+cnip_set="$(ip netns exec "$NS_GW" nft list set inet canto cnip)"
+if ! grep -q "9.9.9.30" <<<"$cnip_set"; then
+    printf '%s\n' "$cnip_set" >&2
+    fail "canto refresh cn-ip did not update @cnip with 9.9.9.30"
+fi
+sb_pid_after_cn="$(pgrep -P "$CANTO_PID" | head -n1 || true)"
+[[ "$sb_pid_before" == "$sb_pid_after_cn" ]] || fail "canto refresh cn-ip unexpectedly restarted sing-box ($sb_pid_before -> $sb_pid_after_cn)"
+pass "canto refresh cn-ip applied @cnip without restarting sing-box"
+
+sb_pid_before="$(pgrep -P "$CANTO_PID" | head -n1 || true)"
 [[ -n "$sb_pid_before" ]] || fail "could not determine sing-box child PID before SIGHUP"
 printf '%s\n9.9.9.20/32\n' "${WAN_CN}/32" >"$WORKDIR/run/cn_ip.txt"
 kill -HUP "$CANTO_PID"
@@ -709,6 +739,11 @@ if [[ "$cnip_refreshed" -ne 1 ]]; then
 fi
 sb_pid_after="$(pgrep -P "$CANTO_PID" | head -n1 || true)"
 [[ "$sb_pid_before" == "$sb_pid_after" ]] || fail "SIGHUP unexpectedly restarted sing-box ($sb_pid_before -> $sb_pid_after)"
+status_after_hup="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" status 2>&1)"
+if ! grep -F -q "last_trigger=sighup" <<<"$status_after_hup"; then
+    printf '%s\n' "$status_after_hup" >&2
+    fail "canto status did not record last_trigger=sighup"
+fi
 pass "SIGHUP refreshed @cnip without restarting sing-box"
 
 fail_log_line="$(wc -l < "$WORKDIR/canto.log")"

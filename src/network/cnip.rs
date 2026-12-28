@@ -1,46 +1,181 @@
+use serde::{Deserialize, Serialize};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 use tracing::{info, warn};
 
-use crate::config::SourceFetcher;
-use crate::config::cidr::is_ipv4_cidr;
+use crate::config::{
+    ConditionalFetchResult, FetchCondition, HttpValidators, RefreshStatus, SourceFetcher,
+};
 use crate::error::{CantoError, Result};
+use crate::time::{now_rfc3339, now_unix_secs, parse_rfc3339_unix_secs};
 
 pub const CN_IP_FILE: &str = "cn_ip.txt";
-pub const DEFAULT_CN_IP_URL: &str =
-    "https://testingcf.jsdelivr.net/gh/juewuy/ShellCrash@master/bin/geodata/china_ip_list.txt";
+pub const CN_IP_META_FILE: &str = "cn_ip.meta.json";
+pub const DEFAULT_CN_IP_URLS: &[&str] = &[
+    "https://testingcf.jsdelivr.net/gh/juewuy/ShellCrash@master/bin/geodata/china_ip_list.txt",
+    "https://fastly.jsdelivr.net/gh/juewuy/ShellCrash@master/bin/geodata/china_ip_list.txt",
+    "https://raw.githubusercontent.com/juewuy/ShellCrash/master/bin/geodata/china_ip_list.txt",
+];
+pub const DEFAULT_CN_IP_URL: &str = DEFAULT_CN_IP_URLS[0];
+pub const CN_IP_CANDIDATE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_CN_IP_BYTES: usize = 2 * 1024 * 1024;
+const FNV1A_64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV1A_64_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CnIpMeta {
+    pub source_url: String,
+    #[serde(flatten)]
+    pub validators: HttpValidators,
+    pub updated_at: String,
+    pub cidr_count: usize,
+    pub content_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedCnIp {
+    pub cidrs: Vec<String>,
+    pub content_hash: String,
+    pub active_source_url: Option<String>,
+    pub updated_at_unix: Option<u64>,
+    pub downloaded_on_startup: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CnIpRefreshReport {
+    pub status: RefreshStatus,
+    pub message: String,
+    pub cidr_count: usize,
+    pub active_source_url: Option<String>,
+    pub updated_nft: bool,
+    pub applied_cidrs: Option<Vec<String>>,
+}
 
 pub fn cn_ip_path(work_dir: &Path) -> PathBuf {
     work_dir.join(CN_IP_FILE)
 }
 
+pub fn cn_ip_meta_path(work_dir: &Path) -> PathBuf {
+    work_dir.join(CN_IP_META_FILE)
+}
+
+pub fn read_cn_ip_meta(meta_path: &Path) -> Option<CnIpMeta> {
+    let content = std::fs::read_to_string(meta_path).ok()?;
+    serde_json::from_str(&content).ok()
+}
+
+pub fn write_cn_ip_meta(meta_path: &Path, meta: &CnIpMeta) -> Result<()> {
+    let mut formatted = serde_json::to_string_pretty(meta)?;
+    if !formatted.ends_with('\n') {
+        formatted.push('\n');
+    }
+    atomic_write_file(meta_path, "json.next", formatted.as_bytes())
+}
+
+pub fn validate_cn_ip_urls(urls: &[String]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for raw in urls {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(CantoError::Config(
+                "network.cn_ip_urls entry must not be empty".to_string(),
+            ));
+        }
+        if trimmed.chars().any(char::is_whitespace) {
+            return Err(CantoError::Config(format!(
+                "invalid URL in network.cn_ip_urls (contains whitespace): '{trimmed}'"
+            )));
+        }
+        let parsed = reqwest::Url::parse(trimmed).map_err(|e| {
+            CantoError::Config(format!(
+                "invalid URL in network.cn_ip_urls '{trimmed}': {e}"
+            ))
+        })?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err(CantoError::Config(format!(
+                "network.cn_ip_urls entry must use http:// or https:// with a host: '{trimmed}'"
+            )));
+        }
+        if !out.iter().any(|existing: &String| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    Ok(out)
+}
+
+pub fn resolve_cn_ip_urls(configured: &[String]) -> Result<Vec<String>> {
+    if configured.is_empty() {
+        return Ok(DEFAULT_CN_IP_URLS
+            .iter()
+            .map(|u| (*u).to_string())
+            .collect());
+    }
+    validate_cn_ip_urls(configured)
+}
+
+pub fn format_canonical_cn_ip(cidrs: &[String]) -> String {
+    if cidrs.is_empty() {
+        return String::new();
+    }
+    let mut out = cidrs.join("\n");
+    out.push('\n');
+    out
+}
+
+/// Computes a deterministic 64-bit FNV-1a hex digest over the canonical CIDR list text.
+pub fn cn_ip_content_hash(cidrs: &[String]) -> String {
+    let canonical = format_canonical_cn_ip(cidrs);
+    let mut hash = FNV1A_64_OFFSET_BASIS;
+    for byte in canonical.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(FNV1A_64_PRIME);
+    }
+    format!("{hash:016x}")
+}
+
 pub fn parse_cn_ip_text(text: &str) -> Result<Vec<String>> {
-    let mut cidrs = Vec::new();
+    let mut intervals: Vec<(u64, u64)> = Vec::new();
     for (idx, line) in text.lines().enumerate() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
         let token = trimmed.split_whitespace().next().unwrap_or(trimmed);
-        match normalize_ipv4_cidr(token) {
-            Some(cidr) => {
-                if !cidrs.iter().any(|existing| existing == &cidr) {
-                    cidrs.push(cidr);
-                }
+        match parse_ipv4_cidr_or_addr(token, idx + 1)? {
+            Some((network, prefix)) => {
+                let start = u64::from(network);
+                let size = 1u64 << (32 - prefix);
+                intervals.push((start, start + size - 1));
             }
             None => {
                 warn!("Skipping invalid CN CIDR on line {}: {token}", idx + 1);
             }
         }
     }
-    if cidrs.is_empty() {
+    if intervals.is_empty() {
         return Err(CantoError::Config(
             "cn_ip.txt contains no valid IPv4 CIDRs".to_string(),
         ));
     }
-    Ok(cidrs)
+
+    let merged = merge_intervals(intervals);
+    if merged
+        .iter()
+        .any(|&(start, end)| start == 0 && end == u64::from(u32::MAX))
+    {
+        return Err(CantoError::Config(
+            "cn_ip.txt covers the entire IPv4 space (0.0.0.0/0); refusing to bypass all traffic"
+                .to_string(),
+        ));
+    }
+
+    Ok(decompose_intervals(&merged))
 }
 
+/// Reads and normalizes `work_dir/cn_ip.txt`.
+/// Returns `Ok(None)` only when the file does not exist; returns `Err` when unreadable,
+/// oversized, or invalid so callers (`SIGHUP`, `status`, startup) can report the exact cause.
 pub fn read_cn_ip_file(work_dir: &Path) -> Result<Option<Vec<String>>> {
     let path = cn_ip_path(work_dir);
     if !path.exists() {
@@ -54,61 +189,467 @@ pub fn read_cn_ip_file(work_dir: &Path) -> Result<Option<Vec<String>>> {
             path.display()
         )));
     }
-    match parse_cn_ip_text(&content) {
-        Ok(cidrs) => Ok(Some(cidrs)),
+    parse_cn_ip_text(&content).map(Some)
+}
+
+/// Loads `work_dir/cn_ip.txt` on startup without blocking on the network when valid.
+/// If missing or unusable, downloads from `resolve_cn_ip_urls(configured_urls)`.
+pub async fn load_cn_ip(
+    work_dir: &Path,
+    configured_urls: &[String],
+    fetcher: &impl SourceFetcher,
+) -> Result<LoadedCnIp> {
+    let _ = resolve_cn_ip_urls(configured_urls)?;
+    let path = cn_ip_path(work_dir);
+    match read_cn_ip_file(work_dir) {
+        Ok(Some(cidrs)) => {
+            let content_hash = cn_ip_content_hash(&cidrs);
+            let meta = read_cn_ip_meta(&cn_ip_meta_path(work_dir));
+            let matched_meta = meta.filter(|m| m.content_hash == content_hash);
+            let active_source_url = matched_meta.as_ref().map(|m| m.source_url.clone());
+            let updated_at_unix = matched_meta
+                .as_ref()
+                .and_then(|m| parse_rfc3339_unix_secs(&m.updated_at))
+                .or_else(|| file_mtime_unix(&path));
+            info!("Using {} CN CIDRs from {}", cidrs.len(), path.display());
+            return Ok(LoadedCnIp {
+                cidrs,
+                content_hash,
+                active_source_url,
+                updated_at_unix,
+                downloaded_on_startup: false,
+            });
+        }
+        Ok(None) => {}
         Err(err) => {
-            warn!(
-                "{} is unusable ({err}); treating it as missing",
-                path.display()
-            );
-            Ok(None)
+            warn!("{} is unusable ({err}); redownloading", path.display());
         }
     }
-}
 
-pub async fn load_cn_ip(work_dir: &Path, fetcher: &impl SourceFetcher) -> Result<Vec<String>> {
-    let path = cn_ip_path(work_dir);
-    if let Some(cidrs) = read_cn_ip_file(work_dir)? {
-        info!("Using {} CN CIDRs from {}", cidrs.len(), path.display());
-        return Ok(cidrs);
+    let report = refresh_cn_ip_inner(
+        work_dir,
+        configured_urls,
+        None,
+        true,
+        fetcher,
+        CN_IP_CANDIDATE_TIMEOUT,
+        false,
+        |_| Ok(()),
+    )
+    .await;
+    if report.status != RefreshStatus::Applied {
+        return Err(CantoError::Config(report.message));
     }
-    update_cn_ip(work_dir, fetcher).await
+    let cidrs = report.applied_cidrs.unwrap_or_default();
+    let content_hash = cn_ip_content_hash(&cidrs);
+    Ok(LoadedCnIp {
+        cidrs,
+        content_hash,
+        active_source_url: report.active_source_url,
+        updated_at_unix: Some(now_unix_secs()),
+        downloaded_on_startup: true,
+    })
 }
 
-/// Fetches and validates the upstream CN IP list without modifying disk state.
-pub async fn fetch_cn_ip(fetcher: &impl SourceFetcher) -> Result<(String, Vec<String>)> {
-    info!("Downloading CN IP list from {DEFAULT_CN_IP_URL}");
-    let body = fetcher.fetch(DEFAULT_CN_IP_URL).await.map_err(|e| {
-        CantoError::Config(format!(
-            "Failed to download cn_ip.txt from '{DEFAULT_CN_IP_URL}': {e}"
-        ))
-    })?;
-    if body.len() > MAX_CN_IP_BYTES {
-        return Err(CantoError::Config(format!(
-            "CN IP list from '{DEFAULT_CN_IP_URL}' exceeds {MAX_CN_IP_BYTES} bytes"
-        )));
+/// Offline update used by `canto config update-cn-ip [--force]`:
+/// supports ordered multi-source failover, conditional requests, and zero-write skip when unchanged.
+pub async fn update_cn_ip(
+    work_dir: &Path,
+    configured_urls: &[String],
+    force: bool,
+    fetcher: &impl SourceFetcher,
+) -> Result<CnIpRefreshReport> {
+    let _ = resolve_cn_ip_urls(configured_urls)?;
+    let existing = match read_cn_ip_file(work_dir) {
+        Ok(Some(cidrs)) => Some(cidrs),
+        Ok(None) => None,
+        Err(err) => {
+            warn!(
+                "{} is unusable ({err}); treating as missing for update",
+                cn_ip_path(work_dir).display()
+            );
+            None
+        }
+    };
+    let report = refresh_cn_ip_inner(
+        work_dir,
+        configured_urls,
+        existing.as_deref(),
+        force,
+        fetcher,
+        CN_IP_CANDIDATE_TIMEOUT,
+        false,
+        |_| Ok(()),
+    )
+    .await;
+    if report.status == RefreshStatus::Failed {
+        return Err(CantoError::Config(report.message));
     }
-    let cidrs = parse_cn_ip_text(&body)?;
-    Ok((body, cidrs))
+    Ok(report)
 }
 
-/// Fetches the upstream CN IP list, validates it, and atomically replaces `work_dir/cn_ip.txt`.
-pub async fn update_cn_ip(work_dir: &Path, fetcher: &impl SourceFetcher) -> Result<Vec<String>> {
-    let path = cn_ip_path(work_dir);
-    let (body, cidrs) = fetch_cn_ip(fetcher).await?;
-    write_cn_ip_file(&path, &body)?;
-    info!("Wrote {} CN CIDRs to {}", cidrs.len(), path.display());
-    Ok(cidrs)
+/// Online refresh orchestrator using `CN_IP_CANDIDATE_TIMEOUT` per candidate URL.
+pub async fn refresh_cn_ip<F, H>(
+    work_dir: &Path,
+    configured_urls: &[String],
+    current_cidrs: &[String],
+    force: bool,
+    fetcher: &F,
+    on_before_commit: H,
+) -> CnIpRefreshReport
+where
+    F: SourceFetcher,
+    H: FnOnce(&[String]) -> Result<()>,
+{
+    refresh_cn_ip_with_timeout(
+        work_dir,
+        configured_urls,
+        current_cidrs,
+        force,
+        fetcher,
+        CN_IP_CANDIDATE_TIMEOUT,
+        on_before_commit,
+    )
+    .await
+}
+
+/// Online refresh orchestrator with explicit per-candidate timeout.
+pub async fn refresh_cn_ip_with_timeout<F, H>(
+    work_dir: &Path,
+    configured_urls: &[String],
+    current_cidrs: &[String],
+    force: bool,
+    fetcher: &F,
+    candidate_timeout: Duration,
+    on_before_commit: H,
+) -> CnIpRefreshReport
+where
+    F: SourceFetcher,
+    H: FnOnce(&[String]) -> Result<()>,
+{
+    refresh_cn_ip_inner(
+        work_dir,
+        configured_urls,
+        Some(current_cidrs),
+        force,
+        fetcher,
+        candidate_timeout,
+        true,
+        on_before_commit,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn refresh_cn_ip_inner<F, H>(
+    work_dir: &Path,
+    configured_urls: &[String],
+    current_cidrs: Option<&[String]>,
+    force: bool,
+    fetcher: &F,
+    candidate_timeout: Duration,
+    applies_nft: bool,
+    on_before_commit: H,
+) -> CnIpRefreshReport
+where
+    F: SourceFetcher,
+    H: FnOnce(&[String]) -> Result<()>,
+{
+    let urls = match resolve_cn_ip_urls(configured_urls) {
+        Ok(urls) => urls,
+        Err(err) => {
+            return CnIpRefreshReport {
+                status: RefreshStatus::Failed,
+                message: err.to_string(),
+                cidr_count: current_cidrs.map(<[String]>::len).unwrap_or(0),
+                active_source_url: None,
+                updated_nft: false,
+                applied_cidrs: None,
+            };
+        }
+    };
+
+    let txt_path = cn_ip_path(work_dir);
+    let meta_path = cn_ip_meta_path(work_dir);
+    let existing_meta = read_cn_ip_meta(&meta_path);
+    let current_hash = current_cidrs.map(cn_ip_content_hash);
+    let current_count = current_cidrs.map(<[String]>::len).unwrap_or(0);
+    let mut failures: Vec<String> = Vec::new();
+
+    for url in &urls {
+        let condition =
+            build_cn_ip_condition(url, force, current_hash.as_deref(), existing_meta.as_ref());
+        info!("Fetching CN IP list from {url}");
+        let fetched = match tokio::time::timeout(
+            candidate_timeout,
+            fetcher.fetch_conditional(url, &condition),
+        )
+        .await
+        {
+            Ok(Ok(result)) => result,
+            Ok(Err(err)) => {
+                let reason = format!("{url}: {err}");
+                warn!("CN IP candidate failed, trying next if available: {reason}");
+                failures.push(reason);
+                continue;
+            }
+            Err(_) => {
+                let reason = format!("{url}: timed out after {candidate_timeout:?}");
+                warn!("CN IP candidate failed, trying next if available: {reason}");
+                failures.push(reason);
+                continue;
+            }
+        };
+
+        match fetched {
+            ConditionalFetchResult::NotModified(validators) => {
+                if current_cidrs.is_none() {
+                    let reason = format!(
+                        "{url}: unexpected HTTP 304 Not Modified without a valid local cn_ip.txt"
+                    );
+                    warn!("CN IP candidate failed, trying next if available: {reason}");
+                    failures.push(reason);
+                    continue;
+                }
+                // 304 never touches cn_ip.txt and only updates metadata when validators change.
+                if let (Some(cur_hash), Some(meta)) =
+                    (current_hash.as_deref(), existing_meta.as_ref())
+                    && meta.source_url == *url
+                    && meta.content_hash == cur_hash
+                    && meta.validators != validators
+                {
+                    let next_meta = CnIpMeta {
+                        validators,
+                        ..meta.clone()
+                    };
+                    if let Err(e) = write_cn_ip_meta(&meta_path, &next_meta) {
+                        warn!("Failed to update cn_ip.meta.json on 304: {e}");
+                    }
+                }
+                let message = with_fallback_summary(
+                    format!("CN IP list not modified (HTTP 304) from {url}"),
+                    &failures,
+                );
+                return CnIpRefreshReport {
+                    status: RefreshStatus::NotModified,
+                    message,
+                    cidr_count: current_count,
+                    active_source_url: Some(url.clone()),
+                    updated_nft: false,
+                    applied_cidrs: None,
+                };
+            }
+            ConditionalFetchResult::Modified { body, validators } => {
+                if body.len() > MAX_CN_IP_BYTES {
+                    let reason = format!("{url}: response exceeds {MAX_CN_IP_BYTES} bytes");
+                    warn!("CN IP candidate failed, trying next if available: {reason}");
+                    failures.push(reason);
+                    continue;
+                }
+                let cidrs = match parse_cn_ip_text(&body) {
+                    Ok(cidrs) => cidrs,
+                    Err(err) => {
+                        let reason = format!("{url}: {err}");
+                        warn!("CN IP candidate failed, trying next if available: {reason}");
+                        failures.push(reason);
+                        continue;
+                    }
+                };
+                let next_hash = cn_ip_content_hash(&cidrs);
+                let next_count = cidrs.len();
+
+                if current_cidrs == Some(cidrs.as_slice()) {
+                    sync_cn_ip_meta_on_unchanged(
+                        &meta_path,
+                        url,
+                        &validators,
+                        next_count,
+                        &next_hash,
+                        existing_meta.as_ref(),
+                    );
+                    let message = with_fallback_summary(
+                        format!("CN IP list unchanged ({next_count} CIDRs) from {url}"),
+                        &failures,
+                    );
+                    return CnIpRefreshReport {
+                        status: RefreshStatus::Unchanged,
+                        message,
+                        cidr_count: next_count,
+                        active_source_url: Some(url.clone()),
+                        updated_nft: false,
+                        applied_cidrs: None,
+                    };
+                }
+
+                if let Err(err) = on_before_commit(&cidrs) {
+                    return CnIpRefreshReport {
+                        status: RefreshStatus::Failed,
+                        message: format!(
+                            "Failed to apply CN IP list from {url} to nftables: {err}; keeping current list and rules"
+                        ),
+                        cidr_count: current_count,
+                        active_source_url: Some(url.clone()),
+                        updated_nft: false,
+                        applied_cidrs: None,
+                    };
+                }
+
+                let canonical = format_canonical_cn_ip(&cidrs);
+                if let Err(err) = write_cn_ip_file(&txt_path, &canonical) {
+                    if !applies_nft {
+                        return CnIpRefreshReport {
+                            status: RefreshStatus::Failed,
+                            message: format!(
+                                "Failed to write refreshed cn_ip.txt from {url}: {err}; skipping metadata update"
+                            ),
+                            cidr_count: current_count,
+                            active_source_url: Some(url.clone()),
+                            updated_nft: false,
+                            applied_cidrs: None,
+                        };
+                    }
+                    warn!(
+                        "CN IP list from {url} applied to nftables, but failed to persist cn_ip.txt (skipping metadata update): {err}"
+                    );
+                    let message = with_fallback_summary(
+                        format!(
+                            "CN IP list applied ({next_count} CIDRs) from {url} (warning: failed to persist cn_ip.txt: {err})"
+                        ),
+                        &failures,
+                    );
+                    return CnIpRefreshReport {
+                        status: RefreshStatus::Applied,
+                        message,
+                        cidr_count: next_count,
+                        active_source_url: Some(url.clone()),
+                        updated_nft: true,
+                        applied_cidrs: Some(cidrs),
+                    };
+                }
+
+                let meta = CnIpMeta {
+                    source_url: url.clone(),
+                    validators,
+                    updated_at: now_rfc3339(),
+                    cidr_count: next_count,
+                    content_hash: next_hash,
+                };
+                if let Err(err) = write_cn_ip_meta(&meta_path, &meta) {
+                    warn!("Failed to write cn_ip.meta.json: {err}");
+                }
+
+                info!("Wrote {next_count} CN CIDRs to {}", txt_path.display());
+                let message = with_fallback_summary(
+                    format!("CN IP list applied ({next_count} CIDRs) from {url}"),
+                    &failures,
+                );
+                return CnIpRefreshReport {
+                    status: RefreshStatus::Applied,
+                    message,
+                    cidr_count: next_count,
+                    active_source_url: Some(url.clone()),
+                    updated_nft: applies_nft,
+                    applied_cidrs: Some(cidrs),
+                };
+            }
+        }
+    }
+
+    CnIpRefreshReport {
+        status: RefreshStatus::Failed,
+        message: format!(
+            "Failed to download cn_ip.txt from all configured sources: {}",
+            failures.join("; ")
+        ),
+        cidr_count: current_count,
+        active_source_url: None,
+        updated_nft: false,
+        applied_cidrs: None,
+    }
+}
+
+fn build_cn_ip_condition(
+    url: &str,
+    force: bool,
+    current_hash: Option<&str>,
+    meta: Option<&CnIpMeta>,
+) -> FetchCondition {
+    if force {
+        return FetchCondition::default();
+    }
+    let (Some(cur_hash), Some(meta)) = (current_hash, meta) else {
+        return FetchCondition::default();
+    };
+    if meta.source_url == url && meta.content_hash == cur_hash {
+        meta.validators.clone()
+    } else {
+        FetchCondition::default()
+    }
+}
+
+fn sync_cn_ip_meta_on_unchanged(
+    meta_path: &Path,
+    url: &str,
+    validators: &HttpValidators,
+    cidr_count: usize,
+    content_hash: &str,
+    existing: Option<&CnIpMeta>,
+) {
+    let matches_all = existing.is_some_and(|m| {
+        m.source_url == url
+            && m.validators == *validators
+            && m.cidr_count == cidr_count
+            && m.content_hash == content_hash
+    });
+    if matches_all {
+        return;
+    }
+    let updated_at = existing
+        .filter(|m| m.content_hash == content_hash)
+        .map(|m| m.updated_at.clone())
+        .unwrap_or_else(now_rfc3339);
+    let next_meta = CnIpMeta {
+        source_url: url.to_string(),
+        validators: validators.clone(),
+        updated_at,
+        cidr_count,
+        content_hash: content_hash.to_string(),
+    };
+    if let Err(err) = write_cn_ip_meta(meta_path, &next_meta) {
+        warn!("Failed to sync cn_ip.meta.json on unchanged refresh: {err}");
+    }
+}
+
+fn with_fallback_summary(base: String, failures: &[String]) -> String {
+    if failures.is_empty() {
+        base
+    } else {
+        format!("{base} (fallback after: {})", failures.join("; "))
+    }
+}
+
+fn file_mtime_unix(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
 }
 
 pub fn write_cn_ip_file(path: &Path, body: &str) -> Result<()> {
+    atomic_write_file(path, "txt.next", body.as_bytes())
+}
+
+fn atomic_write_file(path: &Path, next_ext: &str, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)?;
     }
-    let next = path.with_extension("txt.next");
-    std::fs::write(&next, body)
+    let next = path.with_extension(next_ext);
+    std::fs::write(&next, bytes)
         .map_err(|e| CantoError::Config(format!("Failed to write '{}': {e}", next.display())))?;
     if let Err(e) = std::fs::rename(&next, path) {
         let _ = std::fs::remove_file(&next);
@@ -120,181 +661,111 @@ pub fn write_cn_ip_file(path: &Path, body: &str) -> Result<()> {
     Ok(())
 }
 
-fn normalize_ipv4_cidr(token: &str) -> Option<String> {
+fn parse_ipv4_cidr_or_addr(token: &str, line_no: usize) -> Result<Option<(u32, u8)>> {
     if token.contains(':') {
-        return None;
+        return Ok(None);
     }
-    if is_ipv4_cidr(token) {
-        return Some(token.to_string());
+    let (ip_str, prefix) = match token.split_once('/') {
+        Some((ip, prefix_str)) => {
+            if !prefix_str.bytes().all(|b| b.is_ascii_digit()) || prefix_str.is_empty() {
+                return Ok(None);
+            }
+            if prefix_str.len() > 1 && prefix_str.starts_with('0') {
+                return Ok(None);
+            }
+            let Ok(prefix) = prefix_str.parse::<u8>() else {
+                return Ok(None);
+            };
+            if prefix > 32 {
+                return Ok(None);
+            }
+            (ip, prefix)
+        }
+        None => (token, 32),
+    };
+
+    let Some(ip) = parse_strict_ipv4_u32(ip_str) else {
+        return Ok(None);
+    };
+
+    if prefix == 0 {
+        return Err(CantoError::Config(format!(
+            "cn_ip.txt line {line_no} contains forbidden /0 CIDR '{token}'; refusing to bypass all IPv4 traffic"
+        )));
     }
-    if is_ipv4_addr(token) {
-        return Some(format!("{token}/32"));
+
+    let mask = if prefix == 32 {
+        u32::MAX
+    } else {
+        !0u32 << (32 - prefix)
+    };
+    let network = ip & mask;
+    if network != ip {
+        warn!(
+            "Normalized non-canonical CN CIDR on line {line_no}: {token} -> {}/{prefix}",
+            Ipv4Addr::from(network)
+        );
     }
-    None
+    Ok(Some((network, prefix)))
 }
 
-fn is_ipv4_addr(value: &str) -> bool {
-    is_ipv4_cidr(&format!("{value}/32"))
+fn parse_strict_ipv4_u32(value: &str) -> Option<u32> {
+    let mut parts = value.split('.');
+    let mut octets = [0u8; 4];
+    for octet in &mut octets {
+        let raw = parts.next()?;
+        if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        if raw.len() > 1 && raw.starts_with('0') {
+            return None;
+        }
+        *octet = raw.parse::<u8>().ok()?;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(u32::from(Ipv4Addr::from(octets)))
+}
+
+fn merge_intervals(mut intervals: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    intervals.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(intervals.len());
+    for (start, end) in intervals {
+        if let Some(last) = merged.last_mut()
+            && start <= last.1.saturating_add(1)
+        {
+            if end > last.1 {
+                last.1 = end;
+            }
+            continue;
+        }
+        merged.push((start, end));
+    }
+    merged
+}
+
+fn decompose_intervals(merged: &[(u64, u64)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for &(start, end) in merged {
+        let mut cursor = start;
+        while cursor <= end {
+            let align_shift = if cursor == 0 {
+                31
+            } else {
+                cursor.trailing_zeros().min(31)
+            };
+            let remaining = end - cursor + 1;
+            let max_block_shift = 63 - remaining.leading_zeros();
+            let shift = align_shift.min(max_block_shift);
+            let prefix = 32 - shift as u8;
+            out.push(format!("{}/{prefix}", Ipv4Addr::from(cursor as u32)));
+            cursor += 1u64 << shift;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::error::CantoError;
-    use std::collections::HashMap;
-    use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct FakeFetcher {
-        responses: HashMap<String, std::result::Result<String, String>>,
-    }
-
-    impl SourceFetcher for FakeFetcher {
-        async fn fetch(&self, url: &str) -> Result<String> {
-            match self.responses.get(url) {
-                Some(Ok(body)) => Ok(body.clone()),
-                Some(Err(message)) => Err(CantoError::Config(message.clone())),
-                None => Err(CantoError::Config(format!("unexpected fetch of {url}"))),
-            }
-        }
-    }
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("canto_cnip_{name}_{}_{nanos}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn test_parses_comments_ipv6_bare_ip_and_dedupes() {
-        let cidrs = parse_cn_ip_text(
-            r#"
-# comment
-1.1.8.0/24
-1.1.8.0/24
-9.9.9.10
-2400:3200::/32
-not-a-cidr
-1.2.4.0/24 extra
-"#,
-        )
-        .unwrap();
-        assert_eq!(
-            cidrs,
-            vec![
-                "1.1.8.0/24".to_string(),
-                "9.9.9.10/32".to_string(),
-                "1.2.4.0/24".to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn test_parse_rejects_empty_list() {
-        let err = parse_cn_ip_text("# none\n2400::/32\n")
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("no valid IPv4 CIDRs"), "{err}");
-    }
-
-    #[tokio::test]
-    async fn test_load_uses_existing_file_without_fetch() {
-        let dir = temp_dir("existing");
-        fs::write(cn_ip_path(&dir), "1.1.8.0/24\n9.9.9.10/32\n").unwrap();
-        let fetcher = FakeFetcher {
-            responses: HashMap::new(),
-        };
-        let cidrs = load_cn_ip(&dir, &fetcher).await.unwrap();
-        fs::remove_dir_all(&dir).ok();
-        assert_eq!(
-            cidrs,
-            vec!["1.1.8.0/24".to_string(), "9.9.9.10/32".to_string()]
-        );
-    }
-
-    #[tokio::test]
-    async fn test_load_downloads_when_missing() {
-        let dir = temp_dir("download");
-        let fetcher = FakeFetcher {
-            responses: HashMap::from([(
-                DEFAULT_CN_IP_URL.to_string(),
-                Ok("1.1.8.0/24\n# skip\n1.2.4.0/24\n".to_string()),
-            )]),
-        };
-        let cidrs = load_cn_ip(&dir, &fetcher).await.unwrap();
-        let written = fs::read_to_string(cn_ip_path(&dir)).unwrap();
-        fs::remove_dir_all(&dir).ok();
-        assert_eq!(
-            cidrs,
-            vec!["1.1.8.0/24".to_string(), "1.2.4.0/24".to_string()]
-        );
-        assert!(written.contains("1.1.8.0/24"));
-    }
-
-    #[tokio::test]
-    async fn test_load_errors_when_fetch_fails_and_file_missing() {
-        let dir = temp_dir("fail");
-        let fetcher = FakeFetcher {
-            responses: HashMap::from([(
-                DEFAULT_CN_IP_URL.to_string(),
-                Err("connection refused".to_string()),
-            )]),
-        };
-        let err = load_cn_ip(&dir, &fetcher).await.unwrap_err().to_string();
-        fs::remove_dir_all(&dir).ok();
-        assert!(err.contains("Failed to download cn_ip.txt"), "{err}");
-        assert!(err.contains("connection refused"), "{err}");
-    }
-
-    #[tokio::test]
-    async fn test_unusable_file_is_redownloaded() {
-        let dir = temp_dir("unusable");
-        fs::write(cn_ip_path(&dir), "# empty\n2400::/32\n").unwrap();
-        let fetcher = FakeFetcher {
-            responses: HashMap::from([(
-                DEFAULT_CN_IP_URL.to_string(),
-                Ok("8.8.8.0/24\n".to_string()),
-            )]),
-        };
-        let cidrs = load_cn_ip(&dir, &fetcher).await.unwrap();
-        fs::remove_dir_all(&dir).ok();
-        assert_eq!(cidrs, vec!["8.8.8.0/24".to_string()]);
-    }
-
-    #[tokio::test]
-    async fn test_update_cn_ip_replaces_atomically_and_preserves_old_on_failure() {
-        let dir = temp_dir("update_atomic");
-        let path = cn_ip_path(&dir);
-        fs::write(&path, "1.1.8.0/24\n").unwrap();
-
-        let bad_fetcher = FakeFetcher {
-            responses: HashMap::from([(
-                DEFAULT_CN_IP_URL.to_string(),
-                Ok("# invalid only\n".to_string()),
-            )]),
-        };
-        assert!(update_cn_ip(&dir, &bad_fetcher).await.is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), "1.1.8.0/24\n");
-        assert!(!dir.join("cn_ip.txt.next").exists());
-
-        let good_fetcher = FakeFetcher {
-            responses: HashMap::from([(
-                DEFAULT_CN_IP_URL.to_string(),
-                Ok("223.5.5.0/24\n114.114.114.0/24\n".to_string()),
-            )]),
-        };
-        let cidrs = update_cn_ip(&dir, &good_fetcher).await.unwrap();
-        assert_eq!(cidrs, vec!["223.5.5.0/24", "114.114.114.0/24"]);
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "223.5.5.0/24\n114.114.114.0/24\n"
-        );
-        assert!(!dir.join("cn_ip.txt.next").exists());
-        fs::remove_dir_all(&dir).ok();
-    }
-}
+#[path = "cnip_tests.rs"]
+mod tests;
