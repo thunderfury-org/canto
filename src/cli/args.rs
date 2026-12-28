@@ -63,6 +63,8 @@ pub struct RefreshArgs {
 pub enum RefreshTarget {
     /// Refresh the gateway source configuration
     Source,
+    /// Refresh the CN IP bypass list (cn_ip.txt)
+    CnIp,
 }
 
 #[derive(Subcommand, Debug)]
@@ -92,5 +94,53 @@ pub enum ConfigCommands {
     DumpNft,
 
     /// Download and atomically update work_dir/cn_ip.txt
-    UpdateCnIp,
+    UpdateCnIp {
+        /// Skip HTTP conditional request headers (If-None-Match / If-Modified-Since)
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_refresh_and_update_cn_ip_cli_args() {
+        let default_refresh = Cli::try_parse_from(["canto", "refresh"]).unwrap();
+        let Commands::Refresh(args) = default_refresh.command else {
+            panic!("expected Refresh");
+        };
+        assert_eq!(args.target, RefreshTarget::Source);
+        assert!(!args.force);
+
+        let cn_refresh = Cli::try_parse_from(["canto", "refresh", "cn-ip"]).unwrap();
+        let Commands::Refresh(args) = cn_refresh.command else {
+            panic!("expected Refresh");
+        };
+        assert_eq!(args.target, RefreshTarget::CnIp);
+        assert!(!args.force);
+
+        let cn_refresh_force =
+            Cli::try_parse_from(["canto", "refresh", "cn-ip", "--force"]).unwrap();
+        let Commands::Refresh(args) = cn_refresh_force.command else {
+            panic!("expected Refresh");
+        };
+        assert_eq!(args.target, RefreshTarget::CnIp);
+        assert!(args.force);
+
+        let offline_update = Cli::try_parse_from(["canto", "config", "update-cn-ip"]).unwrap();
+        let Commands::Config(ConfigCommands::UpdateCnIp { force }) = offline_update.command else {
+            panic!("expected UpdateCnIp");
+        };
+        assert!(!force);
+
+        let offline_update_force =
+            Cli::try_parse_from(["canto", "config", "update-cn-ip", "--force"]).unwrap();
+        let Commands::Config(ConfigCommands::UpdateCnIp { force }) = offline_update_force.command
+        else {
+            panic!("expected UpdateCnIp");
+        };
+        assert!(force);
+    }
 }

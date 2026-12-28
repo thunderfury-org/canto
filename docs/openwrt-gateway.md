@@ -90,11 +90,20 @@ canto --config /etc/canto/canto.toml status
   canto --config /etc/canto/canto.toml refresh source --force
   ```
   `canto --config /etc/canto/canto.toml status` 在网关运行中直接读取 `work_dir/canto.sock` 的内存运行态（不会重复请求上游）；低频缓存元数据 `work_dir/source-cache.meta.json` 仅在缓存内容或校验头变化时写入闪存，`304`/无变化/失败重试零写盘。
-- 需要手动更新 `cn_ip.txt` 时可执行：
+- 需要在线刷新 `cn_ip.txt`（多源回退、CIDR 规范化合并、条件请求、无变化零写盘，不重启 `sing-box`）时可执行：
+  ```sh
+  canto --config /etc/canto/canto.toml refresh cn-ip
+  # 跳过 If-None-Match / If-Modified-Since 强制拉取（集合未变仍跳过 nft 与写盘）：
+  canto --config /etc/canto/canto.toml refresh cn-ip --force
+  ```
+- 需要离线更新 `cn_ip.txt` 时可执行（不影响运行中网关，可配合 `SIGHUP` 从磁盘重载且保留 `cn_ip.meta.json` 条件请求头）：
   ```sh
   canto --config /etc/canto/canto.toml config update-cn-ip
-  killall -HUP canto   # 通知运行中的 canto 立即原子更新 @cnip（不重启 sing-box）
+  # 强制忽略条件请求头：
+  canto --config /etc/canto/canto.toml config update-cn-ip --force
+  killall -HUP canto   # 通知运行中的 canto 立即原子更新 @cnip（零写盘，不重启 sing-box）
   ```
+  自定义来源可在 `[network].cn_ip_urls` 配置多个 `http://` / `https://` 地址（留空走内置三源有序回退）；`canto status` 在线展示 `cn_ip` 运行态与刷新观测，离线展示 `cn_ip.txt` 条数与 `cn_ip.meta.json`。
 - `deploy/openwrt/canto.init` 已配置 `term_timeout 10` 并在 `service_stopped()` 等待旧实例完全退出后再执行 `clean-network`，避免 `restart` 时误删新实例规则，同时保留强杀后的兜底清理。
 
 ## 5. 一键回滚到 ShellCrash

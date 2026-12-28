@@ -1,8 +1,10 @@
 use std::path::{Path, PathBuf};
 
+use crate::control::protocol::{
+    CnIpRefreshTriggerResponse, GatewayStatusSnapshot, RefreshTriggerResponse,
+};
 #[cfg(unix)]
 use crate::control::protocol::{ControlRequest, ControlResponse};
-use crate::control::protocol::{GatewayStatusSnapshot, RefreshTriggerResponse};
 use crate::control::state::GatewayControlHandle;
 use crate::error::{CantoError, Result};
 
@@ -16,6 +18,10 @@ const STATUS_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// 30s (first HTTP fetch) + 30s (forced HTTP fetch) + 5s (graceful sing-box stop) + slack.
 #[cfg(unix)]
 const REFRESH_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+/// Covers worst-case `--force` CN IP refresh waiting behind a 3-mirror non-force refresh
+/// (3 * 15s + 3 * 15s + nft apply + slack).
+#[cfg(unix)]
+const CN_IP_REFRESH_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 #[cfg(unix)]
 struct SocketFileGuard {
@@ -268,7 +274,7 @@ async fn handle_connection(
 
         let response = match serde_json::from_str::<ControlRequest>(trimmed) {
             Ok(ControlRequest::Status) => ControlResponse::Status {
-                status: handle.snapshot(),
+                status: Box::new(handle.snapshot()),
             },
             Ok(ControlRequest::RefreshSource { force }) => {
                 match handle.refresh_source(force).await {
@@ -278,6 +284,12 @@ async fn handle_connection(
                     },
                 }
             }
+            Ok(ControlRequest::RefreshCnIp { force }) => match handle.refresh_cn_ip(force).await {
+                Ok(result) => ControlResponse::CnIpRefreshResult { result },
+                Err(e) => ControlResponse::Error {
+                    message: e.to_string(),
+                },
+            },
             Err(e) => ControlResponse::Error {
                 message: format!("invalid control request: {e}"),
             },
@@ -328,7 +340,7 @@ impl ControlClient {
                 .send_request(&ControlRequest::Status, STATUS_READ_TIMEOUT)
                 .await
             {
-                Ok(Some(ControlResponse::Status { status })) => Ok(Some(status)),
+                Ok(Some(ControlResponse::Status { status })) => Ok(Some(*status)),
                 Ok(Some(ControlResponse::Error { message })) => Err(CantoError::Process(message)),
                 Ok(Some(_)) => Err(CantoError::Process(
                     "Unexpected control socket response for status request".to_string(),
@@ -361,6 +373,37 @@ impl ControlClient {
                 )),
                 None => Err(CantoError::Process(format!(
                     "canto gateway is not running (control socket '{}' unavailable); start `canto run` or use `canto config generate` for offline generation",
+                    self.socket_path.display()
+                ))),
+            }
+        }
+
+        #[cfg(not(unix))]
+        {
+            let _ = force;
+            Err(CantoError::Process(
+                "Control socket refresh is only supported on Unix platforms".to_string(),
+            ))
+        }
+    }
+
+    pub async fn refresh_cn_ip(&self, force: bool) -> Result<CnIpRefreshTriggerResponse> {
+        #[cfg(unix)]
+        {
+            match self
+                .send_request(
+                    &ControlRequest::RefreshCnIp { force },
+                    CN_IP_REFRESH_READ_TIMEOUT,
+                )
+                .await?
+            {
+                Some(ControlResponse::CnIpRefreshResult { result }) => Ok(result),
+                Some(ControlResponse::Error { message }) => Err(CantoError::Process(message)),
+                Some(_) => Err(CantoError::Process(
+                    "Unexpected control socket response for CN IP refresh request".to_string(),
+                )),
+                None => Err(CantoError::Process(format!(
+                    "canto gateway is not running (control socket '{}' unavailable); start `canto run` or use `canto config update-cn-ip` for offline update",
                     self.socket_path.display()
                 ))),
             }
@@ -446,7 +489,7 @@ mod tests {
     #[cfg(unix)]
     use crate::config::{RefreshStatus, SourceLocator, SourceLocatorKind, StartupLoadSource};
     #[cfg(unix)]
-    use crate::control::state::InitialStatusConfig;
+    use crate::control::state::{GatewayCommand, InitialCnIpStatusConfig, InitialStatusConfig};
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     #[cfg(unix)]
@@ -467,15 +510,18 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn make_handle() -> (
+    fn make_handle(
+        cn_ip: InitialCnIpStatusConfig,
+    ) -> (
         GatewayControlHandle,
-        tokio::sync::mpsc::Receiver<crate::control::state::GatewayCommand>,
+        tokio::sync::mpsc::Receiver<GatewayCommand>,
     ) {
         GatewayControlHandle::new(InitialStatusConfig {
             locator: SourceLocator::parse("https://example.com/sub").unwrap(),
             startup_source: StartupLoadSource::Live,
             startup_fallback_error: None,
             source_interval: Some(std::time::Duration::from_secs(3600)),
+            cn_ip,
         })
     }
 
@@ -484,7 +530,17 @@ mod tests {
     async fn test_uds_permissions_conflict_stale_cleanup_and_drop() {
         let dir = temp_dir("lifecycle");
         let sock = dir.join("canto.sock");
-        let (handle, mut cmd_rx) = make_handle();
+        let (handle, mut cmd_rx) = make_handle(InitialCnIpStatusConfig {
+            enabled: true,
+            disabled_reason: None,
+            configured_sources: vec!["https://mirror.example/cn.txt".to_string()],
+            active_source_url: None,
+            cidr_count: 5,
+            updated_at_unix: Some(1_767_225_600),
+            downloaded_on_startup: true,
+            startup_note: None,
+            interval: Some(std::time::Duration::from_secs(604_800)),
+        });
 
         let server = ControlServer::bind(sock.clone(), handle.clone())
             .await
@@ -508,14 +564,18 @@ mod tests {
         let status = client.status().await.unwrap();
         assert!(status.running);
         assert_eq!(status.source.kind, SourceLocatorKind::Url);
+        assert!(status.cn_ip.enabled);
+        assert_eq!(status.cn_ip.cidr_count, 5);
 
         let refresh_task = {
             let client = client.clone();
             tokio::spawn(async move { client.refresh_source(false).await })
         };
-        let cmd = cmd_rx.recv().await.unwrap();
+        let GatewayCommand::RefreshSource { guard, .. } = cmd_rx.recv().await.unwrap() else {
+            panic!("expected RefreshSource");
+        };
         assert!(client.status().await.unwrap().source.in_flight);
-        cmd.guard.complete(Ok(RefreshTriggerResponse {
+        guard.complete(Ok(RefreshTriggerResponse {
             status: RefreshStatus::Unchanged,
             message: "unchanged".to_string(),
             restarted_sing_box: false,
@@ -525,11 +585,37 @@ mod tests {
         let res = refresh_task.await.unwrap().unwrap();
         assert_eq!(res.status, RefreshStatus::Unchanged);
 
+        let cn_task = {
+            let client = client.clone();
+            tokio::spawn(async move { client.refresh_cn_ip(true).await })
+        };
+        let GatewayCommand::RefreshCnIp {
+            force: cn_force,
+            guard: cn_guard,
+        } = cmd_rx.recv().await.unwrap()
+        else {
+            panic!("expected RefreshCnIp");
+        };
+        assert!(cn_force);
+        assert!(client.status().await.unwrap().cn_ip.in_flight);
+        cn_guard.complete(Ok(CnIpRefreshTriggerResponse {
+            status: RefreshStatus::Applied,
+            message: "applied".to_string(),
+            updated_nft: true,
+            cidr_count: 8,
+            active_source_url: Some("https://mirror.example/cn.txt".to_string()),
+        }));
+        let cn_res = cn_task.await.unwrap().unwrap();
+        assert_eq!(cn_res.status, RefreshStatus::Applied);
+        assert_eq!(cn_res.cidr_count, 8);
+
         let _ = tx.send(());
         task.await.unwrap().unwrap();
         assert!(!sock.exists());
 
         assert!(client.status_if_running().await.unwrap().is_none());
+        let offline_err = client.refresh_cn_ip(false).await.unwrap_err().to_string();
+        assert!(offline_err.contains("update-cn-ip"), "{offline_err}");
 
         let _stale = std::os::unix::net::UnixListener::bind(&sock).unwrap();
         drop(_stale);
@@ -537,6 +623,34 @@ mod tests {
         ensure_no_active_instance(&sock).await.unwrap();
         assert!(!sock.exists());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_uds_refresh_cn_ip_disabled_returns_error() {
+        let dir = temp_dir("cn_ip_disabled");
+        let sock = dir.join("canto.sock");
+        let (handle, _cmd_rx) = make_handle(InitialCnIpStatusConfig::disabled(
+            Vec::new(),
+            "network.bypass_cn is false",
+        ));
+        let server = ControlServer::bind(sock.clone(), handle).await.unwrap();
+        let (tx, rx) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            server
+                .run_with_signal(async {
+                    let _ = rx.await;
+                })
+                .await
+        });
+        let client = ControlClient::new(sock);
+        let st = client.status().await.unwrap();
+        assert!(!st.cn_ip.enabled);
+        let err = client.refresh_cn_ip(false).await.unwrap_err().to_string();
+        assert!(err.contains("bypass_cn"), "{err}");
+        let _ = tx.send(());
+        task.await.unwrap().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

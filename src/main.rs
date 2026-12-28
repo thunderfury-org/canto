@@ -12,13 +12,15 @@ use canto::config::{
 };
 use canto::control::{
     BoundControlSocket, ControlClient, GatewayControlHandle, GatewayStatusSnapshot,
-    InitialStatusConfig, RefreshTrigger, control_socket_path, execute_source_refresh,
+    InitialCnIpStatusConfig, InitialStatusConfig, RefreshTrigger, control_socket_path,
+    execute_cn_ip_refresh, execute_cn_ip_sighup_reload, execute_source_refresh,
 };
 use canto::error::{CantoError, Result};
 use canto::network::{
-    NetworkGuard, check_bridge_nf_tproxy_warning, check_fw4_syn_flood_warning, cn_ip_path,
-    fetch_cn_ip, read_cn_ip_file, resolve_dns_bypass_gids, resolve_lan_cidrs,
-    resolve_lan_ipv6_cidrs, update_cn_ip, write_cn_ip_file,
+    CN_IP_CANDIDATE_TIMEOUT, NetworkGuard, check_bridge_nf_tproxy_warning,
+    check_fw4_syn_flood_warning, cn_ip_meta_path, cn_ip_path, read_cn_ip_file, read_cn_ip_meta,
+    resolve_cn_ip_urls, resolve_dns_bypass_gids, resolve_lan_cidrs, resolve_lan_ipv6_cidrs,
+    update_cn_ip,
 };
 use canto::supervisor::{ProcessSupervisor, SupervisorTick, TickAction};
 
@@ -91,7 +93,7 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
     let bound_control = BoundControlSocket::bind(socket_path).await?;
 
     let apply_network = settings.network.should_apply_capture(args.no_network)?;
-    let fetcher = HttpFetcher::default();
+    let cnip_fetcher = HttpFetcher::default().with_timeout(CN_IP_CANDIDATE_TIMEOUT);
 
     let supervisor = ProcessSupervisor::new(
         settings.singbox.binary.clone(),
@@ -110,7 +112,7 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
                 settings.network.clone(),
                 &settings.canto.work_dir,
                 initial_hints,
-                &fetcher,
+                &cnip_fetcher,
             )
             .await?,
         )
@@ -132,16 +134,46 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
     let source_interval = (config_engine.is_url_source()
         && settings.singbox.refresh_interval_secs > 0)
         .then(|| Duration::from_secs(settings.singbox.refresh_interval_secs));
-    let cnip_interval = (apply_network
-        && settings.network.bypass_cn
-        && settings.network.cn_ip_refresh_interval_secs > 0)
+    let cnip_enabled = apply_network && settings.network.bypass_cn;
+    let cnip_interval = (cnip_enabled && settings.network.cn_ip_refresh_interval_secs > 0)
         .then(|| Duration::from_secs(settings.network.cn_ip_refresh_interval_secs));
+    let resolved_cn_ip_urls = if cnip_enabled {
+        resolve_cn_ip_urls(&settings.network.cn_ip_urls)?
+    } else {
+        settings.network.cn_ip_urls.clone()
+    };
+    let cn_ip_initial = if cnip_enabled {
+        let loaded = network_guard.as_ref().and_then(NetworkGuard::initial_cnip);
+        InitialCnIpStatusConfig {
+            enabled: true,
+            disabled_reason: None,
+            configured_sources: resolved_cn_ip_urls.clone(),
+            active_source_url: loaded.and_then(|l| l.active_source_url.clone()),
+            cidr_count: loaded.map(|l| l.cidrs.len()).unwrap_or(0),
+            updated_at_unix: loaded.and_then(|l| l.updated_at_unix),
+            downloaded_on_startup: loaded.is_some_and(|l| l.downloaded_on_startup),
+            startup_note: loaded.and_then(|l| l.startup_note.clone()),
+            interval: cnip_interval,
+        }
+    } else {
+        let reason = if !apply_network {
+            if args.no_network {
+                "network capture disabled (--no-network)"
+            } else {
+                "network.enabled is false"
+            }
+        } else {
+            "network.bypass_cn is false"
+        };
+        InitialCnIpStatusConfig::disabled(resolved_cn_ip_urls.clone(), reason)
+    };
 
     let (control_handle, cmd_rx) = GatewayControlHandle::new(InitialStatusConfig {
         locator: config_engine.locator().clone(),
         startup_source: initial_report.load_source,
         startup_fallback_error: initial_report.fallback_error,
         source_interval,
+        cn_ip: cn_ip_initial,
     });
 
     if let Some(interval) = source_interval {
@@ -157,7 +189,15 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
         }
     }
     if let Some(interval) = cnip_interval {
-        info!("Refreshing cn_ip.txt every {} seconds", interval.as_secs());
+        let next_at = control_handle
+            .snapshot()
+            .cn_ip
+            .next_refresh_at
+            .unwrap_or_default();
+        info!(
+            "Refreshing cn_ip.txt every {} seconds (next scheduled at {next_at})",
+            interval.as_secs()
+        );
     }
 
     let control_server = bound_control.into_server(control_handle.clone());
@@ -185,7 +225,7 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
         supervisor
             .run_supervised_with_control(
                 || control_handle.next_source_deadline(),
-                cnip_interval,
+                || control_handle.next_cn_ip_deadline(),
                 Some(cmd_rx),
                 |pid| control_handle.set_sing_box_pid(pid),
                 async |tick| match tick {
@@ -232,44 +272,49 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
                             None => TickAction::Continue,
                         }
                     }
-                    SupervisorTick::CnIpRefresh => match fetch_cn_ip(&fetcher).await {
-                        Ok((body, cidrs)) => {
-                            if let Some(guard) = network_guard.as_mut()
-                                && let Err(e) = guard.refresh_cnip(cidrs)
-                            {
-                                warn!(
-                                    "Failed to refresh nftables after cn_ip fetch: {e}; keeping previous cn_ip.txt and rules"
-                                );
-                                return TickAction::Continue;
+                    SupervisorTick::CnIpRefresh | SupervisorTick::ManualCnIpRefresh { .. } => {
+                        let (trigger, force, guard) = match tick {
+                            SupervisorTick::CnIpRefresh => {
+                                let Some(guard) = control_handle.begin_auto_cn_ip_refresh() else {
+                                    return TickAction::Continue;
+                                };
+                                (RefreshTrigger::Periodic, false, guard)
                             }
-                            let path = cn_ip_path(&settings.canto.work_dir);
-                            if let Err(e) = write_cn_ip_file(&path, &body) {
-                                warn!("Failed to write refreshed cn_ip.txt: {e}");
+                            SupervisorTick::ManualCnIpRefresh { force, guard } => {
+                                (RefreshTrigger::Manual, force, guard)
                             }
-                            TickAction::Continue
-                        }
-                        Err(e) => {
-                            warn!("cn_ip.txt refresh failed: {e}; keeping current list");
-                            TickAction::Continue
-                        }
-                    },
+                            _ => unreachable!(),
+                        };
+                        let current_cidrs = network_guard
+                            .as_ref()
+                            .map(|g| g.current_cnip().to_vec())
+                            .unwrap_or_default();
+                        execute_cn_ip_refresh(
+                            trigger,
+                            force,
+                            guard,
+                            &settings.canto.work_dir,
+                            &resolved_cn_ip_urls,
+                            &current_cidrs,
+                            &cnip_fetcher,
+                            &control_handle,
+                            |next| {
+                                if let Some(net_guard) = network_guard.as_mut() {
+                                    net_guard.refresh_cnip(next.to_vec())?;
+                                }
+                                Ok(())
+                            },
+                        )
+                        .await;
+                        TickAction::Continue
+                    }
                     SupervisorTick::CnIpFileReload => {
-                        if settings.network.bypass_cn
-                            && let Some(guard) = network_guard.as_mut()
-                        {
-                            match read_cn_ip_file(&settings.canto.work_dir) {
-                                Ok(Some(cidrs)) => {
-                                    if let Err(e) = guard.refresh_cnip(cidrs) {
-                                        warn!("Failed to refresh nftables from cn_ip.txt: {e}");
-                                    }
-                                }
-                                Ok(None) => {
-                                    warn!("SIGHUP received, but cn_ip.txt is missing or unusable; keeping current @cnip");
-                                }
-                                Err(e) => {
-                                    warn!("Failed to read cn_ip.txt on SIGHUP: {e}");
-                                }
-                            }
+                        if cnip_enabled && let Some(net_guard) = network_guard.as_mut() {
+                            execute_cn_ip_sighup_reload(
+                                &settings.canto.work_dir,
+                                &control_handle,
+                                |next| net_guard.refresh_cnip(next),
+                            );
                         }
                         TickAction::Continue
                     }
@@ -344,6 +389,38 @@ async fn handle_refresh(args: RefreshArgs, settings: Settings) -> Result<()> {
                 ))),
             }
         }
+        RefreshTarget::CnIp => {
+            let client = ControlClient::new(control_socket_path(&settings.canto.work_dir));
+            let result = client.refresh_cn_ip(args.force).await?;
+            let source = result.active_source_url.as_deref().unwrap_or("none");
+            match result.status {
+                RefreshStatus::Applied => {
+                    info!(
+                        "cn_ip refresh applied (cidrs={}, source={source}, nft_updated={}): {}",
+                        result.cidr_count, result.updated_nft, result.message
+                    );
+                    Ok(())
+                }
+                RefreshStatus::NotModified => {
+                    info!(
+                        "cn_ip refresh skipped (not modified, cidrs={}, source={source}): {}",
+                        result.cidr_count, result.message
+                    );
+                    Ok(())
+                }
+                RefreshStatus::Unchanged => {
+                    info!(
+                        "cn_ip refresh skipped (unchanged, cidrs={}, source={source}): {}",
+                        result.cidr_count, result.message
+                    );
+                    Ok(())
+                }
+                RefreshStatus::Failed => Err(CantoError::Config(format!(
+                    "cn_ip refresh failed (kept current @cnip and cn_ip.txt): {}",
+                    result.message
+                ))),
+            }
+        }
     }
 }
 
@@ -365,6 +442,7 @@ async fn handle_status(settings: Settings) -> Result<()> {
         Ok(None) => {
             info!("gateway: Not running");
             log_cached_source_meta(&settings.canto.work_dir);
+            log_cached_cn_ip_meta(&settings.canto.work_dir);
             probe_offline_source(&settings).await;
         }
         Err(e) => {
@@ -372,6 +450,7 @@ async fn handle_status(settings: Settings) -> Result<()> {
                 "gateway control socket query failed ({e}); gateway may still be running, skipping upstream source probe"
             );
             log_cached_source_meta(&settings.canto.work_dir);
+            log_cached_cn_ip_meta(&settings.canto.work_dir);
         }
     }
 
@@ -442,6 +521,11 @@ async fn handle_status(settings: Settings) -> Result<()> {
         "cn_ip_refresh_interval_secs: {}",
         settings.network.cn_ip_refresh_interval_secs
     );
+    if settings.network.cn_ip_urls.is_empty() {
+        info!("cn_ip_urls: built-in defaults");
+    } else {
+        info!("cn_ip_urls: {:?}", settings.network.cn_ip_urls);
+    }
     info!("rule_priority: {}", settings.network.rule_priority);
     info!("tproxy fwmark: {:#x}", settings.network.fwmark);
     info!(
@@ -545,6 +629,55 @@ fn log_live_gateway_status(snapshot: &GatewayStatusSnapshot) {
             src.last_reason.as_deref().unwrap_or("")
         );
     }
+    let cn = &snapshot.cn_ip;
+    info!(
+        "cn_ip: enabled={}, cidrs={}, active_source={}, configured_sources={:?}",
+        cn.enabled,
+        cn.cidr_count,
+        cn.active_source_url.as_deref().unwrap_or("none"),
+        cn.configured_sources
+    );
+    info!(
+        "cn_ip refresh: interval_secs={}, schedule_mode={}, in_flight={}, consecutive_failures={}",
+        cn.refresh_interval_secs,
+        cn.schedule_mode.as_str(),
+        cn.in_flight,
+        cn.consecutive_failures
+    );
+    info!(
+        "cn_ip refresh timestamps: last_attempt={}, last_trigger={}, last_success={}, last_applied={}, next_refresh={}",
+        cn.last_attempt_at.as_deref().unwrap_or("none"),
+        cn.last_trigger
+            .map(RefreshTrigger::as_str)
+            .unwrap_or("none"),
+        cn.last_success_at.as_deref().unwrap_or("none"),
+        cn.last_applied_at.as_deref().unwrap_or("none"),
+        cn.next_refresh_at.as_deref().unwrap_or("none")
+    );
+    if let Some(outcome) = cn.last_outcome {
+        info!(
+            "cn_ip refresh last outcome: {} ({})",
+            outcome.as_str(),
+            cn.last_reason.as_deref().unwrap_or("")
+        );
+    } else if let Some(ref reason) = cn.last_reason {
+        info!("cn_ip refresh note: {reason}");
+    }
+}
+
+fn log_cached_cn_ip_meta(work_dir: &std::path::Path) {
+    let meta_path = cn_ip_meta_path(work_dir);
+    if let Some(meta) = read_cn_ip_meta(&meta_path) {
+        info!(
+            "cn_ip meta: source_url={}, etag={}, last_modified={}, updated_at={}, cidr_count={}, content_hash={}",
+            meta.source_url,
+            meta.validators.etag.as_deref().unwrap_or("none"),
+            meta.validators.last_modified.as_deref().unwrap_or("none"),
+            meta.updated_at,
+            meta.cidr_count,
+            meta.content_hash
+        );
+    }
 }
 
 fn log_cached_source_meta(work_dir: &std::path::Path) {
@@ -619,13 +752,30 @@ async fn handle_config(cmd: ConfigCommands, settings: Settings) -> Result<()> {
             print!("{ruleset}");
             Ok(())
         }
-        ConfigCommands::UpdateCnIp => {
-            let cidrs = update_cn_ip(&settings.canto.work_dir, &HttpFetcher::default()).await?;
-            info!(
-                "Updated {} with {} CN IPv4 CIDRs; send SIGHUP to a running canto process (or restart the service) to refresh table inet canto immediately",
-                cn_ip_path(&settings.canto.work_dir).display(),
-                cidrs.len()
-            );
+        ConfigCommands::UpdateCnIp { force } => {
+            let report = update_cn_ip(
+                &settings.canto.work_dir,
+                &settings.network.cn_ip_urls,
+                force,
+                &HttpFetcher::default().with_timeout(CN_IP_CANDIDATE_TIMEOUT),
+            )
+            .await?;
+            let source = report.active_source_url.as_deref().unwrap_or("none");
+            match report.status {
+                RefreshStatus::Applied => info!(
+                    "cn_ip.txt updated (applied, cidrs={}, source={source}): {}; send SIGHUP to a running canto process (or use `canto refresh cn-ip`) to apply immediately",
+                    report.cidr_count, report.message
+                ),
+                RefreshStatus::NotModified => info!(
+                    "cn_ip.txt update skipped (not modified, cidrs={}, source={source}): {}",
+                    report.cidr_count, report.message
+                ),
+                RefreshStatus::Unchanged => info!(
+                    "cn_ip.txt update skipped (unchanged, cidrs={}, source={source}): {}",
+                    report.cidr_count, report.message
+                ),
+                RefreshStatus::Failed => return Err(CantoError::Config(report.message)),
+            }
             Ok(())
         }
     }

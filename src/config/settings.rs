@@ -293,6 +293,8 @@ pub struct NetworkSettings {
     pub bypass_marks: Vec<MarkMatch>,
     #[serde(default)]
     pub dns_bypass_gids: Vec<u32>,
+    #[serde(default)]
+    pub cn_ip_urls: Vec<String>,
     #[serde(default = "default_cn_ip_refresh_interval_secs")]
     pub cn_ip_refresh_interval_secs: u64,
     #[serde(default = "default_rule_priority")]
@@ -330,6 +332,7 @@ impl Default for NetworkSettings {
             docker_cidrs: Vec::new(),
             bypass_marks: Vec::new(),
             dns_bypass_gids: Vec::new(),
+            cn_ip_urls: Vec::new(),
             cn_ip_refresh_interval_secs: default_cn_ip_refresh_interval_secs(),
             rule_priority: default_rule_priority(),
             lan: true,
@@ -417,6 +420,7 @@ impl NetworkSettings {
                 "network.lan_ipv6_cidrs",
             )?;
         }
+        crate::network::cnip::validate_cn_ip_urls(&self.cn_ip_urls)?;
         for mark in &self.bypass_marks {
             if let Some(mask) = mark.mask {
                 if mask == 0 {

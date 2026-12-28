@@ -53,7 +53,7 @@ canto
 ├── src/time.rs          # 共享 UTC RFC3339 时间格式化与解析
 ├── src/network/         # 透明代理网络编排
 │   ├── mod.rs
-│   ├── cnip.rs          # cn_ip.txt 解析、下载与原子更新
+│   ├── cnip.rs          # cn_ip.txt 规范化合并、多源回退、条件刷新与元数据
 │   ├── host.rs          # sysctl 安全放宽、gid 探测与 fw4 syn_flood / br_netfilter 检查
 │   ├── lan.rs           # LAN IPv4 / IPv6 CIDR 探测
 │   ├── nftables.rs      # nftables ruleset 模板生成与单事务原子执行
@@ -87,7 +87,7 @@ canto
 
 ## 3. 透明代理与网络编排设计
 
-默认捕获是 canto 持有的 `table inet canto`：LAN prerouting tproxy，本机 output 打标后再 tproxy。仅 TCP 时 nft 只匹配 TCP；打开 UDP 时加上 UDP。`bypass_cn` 在 nft 里 `ip daddr @cnip return`，CIDR 来自 `work_dir/cn_ip.txt`。
+默认捕获是 canto 持有的 `table inet canto`：LAN prerouting tproxy，本机 output 打标后再 tproxy。仅 TCP 时 nft 只匹配 TCP；打开 UDP 时加上 UDP。`bypass_cn` 在 nft 里 `ip daddr @cnip return`，CIDR 来自规范化合并后的 `work_dir/cn_ip.txt`（配套低频元数据 `work_dir/cn_ip.meta.json`，见 [ADR 0028](adr/0028-cn-ip-list-refresh-and-source-governance.md)）。
 
 ### 3.1 核心数据链路
 
@@ -214,7 +214,7 @@ canto 用 `tokio::process::Command` 启动 sing-box：
 * stderr → `tracing::warn!(target: "sing_box", ...)`
 
 ### 5.2 信号处理与优雅停机
-主循环等待子进程退出、SIGINT、SIGTERM、SIGHUP，以及 URL 源与 `cn_ip.txt` 的独立刷新定时器。收到 SIGINT/SIGTERM 后（包括刷新拉取期间）先向 sing-box 发送 SIGTERM，超时再 SIGKILL，随后 `NetworkGuard` Drop。URL 源刷新先原子更新 nft（如有 FakeIP / `clash_api` 变化）再落盘并重启 sing-box；`cn_ip.txt` 周期刷新先原子更新 nft 再原子写盘，`SIGHUP` 从磁盘重新读取 `cn_ip.txt` 并原子更新 nft，均不重启 sing-box；任一失败均保留旧文件与现有运行状态。OpenWrt 上的 `procd` 交付见 `deploy/openwrt/` 与 [openwrt-gateway.md](openwrt-gateway.md)。
+主循环等待子进程退出、SIGINT、SIGTERM、SIGHUP，以及 URL 源与 `cn_ip.txt` 的动态刷新 deadline（`cn_ip.txt` 失败退避与重启超期 `min(30s, interval)` 衔接见 [ADR 0028](adr/0028-cn-ip-list-refresh-and-source-governance.md)）。收到 SIGINT/SIGTERM 后（包括刷新拉取期间）先向 sing-box 发送 SIGTERM，超时再 SIGKILL，随后 `NetworkGuard` Drop。URL 源刷新先原子更新 nft（如有 FakeIP / `clash_api` 变化）再落盘并重启 sing-box；`cn_ip.txt` 刷新（周期或 `canto refresh cn-ip [--force]`）支持有序多源回退、CIDR 规范化合并、HTTP 条件请求与无变化零写盘，先原子更新 nft 再原子写盘，`SIGHUP` 从磁盘重新读取 `cn_ip.txt` 并原子更新 nft 且零写盘，均不重启 sing-box；任一失败均保留旧文件与现有运行状态。OpenWrt 上的 `procd` 交付见 `deploy/openwrt/` 与 [openwrt-gateway.md](openwrt-gateway.md)。
 
 ---
 
@@ -250,6 +250,7 @@ lan_ipv6_cidrs = []      # 空则 fe80::/10 + fc00::/7 + 自动探测公网 IPv6
 docker_cidrs = []        # 空则按 iifname "docker0" 匹配
 bypass_marks = []        # 如 ["0x80000/0xff0000"]
 dns_bypass_gids = []     # Linux 自动识别 dnsmasq 组，可额外补充 GID
+# cn_ip_urls = []         # 空则内置三源有序回退（仅允许 http:// / https://）
 cn_ip_refresh_interval_secs = 604800
 rule_priority = 1000
 # bypass_cn 时使用 work_dir/cn_ip.txt；缺失则下载

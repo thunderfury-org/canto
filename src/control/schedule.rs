@@ -8,9 +8,13 @@ use crate::time::format_unix_utc;
 /// Built-in capped exponential backoff ladder (5m -> 15m -> 1h -> 4h).
 pub const BACKOFF_STEPS_SECS: &[u64] = &[300, 900, 3600, 14_400];
 
-/// Pure state machine scheduling automatic URL source refreshes with bounded backoff.
+/// Startup catch-up buffer applied when a persisted periodic asset is overdue or nearly due,
+/// avoiding races with `sing-box` cold start under `local = true`.
+pub const OVERDUE_STARTUP_BUFFER: Duration = Duration::from_secs(30);
+
+/// Pure state machine scheduling automatic periodic refreshes with bounded backoff.
 #[derive(Debug, Clone)]
-pub struct SourceRefreshSchedule {
+pub struct RefreshSchedule {
     base_interval: Option<Duration>,
     consecutive_failures: u32,
     mode: ScheduleMode,
@@ -18,7 +22,9 @@ pub struct SourceRefreshSchedule {
     next_refresh_unix: Option<u64>,
 }
 
-impl SourceRefreshSchedule {
+pub type SourceRefreshSchedule = RefreshSchedule;
+
+impl RefreshSchedule {
     pub fn new(
         base_interval: Option<Duration>,
         startup_cache_fallback: bool,
@@ -26,13 +32,7 @@ impl SourceRefreshSchedule {
         now_unix: u64,
     ) -> Self {
         let Some(base) = base_interval.filter(|d| !d.is_zero()) else {
-            return Self {
-                base_interval: None,
-                consecutive_failures: 0,
-                mode: ScheduleMode::Disabled,
-                next_deadline: None,
-                next_refresh_unix: None,
-            };
+            return Self::disabled();
         };
 
         if startup_cache_fallback {
@@ -45,13 +45,60 @@ impl SourceRefreshSchedule {
                 next_refresh_unix: Some(now_unix.saturating_add(delay.as_secs())),
             }
         } else {
-            Self {
-                base_interval: Some(base),
-                consecutive_failures: 0,
-                mode: ScheduleMode::Periodic,
-                next_deadline: Some(now + base),
-                next_refresh_unix: Some(now_unix.saturating_add(base.as_secs())),
+            Self::periodic_after(base, base, now, now_unix)
+        }
+    }
+
+    /// Initializes a periodic schedule anchored to an asset's last known update timestamp.
+    /// When overdue or within `OVERDUE_STARTUP_BUFFER`, delays catch-up by
+    /// `min(OVERDUE_STARTUP_BUFFER, base_interval)`.
+    pub fn new_with_last_updated(
+        base_interval: Option<Duration>,
+        last_updated_unix: Option<u64>,
+        downloaded_on_startup: bool,
+        now: Instant,
+        now_unix: u64,
+    ) -> Self {
+        let Some(base) = base_interval.filter(|d| !d.is_zero()) else {
+            return Self::disabled();
+        };
+        if downloaded_on_startup {
+            return Self::periodic_after(base, base, now, now_unix);
+        }
+
+        let buffer = OVERDUE_STARTUP_BUFFER.min(base);
+        let delay = match last_updated_unix {
+            Some(last_unix) => {
+                let elapsed = Duration::from_secs(now_unix.saturating_sub(last_unix));
+                let remaining = base.saturating_sub(elapsed);
+                if remaining < OVERDUE_STARTUP_BUFFER {
+                    buffer
+                } else {
+                    remaining
+                }
             }
+            None => buffer,
+        };
+        Self::periodic_after(base, delay, now, now_unix)
+    }
+
+    fn disabled() -> Self {
+        Self {
+            base_interval: None,
+            consecutive_failures: 0,
+            mode: ScheduleMode::Disabled,
+            next_deadline: None,
+            next_refresh_unix: None,
+        }
+    }
+
+    fn periodic_after(base: Duration, delay: Duration, now: Instant, now_unix: u64) -> Self {
+        Self {
+            base_interval: Some(base),
+            consecutive_failures: 0,
+            mode: ScheduleMode::Periodic,
+            next_deadline: Some(now + delay),
+            next_refresh_unix: Some(now_unix.saturating_add(delay.as_secs())),
         }
     }
 
@@ -194,5 +241,103 @@ mod tests {
         assert_eq!(sched.mode(), ScheduleMode::Periodic);
         assert_eq!(sched.consecutive_failures(), 0);
         assert_eq!(sched.next_refresh_unix, Some(1400 + 86_400));
+    }
+
+    #[test]
+    fn test_new_with_last_updated_remaining_overdue_and_short_interval() {
+        let t0 = Instant::now();
+        let week = Duration::from_secs(7 * 86_400);
+        let now_unix = 2_000_000u64;
+
+        // Disabled (None / 0)
+        let disabled = RefreshSchedule::new_with_last_updated(None, Some(0), false, t0, now_unix);
+        assert_eq!(disabled.mode(), ScheduleMode::Disabled);
+        assert!(disabled.next_deadline().is_none());
+        let zero = RefreshSchedule::new_with_last_updated(
+            Some(Duration::ZERO),
+            Some(0),
+            false,
+            t0,
+            now_unix,
+        );
+        assert_eq!(zero.mode(), ScheduleMode::Disabled);
+
+        // Freshly downloaded on startup schedules a full interval.
+        let fresh = RefreshSchedule::new_with_last_updated(
+            Some(week),
+            Some(now_unix - 10 * 86_400),
+            true,
+            t0,
+            now_unix,
+        );
+        assert_eq!(fresh.mode(), ScheduleMode::Periodic);
+        assert_eq!(fresh.next_refresh_unix, Some(now_unix + week.as_secs()));
+
+        // Updated 1 day ago -> remaining 6 days.
+        let remaining = RefreshSchedule::new_with_last_updated(
+            Some(week),
+            Some(now_unix - 86_400),
+            false,
+            t0,
+            now_unix,
+        );
+        assert_eq!(remaining.mode(), ScheduleMode::Periodic);
+        assert_eq!(remaining.next_refresh_unix, Some(now_unix + 6 * 86_400));
+
+        // Overdue (10 days ago) -> 30s startup buffer.
+        let overdue = RefreshSchedule::new_with_last_updated(
+            Some(week),
+            Some(now_unix - 10 * 86_400),
+            false,
+            t0,
+            now_unix,
+        );
+        assert_eq!(overdue.mode(), ScheduleMode::Periodic);
+        assert_eq!(overdue.consecutive_failures(), 0);
+        assert_eq!(
+            overdue.next_refresh_unix,
+            Some(now_unix + OVERDUE_STARTUP_BUFFER.as_secs())
+        );
+
+        // Remaining < 30s (15s left) -> 30s startup buffer.
+        let nearly_due = RefreshSchedule::new_with_last_updated(
+            Some(week),
+            Some(now_unix - (week.as_secs() - 15)),
+            false,
+            t0,
+            now_unix,
+        );
+        assert_eq!(nearly_due.next_refresh_unix, Some(now_unix + 30));
+
+        // Short interval (10s) when overdue -> capped at min(30s, 10s) = 10s.
+        let short_overdue = RefreshSchedule::new_with_last_updated(
+            Some(Duration::from_secs(10)),
+            Some(now_unix - 100),
+            false,
+            t0,
+            now_unix,
+        );
+        assert_eq!(short_overdue.next_refresh_unix, Some(now_unix + 10));
+
+        // Unknown timestamp -> min(30s, interval).
+        let unknown = RefreshSchedule::new_with_last_updated(Some(week), None, false, t0, now_unix);
+        assert_eq!(unknown.mode(), ScheduleMode::Periodic);
+        assert_eq!(unknown.next_refresh_unix, Some(now_unix + 30));
+
+        // Catch-up 304 resets full interval; catch-up failure shifts into BackoffRetry (capped by interval).
+        let mut after_304 = overdue.clone();
+        after_304.on_automatic_outcome(RefreshStatus::NotModified, t0, now_unix + 30);
+        assert_eq!(after_304.mode(), ScheduleMode::Periodic);
+        assert_eq!(after_304.consecutive_failures(), 0);
+        assert_eq!(
+            after_304.next_refresh_unix,
+            Some(now_unix + 30 + week.as_secs())
+        );
+
+        let mut after_fail = overdue;
+        after_fail.on_automatic_outcome(RefreshStatus::Failed, t0, now_unix + 30);
+        assert_eq!(after_fail.mode(), ScheduleMode::BackoffRetry);
+        assert_eq!(after_fail.consecutive_failures(), 1);
+        assert_eq!(after_fail.next_refresh_unix, Some(now_unix + 30 + 300));
     }
 }

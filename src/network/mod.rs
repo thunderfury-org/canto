@@ -6,8 +6,11 @@ pub mod nftables;
 pub mod route;
 
 pub use cnip::{
-    DEFAULT_CN_IP_URL, cn_ip_path, fetch_cn_ip, load_cn_ip, parse_cn_ip_text, read_cn_ip_file,
-    update_cn_ip, write_cn_ip_file,
+    CN_IP_CANDIDATE_TIMEOUT, CN_IP_META_FILE, CnIpMeta, CnIpRefreshReport, DEFAULT_CN_IP_URL,
+    DEFAULT_CN_IP_URLS, LoadedCnIp, cn_ip_content_hash, cn_ip_meta_path, cn_ip_path,
+    format_canonical_cn_ip, load_cn_ip, matched_cn_ip_source_url, parse_cn_ip_text,
+    read_cn_ip_file, read_cn_ip_meta, refresh_cn_ip, refresh_cn_ip_with_timeout,
+    resolve_cn_ip_urls, update_cn_ip, validate_cn_ip_urls, write_cn_ip_file, write_cn_ip_meta,
 };
 pub use guard::NetworkGuard;
 pub use host::{
