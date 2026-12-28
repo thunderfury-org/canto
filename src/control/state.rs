@@ -14,6 +14,9 @@ use crate::control::protocol::{
     RefreshTriggerResponse, SourceObservabilitySnapshot,
 };
 use crate::control::schedule::RefreshSchedule;
+use crate::control::singbox::{
+    InitialSingBoxStatusConfig, PendingSingBoxSwitch, SingBoxInflightGuard,
+};
 use crate::error::{CantoError, Result};
 use crate::network::{matched_cn_ip_source_url, read_cn_ip_file, refresh_cn_ip};
 use crate::time::{format_unix_utc, now_unix_secs};
@@ -48,6 +51,15 @@ pub enum GatewayCommand {
     RefreshCnIp {
         force: bool,
         guard: CnIpInflightGuard,
+    },
+    UpdateSingBox {
+        version: Option<String>,
+        force: bool,
+        guard: SingBoxInflightGuard,
+    },
+    ApplyStagedSingBox(Box<PendingSingBoxSwitch>),
+    RollbackSingBox {
+        guard: SingBoxInflightGuard,
     },
 }
 
@@ -102,9 +114,10 @@ pub struct ControlInner {
     source_schedule: RefreshSchedule,
     cn_ip_schedule: RefreshSchedule,
     cn_ip_disabled_reason: Option<String>,
-    snapshot: GatewayStatusSnapshot,
+    pub(crate) snapshot: GatewayStatusSnapshot,
     source_inflight: Option<InflightEntry<RefreshTriggerResponse>>,
     cn_ip_inflight: Option<InflightEntry<CnIpRefreshTriggerResponse>>,
+    pub(crate) sing_box_inflight: Option<u64>,
 }
 
 /// Completes or aborts a single in-flight refresh operation, ensuring every
@@ -230,9 +243,9 @@ pub struct CnIpRefreshOutcomeRecord {
 /// single-flight slots behind a single mutex to avoid nested locking.
 #[derive(Clone)]
 pub struct GatewayControlHandle {
-    inner: Arc<Mutex<ControlInner>>,
-    cmd_tx: mpsc::Sender<GatewayCommand>,
-    next_generation: Arc<AtomicU64>,
+    pub(crate) inner: Arc<Mutex<ControlInner>>,
+    pub(crate) cmd_tx: mpsc::Sender<GatewayCommand>,
+    pub(crate) next_generation: Arc<AtomicU64>,
 }
 
 pub struct InitialStatusConfig {
@@ -241,6 +254,7 @@ pub struct InitialStatusConfig {
     pub startup_fallback_error: Option<String>,
     pub source_interval: Option<Duration>,
     pub cn_ip: InitialCnIpStatusConfig,
+    pub sing_box: InitialSingBoxStatusConfig,
 }
 
 impl GatewayControlHandle {
@@ -331,6 +345,7 @@ impl GatewayControlHandle {
                 next_refresh_at: source_schedule.next_refresh_rfc3339(),
             },
             cn_ip: cn_ip_snapshot,
+            sing_box: cfg.sing_box.into_snapshot(),
         };
         let handle = Self {
             inner: Arc::new(Mutex::new(ControlInner {
@@ -340,6 +355,7 @@ impl GatewayControlHandle {
                 snapshot,
                 source_inflight: None,
                 cn_ip_inflight: None,
+                sing_box_inflight: None,
             })),
             cmd_tx,
             next_generation: Arc::new(AtomicU64::new(1)),
@@ -765,7 +781,7 @@ async fn await_refresh_reply<R: RefreshSlotResponse>(mut rx: RefreshReplyRx<R>) 
     }
 }
 
-fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

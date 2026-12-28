@@ -2,7 +2,7 @@
 
 本文面向已运行 `fw4`（nftables）的 OpenWrt / ImmortalWrt 网关，按 [ADR 0026](adr/0026-unified-tproxy-and-openwrt-gateway-boundary.md) 与 [ADR 0006](adr/0006-no-shellcrash-uninstaller.md) 的统一 `tproxy` 方案替换 ShellCrash。
 
-canto **不**自动卸载 ShellCrash，**不**下载 sing-box，也**不**在运行时动态改写 `table inet fw4`。
+canto **不**自动卸载 ShellCrash，也**不**在运行时动态改写 `table inet fw4`。**sing-box 二进制**现已按 [ADR 0029](adr/0029-sing-box-binary-download-verification-and-safe-update.md) 支持官方 GitHub Release 强制 SHA256 校验下载、离线安装、两阶段在线安全**二进制更新**与健康窗口自动回滚（默认 `keep_backup = false` 以节省 OpenWrt 闪存）。
 
 ## 1. 前置准备
 
@@ -10,7 +10,7 @@ canto **不**自动卸载 ShellCrash，**不**下载 sing-box，也**不**在运
    - `x86_64`：`cargo build --release --target x86_64-unknown-linux-musl`
    - `aarch64`：`cross build --release --target aarch64-unknown-linux-musl`
    - `armv7`：`cross build --release --target armv7-unknown-linux-musleabihf`
-2. **准备 sing-box 1.14+** 二进制（如 `/usr/bin/sing-box`），确认 `sing-box version` 可执行。
+2. **准备 sing-box 1.14+ 二进制**：可自行准备（如 `/usr/bin/sing-box`），或配置 `[singbox.update]` 后使用 `canto --config /etc/canto/canto.toml singbox install` 离线校验安装（默认裸名 `"sing-box"` 托管在 `work_dir/bin/sing-box`，显式路径原地原子托管，Linux 自动优先选择 `-musl` 全静态变体）。确认 `sing-box version` 可执行。
 3. **确认内核与基础依赖**：
    - `nft_tproxy`、`nf_tproxy_ipv4`、`nft_redir` 可用。OpenWrt 的 `flow_offloading` 与 `fullcone` 仅作用于未被劫持的直连转发流量，可保持开启。
    - 已安装 `ip-tiny` 或 `ip-full`（支持 `ip rule add ... suppress_prefixlength 0`），以及 `ca-bundle`（用于 HTTPS 拉取源配置与 `cn_ip.txt`）。
@@ -104,6 +104,14 @@ canto --config /etc/canto/canto.toml status
   killall -HUP canto   # 通知运行中的 canto 立即原子更新 @cnip（零写盘，不重启 sing-box）
   ```
   自定义来源可在 `[network].cn_ip_urls` 配置多个 `http://` / `https://` 地址（留空走内置三源有序回退）；`canto status` 在线展示 `cn_ip` 运行态与刷新观测，离线展示 `cn_ip.txt` 条数与 `cn_ip.meta.json`。
+- 需要检查、安装、在线安全更新或回滚 **sing-box 二进制**时可执行（在线与离线命令硬分离，禁止静默降级；下载全链路强制校验 GitHub API `assets[].digest` SHA256，默认追踪 `"1.14"` 稳定系列）：
+  ```sh
+  canto --config /etc/canto/canto.toml singbox check                 # 纯只读检查，零写盘
+  canto --config /etc/canto/canto.toml singbox install               # 仅网关未运行时离线安装
+  canto --config /etc/canto/canto.toml singbox update                # 经 canto.sock 在线两阶段更新（不拆 nft，10s 健康窗口自动回滚）
+  canto --config /etc/canto/canto.toml singbox rollback [--offline]  # 存在 <binary>.prev 时回滚
+  ```
+  `keep_backup = false`（默认）会在健康窗口通过后自动删除 `<binary>.prev` 以节约 OpenWrt 闪存空间；若需随时手动回滚可设为 `true`。`canto status` 在线经 UDS 读取运行态、离线读 `work_dir/sing-box.meta.json`，均不发 GitHub API 请求。
 - `deploy/openwrt/canto.init` 已配置 `term_timeout 10` 并在 `service_stopped()` 等待旧实例完全退出后再执行 `clean-network`，避免 `restart` 时误删新实例规则，同时保留强杀后的兜底清理。
 
 ## 5. 一键回滚到 ShellCrash

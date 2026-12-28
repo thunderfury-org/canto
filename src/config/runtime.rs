@@ -65,7 +65,9 @@ impl RuntimeConfigEngine<HttpFetcher, SingBoxValidator> {
         let cache_path = source_cache_path(&work_dir);
         let meta_path = source_cache_meta_path(&work_dir);
         let fetcher = HttpFetcher::default();
-        let validator = SingBoxValidator::new(settings.singbox.binary.clone());
+        let binary_paths =
+            crate::singbox::resolve_binary_paths(&settings.singbox.binary, &work_dir);
+        let validator = SingBoxValidator::from_paths(binary_paths);
         Ok(Self {
             locator,
             network: settings.network.clone(),

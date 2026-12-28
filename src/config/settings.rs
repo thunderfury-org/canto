@@ -237,6 +237,83 @@ impl Default for CantoSettings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SingBoxUpdateSettings {
+    #[serde(default = "default_singbox_update_version")]
+    pub version: String,
+    #[serde(default)]
+    pub auto_download: bool,
+    #[serde(default)]
+    pub keep_backup: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub download_mirrors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_base_url: Option<String>,
+}
+
+impl Default for SingBoxUpdateSettings {
+    fn default() -> Self {
+        Self {
+            version: default_singbox_update_version(),
+            auto_download: false,
+            keep_backup: false,
+            target: None,
+            download_mirrors: Vec::new(),
+            api_base_url: None,
+        }
+    }
+}
+
+fn default_singbox_update_version() -> String {
+    "1.14".to_string()
+}
+
+impl SingBoxUpdateSettings {
+    pub fn validate(&self) -> Result<()> {
+        crate::singbox::VersionSpec::parse(&self.version)?;
+        if let Some(ref target) = self.target {
+            crate::singbox::validate_target_override(target)?;
+        }
+        if let Some(ref api_base) = self.api_base_url {
+            validate_http_base_url(api_base, "singbox.update.api_base_url")?;
+        }
+        for mirror in &self.download_mirrors {
+            validate_http_base_url(mirror, "singbox.update.download_mirrors")?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_http_base_url(raw: &str, field: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CantoError::Config(format!(
+            "{field} entry must not be empty"
+        )));
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(CantoError::Config(format!(
+            "invalid URL in {field} (contains whitespace): '{trimmed}'"
+        )));
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| CantoError::Config(format!("invalid URL in {field} '{trimmed}': {e}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(CantoError::Config(format!(
+            "{field} must use http:// or https:// with a host: '{trimmed}'"
+        )));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(CantoError::Config(format!(
+            "{field} must not include query parameters or fragments: '{trimmed}'"
+        )));
+    }
+    Ok(trimmed.trim_end_matches('/').to_string())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SingBoxSettings {
@@ -251,6 +328,8 @@ pub struct SingBoxSettings {
     pub hosts_paths: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clash_api_listen: Option<String>,
+    #[serde(default)]
+    pub update: SingBoxUpdateSettings,
 }
 
 impl Default for SingBoxSettings {
@@ -263,6 +342,7 @@ impl Default for SingBoxSettings {
             hosts_enabled: true,
             hosts_paths: default_hosts_paths(),
             clash_api_listen: None,
+            update: SingBoxUpdateSettings::default(),
         }
     }
 }

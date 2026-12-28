@@ -13,7 +13,7 @@ pub use overlay::{
 pub use runtime::RuntimeConfigEngine;
 pub use settings::{
     COMMON_PORTS, CantoSettings, MarkMatch, NetworkSettings, PortsFilter, Settings,
-    SingBoxSettings, WebSettings, parse_mark_match, parse_u32_mark,
+    SingBoxSettings, SingBoxUpdateSettings, WebSettings, parse_mark_match, parse_u32_mark,
 };
 pub use source::{
     ConditionalFetchResult, FetchCondition, HttpFetcher, HttpValidators, InitialConfigReport,

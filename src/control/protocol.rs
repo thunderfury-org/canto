@@ -45,6 +45,46 @@ impl RefreshTrigger {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SingBoxOperation {
+    Install,
+    Bootstrap,
+    Update,
+    Rollback,
+}
+
+impl SingBoxOperation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Install => "install",
+            Self::Bootstrap => "bootstrap",
+            Self::Update => "update",
+            Self::Rollback => "rollback",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SingBoxUpdateStatus {
+    Applied,
+    UpToDate,
+    RolledBack,
+    Failed,
+}
+
+impl SingBoxUpdateStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::UpToDate => "up_to_date",
+            Self::RolledBack => "rolled_back",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ControlRequest {
@@ -57,6 +97,13 @@ pub enum ControlRequest {
         #[serde(default)]
         force: bool,
     },
+    UpdateSingBox {
+        #[serde(default)]
+        version: Option<String>,
+        #[serde(default)]
+        force: bool,
+    },
+    RollbackSingBox,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +112,23 @@ pub enum ControlResponse {
     Status { status: Box<GatewayStatusSnapshot> },
     RefreshResult { result: RefreshTriggerResponse },
     CnIpRefreshResult { result: CnIpRefreshTriggerResponse },
+    SingBoxUpdateResult { result: SingBoxUpdateResponse },
+    Conflict { message: String },
     Error { message: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SingBoxUpdateResponse {
+    pub status: SingBoxUpdateStatus,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_version: Option<String>,
+    pub restarted_sing_box: bool,
+    pub sing_box_pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +158,32 @@ pub struct GatewayStatusSnapshot {
     pub sing_box_pid: Option<u32>,
     pub source: SourceObservabilitySnapshot,
     pub cn_ip: CnIpObservabilitySnapshot,
+    pub sing_box: SingBoxObservabilitySnapshot,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SingBoxObservabilitySnapshot {
+    pub binary_path: String,
+    pub managed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
+    pub version_spec: String,
+    pub asset_target: String,
+    pub keep_backup: bool,
+    pub has_backup: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_version: Option<String>,
+    pub in_flight: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_operation_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_operation: Option<SingBoxOperation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_target_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_outcome: Option<SingBoxUpdateStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

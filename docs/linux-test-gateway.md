@@ -35,7 +35,7 @@ nft add rule inet masq postrouting oifname "eth0" masquerade
 把 `eth0` 换成测试机上连现网的接口。这条 `masq` 表属于系统，canto 不会删它。
 
 3. 确认测试机上没有 ShellCrash / Clash 残留：`nft list tables` 里不应再有它们的表。
-4. 安装 **sing-box 1.13+**。canto 不下载它。
+4. 准备 **sing-box 1.14+**：可自行安装，或使用 `canto singbox install`（强制 SHA256 校验，Linux 优先 `-musl` 全静态变体），或在 `[singbox.update]` 开启 `auto_download = true` 仅在缺失时引导下载。
 
 ## 3. 安装 canto
 

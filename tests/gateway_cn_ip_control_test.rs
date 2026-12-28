@@ -195,6 +195,7 @@ async fn with_cn_ip_gateway<F, Fut>(
         startup_fallback_error: initial.fallback_error,
         source_interval: None,
         cn_ip: cn_ip_cfg,
+        sing_box: canto::control::InitialSingBoxStatusConfig::default(),
     });
     let server = bound.into_server(handle.clone());
     let (control_shutdown_tx, control_shutdown_rx) = oneshot::channel();
@@ -316,6 +317,9 @@ async fn with_cn_ip_gateway<F, Fut>(
                                 }
                                 TickAction::Continue
                             }
+                            SupervisorTick::ManualSingBoxUpdate { .. }
+                            | SupervisorTick::ApplyStagedSingBox(_)
+                            | SupervisorTick::ManualSingBoxRollback { .. } => TickAction::Continue,
                         },
                     )
                     .await

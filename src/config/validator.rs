@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use tracing::info;
 
 use crate::error::{CantoError, Result};
+use crate::singbox::SingBoxBinaryPaths;
 
 /// Seam for validating sing-box configuration syntax before applying it to the gateway.
 pub trait ConfigValidator: Send + Sync {
@@ -27,15 +28,36 @@ impl ConfigValidator for NoopValidator {
     }
 }
 
-/// Production validator adapter that invokes `sing-box check -c <path>`.
+/// Production validator adapter that invokes `<binary> check -c <path>`.
 #[derive(Debug, Clone)]
 pub struct SingBoxValidator {
-    binary: PathBuf,
+    target: ValidatorBinary,
+}
+
+#[derive(Debug, Clone)]
+enum ValidatorBinary {
+    Fixed(PathBuf),
+    Resolved(SingBoxBinaryPaths),
 }
 
 impl SingBoxValidator {
     pub fn new(binary: PathBuf) -> Self {
-        Self { binary }
+        Self {
+            target: ValidatorBinary::Fixed(binary),
+        }
+    }
+
+    pub fn from_paths(paths: SingBoxBinaryPaths) -> Self {
+        Self {
+            target: ValidatorBinary::Resolved(paths),
+        }
+    }
+
+    fn effective_binary(&self) -> PathBuf {
+        match &self.target {
+            ValidatorBinary::Fixed(path) => path.clone(),
+            ValidatorBinary::Resolved(paths) => paths.effective_binary(),
+        }
     }
 }
 
@@ -48,9 +70,10 @@ impl ConfigValidator for SingBoxValidator {
             ))
         })?;
 
+        let binary = self.effective_binary();
         info!("Validating sing-box configuration syntax: {config_arg}");
 
-        let output = std::process::Command::new(&self.binary)
+        let output = std::process::Command::new(&binary)
             .args(["check", "-c", config_arg])
             .output()
             .map_err(|e| CantoError::Process(format!("Failed to invoke sing-box check: {e}")))?;

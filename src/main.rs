@@ -4,7 +4,10 @@ use std::time::Duration;
 use tracing::{Level, error, info, warn};
 use tracing_subscriber::FmtSubscriber;
 
-use canto::cli::{Cli, Commands, ConfigCommands, RefreshArgs, RefreshTarget, RunArgs};
+use canto::cli::{
+    Cli, Commands, ConfigCommands, RefreshArgs, RefreshTarget, RunArgs, handle_singbox,
+    log_live_sing_box_status, log_offline_sing_box_status,
+};
 use canto::config::{
     HttpFetcher, PortsFilter, RefreshStatus, RuntimeConfigEngine, RuntimeNetworkHints, Settings,
     StartupLoadSource, extract_runtime_network_hints, has_sniff_rule, read_source_cache_meta,
@@ -12,8 +15,9 @@ use canto::config::{
 };
 use canto::control::{
     BoundControlSocket, ControlClient, GatewayControlHandle, GatewayStatusSnapshot,
-    InitialCnIpStatusConfig, InitialStatusConfig, RefreshTrigger, control_socket_path,
-    execute_cn_ip_refresh, execute_cn_ip_sighup_reload, execute_source_refresh,
+    InitialCnIpStatusConfig, InitialSingBoxStatusConfig, InitialStatusConfig, RefreshTrigger,
+    control_socket_path, execute_cn_ip_refresh, execute_cn_ip_sighup_reload,
+    execute_source_refresh, spawn_sing_box_update_staging,
 };
 use canto::error::{CantoError, Result};
 use canto::network::{
@@ -22,7 +26,10 @@ use canto::network::{
     resolve_cn_ip_urls, resolve_dns_bypass_gids, resolve_lan_cidrs, resolve_lan_ipv6_cidrs,
     update_cn_ip,
 };
-use canto::supervisor::{ProcessSupervisor, SupervisorTick, TickAction};
+use canto::singbox::{
+    GitHubReleaseClient, bootstrap_if_missing, probe_version_label, resolve_binary_paths,
+};
+use canto::supervisor::{BinarySwitchPlan, ProcessSupervisor, SupervisorTick, TickAction};
 
 #[tokio::main]
 async fn main() {
@@ -60,6 +67,7 @@ async fn run_app(cli: Cli) -> Result<()> {
         Commands::Status => handle_status(settings).await,
         Commands::Refresh(args) => handle_refresh(args, settings).await,
         Commands::Config(cmd) => handle_config(cmd, settings).await,
+        Commands::Singbox(cmd) => handle_singbox(cmd, settings).await,
         Commands::CleanNetwork => handle_clean_network(settings),
     }
 }
@@ -93,14 +101,35 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
     let bound_control = BoundControlSocket::bind(socket_path).await?;
 
     let apply_network = settings.network.should_apply_capture(args.no_network)?;
+    settings.singbox.update.validate()?;
     let cnip_fetcher = HttpFetcher::default().with_timeout(CN_IP_CANDIDATE_TIMEOUT);
+    let binary_paths = resolve_binary_paths(&settings.singbox.binary, &settings.canto.work_dir);
+
+    if settings.singbox.update.auto_download {
+        let gh_client = GitHubReleaseClient::new(settings.singbox.update.api_base_url.as_deref())?;
+        if let Some(boot) = bootstrap_if_missing(
+            &binary_paths,
+            &settings.singbox.update,
+            &settings.canto.work_dir,
+            &gh_client,
+        )
+        .await?
+        {
+            info!(
+                "Bootstrapped sing-box binary {} at {}",
+                boot.current_version,
+                boot.binary_path.display()
+            );
+        }
+    }
 
     let supervisor = ProcessSupervisor::new(
         settings.singbox.binary.clone(),
         settings.singbox.config_path.clone(),
         settings.canto.work_dir.clone(),
     );
-    supervisor.verify_binary()?;
+    let initial_probe = supervisor.verify_binary()?;
+    let initial_installed_version = Some(probe_version_label(&initial_probe));
 
     let config_engine = RuntimeConfigEngine::from_settings(&settings)?;
     let initial_report = config_engine.prepare_initial_detailed().await?;
@@ -168,12 +197,19 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
         InitialCnIpStatusConfig::disabled(resolved_cn_ip_urls.clone(), reason)
     };
 
+    let sing_box_initial = InitialSingBoxStatusConfig::from_local(
+        &binary_paths,
+        &settings.singbox.update,
+        &settings.canto.work_dir,
+        initial_installed_version,
+    );
     let (control_handle, cmd_rx) = GatewayControlHandle::new(InitialStatusConfig {
         locator: config_engine.locator().clone(),
         startup_source: initial_report.load_source,
         startup_fallback_error: initial_report.fallback_error,
         source_interval,
         cn_ip: cn_ip_initial,
+        sing_box: sing_box_initial,
     });
 
     if let Some(interval) = source_interval {
@@ -221,6 +257,8 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
         })
     });
 
+    let (staging_shutdown_tx, staging_shutdown_rx) = tokio::sync::watch::channel(false);
+    let mut active_staging_task: Option<tokio::task::JoinHandle<()>> = None;
     let supervisor_fut = async {
         supervisor
             .run_supervised_with_control(
@@ -318,6 +356,53 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
                         }
                         TickAction::Continue
                     }
+                    SupervisorTick::ManualSingBoxUpdate {
+                        version,
+                        force,
+                        guard,
+                    } => {
+                        let client = match GitHubReleaseClient::new(
+                            settings.singbox.update.api_base_url.as_deref(),
+                        ) {
+                            Ok(c) => c,
+                            Err(e) => {
+                                guard.complete(Err(e));
+                                return TickAction::Continue;
+                            }
+                        };
+                        active_staging_task = Some(spawn_sing_box_update_staging(
+                            binary_paths.clone(),
+                            settings.singbox.update.clone(),
+                            settings.singbox.config_path.clone(),
+                            version,
+                            force,
+                            client,
+                            control_handle.clone(),
+                            guard,
+                            staging_shutdown_rx.clone(),
+                        ));
+                        TickAction::Continue
+                    }
+                    SupervisorTick::ApplyStagedSingBox(switch) => {
+                        TickAction::SwitchSingBoxBinary(Box::new(BinarySwitchPlan::for_update(
+                            *switch,
+                            binary_paths.clone(),
+                            settings.canto.work_dir.clone(),
+                            settings.singbox.config_path.clone(),
+                            settings.singbox.update.keep_backup,
+                            control_handle.clone(),
+                        )))
+                    }
+                    SupervisorTick::ManualSingBoxRollback { guard } => {
+                        TickAction::SwitchSingBoxBinary(Box::new(BinarySwitchPlan::for_rollback(
+                            guard,
+                            binary_paths.clone(),
+                            settings.canto.work_dir.clone(),
+                            settings.singbox.config_path.clone(),
+                            settings.singbox.update.keep_backup,
+                            control_handle.clone(),
+                        )))
+                    }
                 },
             )
             .await
@@ -345,6 +430,16 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
     } else {
         supervisor_fut.await
     };
+
+    let _ = staging_shutdown_tx.send(true);
+    if let Some(mut staging_task) = active_staging_task
+        && tokio::time::timeout(Duration::from_secs(5), &mut staging_task)
+            .await
+            .is_err()
+    {
+        staging_task.abort();
+        let _ = staging_task.await;
+    }
 
     let _ = control_shutdown_tx.send(());
     match (&mut control_task).await {
@@ -428,9 +523,11 @@ async fn handle_status(settings: Settings) -> Result<()> {
     info!("Checking canto environment status...");
 
     let client = ControlClient::new(control_socket_path(&settings.canto.work_dir));
+    let mut live_status_shown = false;
     match client.status_if_running().await {
         Ok(Some(snapshot)) => {
             log_live_gateway_status(&snapshot);
+            live_status_shown = true;
             if let Some(config) = read_runtime_json(&settings.singbox.config_path)
                 && !has_sniff_rule(&config)
             {
@@ -460,12 +557,21 @@ async fn handle_status(settings: Settings) -> Result<()> {
         settings.canto.work_dir.clone(),
     );
 
-    match supervisor.verify_binary() {
-        Ok(_) => info!(
-            "sing-box binary: Available ({})",
-            settings.singbox.binary.display()
-        ),
-        Err(e) => error!("sing-box binary: Missing or unusable ({e})"),
+    if !live_status_shown {
+        match supervisor.verify_binary() {
+            Ok(probe) => {
+                let paths = supervisor.binary_paths();
+                info!(
+                    "sing-box binary: Available ({}, managed={}, managed_path={}, version={})",
+                    paths.display_effective_binary(),
+                    paths.is_using_managed(),
+                    paths.managed_path().display(),
+                    probe_version_label(&probe)
+                );
+            }
+            Err(e) => error!("sing-box binary: Missing or unusable ({e})"),
+        }
+        log_offline_sing_box_status(&settings);
     }
 
     if settings.web.enabled {
@@ -663,6 +769,7 @@ fn log_live_gateway_status(snapshot: &GatewayStatusSnapshot) {
     } else if let Some(ref reason) = cn.last_reason {
         info!("cn_ip refresh note: {reason}");
     }
+    log_live_sing_box_status(&snapshot.sing_box);
 }
 
 fn log_cached_cn_ip_meta(work_dir: &std::path::Path) {

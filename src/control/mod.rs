@@ -1,15 +1,21 @@
 pub mod protocol;
 pub mod schedule;
+pub mod singbox;
 pub mod state;
 pub mod uds;
 
 pub use protocol::{
     CONTROL_SOCKET_FILE, CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, ControlRequest,
     ControlResponse, GatewayStatusSnapshot, RefreshTrigger, RefreshTriggerResponse, ScheduleMode,
+    SingBoxObservabilitySnapshot, SingBoxOperation, SingBoxUpdateResponse, SingBoxUpdateStatus,
     SourceObservabilitySnapshot, control_socket_path,
 };
 pub use schedule::{
     BACKOFF_STEPS_SECS, OVERDUE_STARTUP_BUFFER, RefreshSchedule, SourceRefreshSchedule,
+};
+pub use singbox::{
+    CommittedMetaInput, InitialSingBoxStatusConfig, PendingSingBoxSwitch, SingBoxInflightGuard,
+    SingBoxOutcomeUpdate, build_committed_meta, spawn_sing_box_update_staging,
 };
 pub use state::{
     CnIpInflightGuard, CnIpRefreshOutcomeRecord, GatewayCommand, GatewayControlHandle,
@@ -17,4 +23,7 @@ pub use state::{
     SourceInflightGuard, execute_cn_ip_refresh, execute_cn_ip_sighup_reload,
     execute_source_refresh,
 };
-pub use uds::{BoundControlSocket, ControlClient, ControlServer, ensure_no_active_instance};
+pub use uds::{
+    BoundControlSocket, ControlClient, ControlServer, ensure_no_active_instance,
+    is_control_socket_active,
+};

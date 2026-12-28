@@ -567,3 +567,110 @@ fn test_env_overrides_ignore_empty_and_reject_invalid() {
         .to_string();
     assert!(err.contains("CANTO_WEB_SOURCE_REFRESH_TTL_SECS"));
 }
+
+#[test]
+fn test_singbox_update_settings_defaults_validation_and_no_env_override() {
+    let default_settings: Settings = toml::from_str("").unwrap();
+    assert_eq!(default_settings.singbox.update.version, "1.14");
+    assert!(!default_settings.singbox.update.auto_download);
+    assert!(!default_settings.singbox.update.keep_backup);
+    assert!(default_settings.singbox.update.target.is_none());
+    assert!(default_settings.singbox.update.download_mirrors.is_empty());
+    assert!(default_settings.singbox.update.api_base_url.is_none());
+    default_settings.singbox.update.validate().unwrap();
+
+    let configured: Settings = toml::from_str(
+        r#"
+[singbox]
+binary = "/usr/bin/sing-box"
+source = "https://example.com/sub.json"
+
+[singbox.update]
+version = "1.14.9"
+auto_download = true
+keep_backup = true
+target = "linux-amd64-musl"
+api_base_url = "https://api-proxy.example.com"
+download_mirrors = ["https://mirror-a.example.com", "http://mirror-b.example.com:8080"]
+"#,
+    )
+    .unwrap();
+    configured.singbox.update.validate().unwrap();
+    assert_eq!(configured.singbox.update.version, "1.14.9");
+    assert!(configured.singbox.update.auto_download);
+    assert!(configured.singbox.update.keep_backup);
+
+    // Invalid version specs (including < 1.14.0 and 1.14.0-beta.1).
+    for bad_version in ["", "1.13", "1.13.9", "1.14.0-beta.1", "invalid", "1.14/x"] {
+        let cfg = SingBoxUpdateSettings {
+            version: bad_version.to_string(),
+            ..SingBoxUpdateSettings::default()
+        };
+        assert!(
+            cfg.validate().is_err(),
+            "expected version {bad_version:?} to fail validation"
+        );
+    }
+
+    // Invalid URLs for api_base_url and download_mirrors.
+    for bad_url in [
+        "",
+        "   ",
+        "ftp://mirror.example.com",
+        "file:///tmp/mirror",
+        "https://",
+        "https://mirror.example.com?token=1",
+        "https://mirror.example.com#frag",
+        "https://mirror.example.com/has space",
+    ] {
+        let api_cfg = SingBoxUpdateSettings {
+            api_base_url: Some(bad_url.to_string()),
+            ..SingBoxUpdateSettings::default()
+        };
+        assert!(
+            api_cfg.validate().is_err(),
+            "expected api_base_url {bad_url:?} to fail validation"
+        );
+
+        let mirror_cfg = SingBoxUpdateSettings {
+            download_mirrors: vec![bad_url.to_string()],
+            ..SingBoxUpdateSettings::default()
+        };
+        assert!(
+            mirror_cfg.validate().is_err(),
+            "expected download_mirrors entry {bad_url:?} to fail validation"
+        );
+    }
+
+    // Invalid target overrides.
+    for bad_target in ["", "../linux-amd64", "linux/amd64", "linux amd64"] {
+        let cfg = SingBoxUpdateSettings {
+            target: Some(bad_target.to_string()),
+            ..SingBoxUpdateSettings::default()
+        };
+        assert!(
+            cfg.validate().is_err(),
+            "expected target {bad_target:?} to fail validation"
+        );
+    }
+
+    // No CANTO_SINGBOX_UPDATE_* environment overrides in phase 1.
+    let mut env_settings = Settings::default();
+    env_settings
+        .apply_env_overrides_with(|key| match key {
+            "CANTO_SINGBOX_UPDATE_VERSION" => Some("latest".to_string()),
+            "CANTO_SINGBOX_UPDATE_AUTO_DOWNLOAD" => Some("true".to_string()),
+            "CANTO_SINGBOX_UPDATE_KEEP_BACKUP" => Some("true".to_string()),
+            "CANTO_SINGBOX_UPDATE_TARGET" => Some("linux-arm64".to_string()),
+            "CANTO_SINGBOX_UPDATE_API_BASE_URL" => Some("https://evil.example".to_string()),
+            "CANTO_SINGBOX_UPDATE_DOWNLOAD_MIRRORS" => Some("https://evil.example".to_string()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(env_settings.singbox.update.version, "1.14");
+    assert!(!env_settings.singbox.update.auto_download);
+    assert!(!env_settings.singbox.update.keep_backup);
+    assert!(env_settings.singbox.update.target.is_none());
+    assert!(env_settings.singbox.update.api_base_url.is_none());
+    assert!(env_settings.singbox.update.download_mirrors.is_empty());
+}

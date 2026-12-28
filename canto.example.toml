@@ -12,6 +12,14 @@ refresh_interval_secs = 86400
 # hosts_paths = ["/etc/hosts"]
 # clash_api_listen = "0.0.0.0:9090"
 
+# [singbox.update]
+# version = "1.14"             # "1.14" | "latest" | exact >= 1.14.0
+# auto_download = false        # bootstrap download only when missing at startup
+# keep_backup = false          # remove <binary>.prev after 10s healthy switch
+# target = "linux-amd64-musl"  # empty = auto-detect (-musl preferred on Linux)
+# download_mirrors = []        # ordered mirror prefixes; falls back to official URL
+# api_base_url = "https://api.github.com"
+
 [network]
 enabled = true
 lan = true

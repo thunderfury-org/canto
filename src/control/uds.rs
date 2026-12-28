@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use crate::control::protocol::{
     CnIpRefreshTriggerResponse, GatewayStatusSnapshot, RefreshTriggerResponse,
+    SingBoxUpdateResponse,
 };
 #[cfg(unix)]
 use crate::control::protocol::{ControlRequest, ControlResponse};
@@ -22,6 +23,10 @@ const REFRESH_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// (3 * 15s + 3 * 15s + nft apply + slack).
 #[cfg(unix)]
 const CN_IP_REFRESH_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+/// Covers worst-case online **sing-box binary** update (API + 240s download + extract + check +
+/// graceful stop + 10s health window + rollback slack).
+#[cfg(unix)]
+const SINGBOX_UPDATE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 #[cfg(unix)]
 struct SocketFileGuard {
@@ -35,50 +40,86 @@ impl Drop for SocketFileGuard {
     }
 }
 
+#[cfg(unix)]
+enum SocketProbe {
+    Absent,
+    NotSocket,
+    Active,
+    Stale,
+}
+
+#[cfg(unix)]
+async fn probe_control_socket(socket_path: &Path) -> Result<SocketProbe> {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::FileTypeExt;
+    use tokio::net::UnixStream;
+
+    let meta = match std::fs::symlink_metadata(socket_path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(SocketProbe::Absent),
+        Err(e) => {
+            return Err(CantoError::Process(format!(
+                "Failed to inspect control socket '{}': {e}",
+                socket_path.display()
+            )));
+        }
+    };
+    if !meta.file_type().is_socket() {
+        return Ok(SocketProbe::NotSocket);
+    }
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        UnixStream::connect(socket_path),
+    )
+    .await
+    {
+        Ok(Ok(_)) | Err(_) => Ok(SocketProbe::Active),
+        Ok(Err(e)) if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound) => {
+            Ok(SocketProbe::Stale)
+        }
+        Ok(Err(e)) => Err(CantoError::Process(format!(
+            "Failed to probe control socket '{}': {e}",
+            socket_path.display()
+        ))),
+    }
+}
+
+/// Non-destructively probes whether a live canto gateway instance is listening on `socket_path`.
+/// Never removes stale socket files (unlike `ensure_no_active_instance`).
+pub async fn is_control_socket_active(socket_path: &Path) -> Result<bool> {
+    #[cfg(unix)]
+    {
+        Ok(matches!(
+            probe_control_socket(socket_path).await?,
+            SocketProbe::Active
+        ))
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = socket_path;
+        Ok(false)
+    }
+}
+
 /// Verifies that no live canto gateway instance already owns `socket_path`.
 /// Cleans up stale sockets left behind by crashed processes.
 pub async fn ensure_no_active_instance(socket_path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::io::ErrorKind;
-        use std::os::unix::fs::FileTypeExt;
-        use tokio::net::UnixStream;
 
-        let meta = match std::fs::symlink_metadata(socket_path) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(e) => {
-                return Err(CantoError::Process(format!(
-                    "Failed to inspect control socket '{}': {e}",
-                    socket_path.display()
-                )));
-            }
-        };
-
-        if !meta.file_type().is_socket() {
-            return Err(CantoError::Process(format!(
+        match probe_control_socket(socket_path).await? {
+            SocketProbe::Absent => Ok(()),
+            SocketProbe::NotSocket => Err(CantoError::Process(format!(
                 "Control socket path '{}' exists and is not a Unix socket",
                 socket_path.display()
-            )));
-        }
-
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            UnixStream::connect(socket_path),
-        )
-        .await
-        {
-            Ok(Ok(_stream)) => Err(CantoError::Conflict(format!(
+            ))),
+            SocketProbe::Active => Err(CantoError::Conflict(format!(
                 "Another canto gateway instance is already running (control socket '{}' is active)",
                 socket_path.display()
             ))),
-            Err(_) => Err(CantoError::Conflict(format!(
-                "Another canto gateway instance appears active (connect to '{}' timed out)",
-                socket_path.display()
-            ))),
-            Ok(Err(e))
-                if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound) =>
-            {
+            SocketProbe::Stale => {
                 tracing::warn!("Removing stale control socket '{}'", socket_path.display());
                 if let Err(remove_err) = std::fs::remove_file(socket_path)
                     && remove_err.kind() != ErrorKind::NotFound
@@ -90,10 +131,6 @@ pub async fn ensure_no_active_instance(socket_path: &Path) -> Result<()> {
                 }
                 Ok(())
             }
-            Ok(Err(e)) => Err(CantoError::Process(format!(
-                "Failed to probe existing control socket '{}': {e}",
-                socket_path.display()
-            ))),
         }
     }
 
@@ -290,6 +327,22 @@ async fn handle_connection(
                     message: e.to_string(),
                 },
             },
+            Ok(ControlRequest::UpdateSingBox { version, force }) => {
+                match handle.update_sing_box(version, force).await {
+                    Ok(result) => ControlResponse::SingBoxUpdateResult { result },
+                    Err(CantoError::Conflict(message)) => ControlResponse::Conflict { message },
+                    Err(e) => ControlResponse::Error {
+                        message: e.to_string(),
+                    },
+                }
+            }
+            Ok(ControlRequest::RollbackSingBox) => match handle.rollback_sing_box().await {
+                Ok(result) => ControlResponse::SingBoxUpdateResult { result },
+                Err(CantoError::Conflict(message)) => ControlResponse::Conflict { message },
+                Err(e) => ControlResponse::Error {
+                    message: e.to_string(),
+                },
+            },
             Err(e) => ControlResponse::Error {
                 message: format!("invalid control request: {e}"),
             },
@@ -418,6 +471,73 @@ impl ControlClient {
         }
     }
 
+    pub async fn update_sing_box(
+        &self,
+        version: Option<String>,
+        force: bool,
+    ) -> Result<SingBoxUpdateResponse> {
+        #[cfg(unix)]
+        {
+            match self
+                .send_request(
+                    &ControlRequest::UpdateSingBox { version, force },
+                    SINGBOX_UPDATE_READ_TIMEOUT,
+                )
+                .await?
+            {
+                Some(ControlResponse::SingBoxUpdateResult { result }) => Ok(result),
+                Some(ControlResponse::Conflict { message }) => Err(CantoError::Conflict(message)),
+                Some(ControlResponse::Error { message }) => Err(CantoError::Process(message)),
+                Some(_) => Err(CantoError::Process(
+                    "Unexpected control socket response for sing-box update request".to_string(),
+                )),
+                None => Err(CantoError::Process(format!(
+                    "canto gateway is not running (control socket '{}' unavailable); start `canto run` or use `canto singbox install` for offline installation",
+                    self.socket_path.display()
+                ))),
+            }
+        }
+
+        #[cfg(not(unix))]
+        {
+            let _ = (version, force);
+            Err(CantoError::Process(
+                "Control socket sing-box update is only supported on Unix platforms".to_string(),
+            ))
+        }
+    }
+
+    pub async fn rollback_sing_box(&self) -> Result<SingBoxUpdateResponse> {
+        #[cfg(unix)]
+        {
+            match self
+                .send_request(
+                    &ControlRequest::RollbackSingBox,
+                    SINGBOX_UPDATE_READ_TIMEOUT,
+                )
+                .await?
+            {
+                Some(ControlResponse::SingBoxUpdateResult { result }) => Ok(result),
+                Some(ControlResponse::Conflict { message }) => Err(CantoError::Conflict(message)),
+                Some(ControlResponse::Error { message }) => Err(CantoError::Process(message)),
+                Some(_) => Err(CantoError::Process(
+                    "Unexpected control socket response for sing-box rollback request".to_string(),
+                )),
+                None => Err(CantoError::Process(format!(
+                    "canto gateway is not running (control socket '{}' unavailable); start `canto run` or use `canto singbox rollback --offline`",
+                    self.socket_path.display()
+                ))),
+            }
+        }
+
+        #[cfg(not(unix))]
+        {
+            Err(CantoError::Process(
+                "Control socket sing-box rollback is only supported on Unix platforms".to_string(),
+            ))
+        }
+    }
+
     #[cfg(unix)]
     async fn send_request(
         &self,
@@ -522,6 +642,7 @@ mod tests {
             startup_fallback_error: None,
             source_interval: Some(std::time::Duration::from_secs(3600)),
             cn_ip,
+            sing_box: crate::control::InitialSingBoxStatusConfig::default(),
         })
     }
 
@@ -651,6 +772,73 @@ mod tests {
         assert!(err.contains("bypass_cn"), "{err}");
         let _ = tx.send(());
         task.await.unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_uds_sing_box_conflict_and_offline_hint() {
+        let dir = temp_dir("sb_conflict");
+        let sock = dir.join("canto.sock");
+        let (handle, mut cmd_rx) = make_handle(InitialCnIpStatusConfig::disabled(
+            Vec::new(),
+            "network.bypass_cn is false",
+        ));
+        let server = ControlServer::bind(sock.clone(), handle).await.unwrap();
+        let (tx, rx) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            server
+                .run_with_signal(async {
+                    let _ = rx.await;
+                })
+                .await
+        });
+
+        let client = ControlClient::new(sock.clone());
+        assert!(is_control_socket_active(&sock).await.unwrap());
+        let st = client.status().await.unwrap();
+        assert!(!st.sing_box.in_flight);
+
+        let c1 = client.clone();
+        let t1 = tokio::spawn(async move { c1.update_sing_box(None, false).await });
+        let GatewayCommand::UpdateSingBox { guard, .. } = cmd_rx.recv().await.unwrap() else {
+            panic!("expected UpdateSingBox");
+        };
+        assert!(client.status().await.unwrap().sing_box.in_flight);
+        assert!(matches!(
+            client.update_sing_box(None, true).await,
+            Err(CantoError::Conflict(_))
+        ));
+        assert!(matches!(
+            client.rollback_sing_box().await,
+            Err(CantoError::Conflict(_))
+        ));
+
+        guard.complete(Ok(SingBoxUpdateResponse {
+            status: crate::control::SingBoxUpdateStatus::UpToDate,
+            message: "up to date".to_string(),
+            previous_version: Some("1.14.9".to_string()),
+            current_version: Some("1.14.9".to_string()),
+            target_version: Some("1.14.9".to_string()),
+            restarted_sing_box: false,
+            sing_box_pid: None,
+        }));
+        assert_eq!(
+            t1.await.unwrap().unwrap().status,
+            crate::control::SingBoxUpdateStatus::UpToDate
+        );
+
+        let _ = tx.send(());
+        task.await.unwrap().unwrap();
+        assert!(!is_control_socket_active(&sock).await.unwrap());
+        let off_up = client
+            .update_sing_box(None, false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(off_up.contains("install"), "{off_up}");
+        let off_rb = client.rollback_sing_box().await.unwrap_err().to_string();
+        assert!(off_rb.contains("--offline"), "{off_rb}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
