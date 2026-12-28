@@ -37,8 +37,55 @@ pub enum Commands {
     #[command(subcommand)]
     Config(ConfigCommands),
 
+    /// Manage the gateway sing-box binary (check, install, update, rollback)
+    #[command(subcommand)]
+    Singbox(SingboxCommands),
+
     /// Emergency flush of all canto network rules and route policies
     CleanNetwork,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SingboxCommands {
+    /// Check local and upstream sing-box binary versions (read-only, zero disk writes)
+    Check {
+        /// Optional version constraint override (e.g., 1.14, latest, 1.14.9)
+        #[arg(long)]
+        version: Option<String>,
+    },
+
+    /// Download, verify, and install the sing-box binary offline (refuses if gateway is running)
+    Install {
+        /// Optional version constraint override (e.g., 1.14, latest, 1.14.9)
+        #[arg(long)]
+        version: Option<String>,
+
+        /// Re-download and reinstall even if the target version is already installed
+        #[arg(long)]
+        force: bool,
+
+        /// Skip running `<staging> check -c <config_path>` when runtime config exists
+        #[arg(long)]
+        skip_config_check: bool,
+    },
+
+    /// Safely update the sing-box binary on the running gateway via control socket
+    Update {
+        /// Optional version constraint override (e.g., 1.14, latest, 1.14.9)
+        #[arg(long)]
+        version: Option<String>,
+
+        /// Re-download and switch even if the target version is already installed
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Roll back to the preserved `<binary>.prev` backup
+    Rollback {
+        /// Perform rollback directly on disk while the gateway is stopped
+        #[arg(long)]
+        offline: bool,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -142,5 +189,67 @@ mod tests {
             panic!("expected UpdateCnIp");
         };
         assert!(force);
+    }
+
+    #[test]
+    fn test_parse_singbox_cli_args() {
+        let check = Cli::try_parse_from(["canto", "singbox", "check"]).unwrap();
+        let Commands::Singbox(SingboxCommands::Check { version }) = check.command else {
+            panic!("expected Singbox::Check");
+        };
+        assert!(version.is_none());
+
+        let check_ver =
+            Cli::try_parse_from(["canto", "singbox", "check", "--version", "1.14.9"]).unwrap();
+        let Commands::Singbox(SingboxCommands::Check { version }) = check_ver.command else {
+            panic!("expected Singbox::Check");
+        };
+        assert_eq!(version.as_deref(), Some("1.14.9"));
+
+        let install = Cli::try_parse_from([
+            "canto",
+            "singbox",
+            "install",
+            "--version",
+            "latest",
+            "--force",
+            "--skip-config-check",
+        ])
+        .unwrap();
+        let Commands::Singbox(SingboxCommands::Install {
+            version,
+            force,
+            skip_config_check,
+        }) = install.command
+        else {
+            panic!("expected Singbox::Install");
+        };
+        assert_eq!(version.as_deref(), Some("latest"));
+        assert!(force);
+        assert!(skip_config_check);
+
+        let update =
+            Cli::try_parse_from(["canto", "singbox", "update", "--version", "1.14", "--force"])
+                .unwrap();
+        let Commands::Singbox(SingboxCommands::Update { version, force }) = update.command else {
+            panic!("expected Singbox::Update");
+        };
+        assert_eq!(version.as_deref(), Some("1.14"));
+        assert!(force);
+
+        let rollback_online = Cli::try_parse_from(["canto", "singbox", "rollback"]).unwrap();
+        let Commands::Singbox(SingboxCommands::Rollback { offline }) = rollback_online.command
+        else {
+            panic!("expected Singbox::Rollback");
+        };
+        assert!(!offline);
+
+        let rollback_offline =
+            Cli::try_parse_from(["canto", "singbox", "rollback", "--offline"]).unwrap();
+        let Commands::Singbox(SingboxCommands::Rollback { offline }) = rollback_offline.command
+        else {
+            panic!("expected Singbox::Rollback");
+        };
+        assert!(offline);
     }
 }

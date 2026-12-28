@@ -44,10 +44,18 @@ canto
 │   ├── source.rs        # 源地址（文件 / URL）、条件请求、缓存与元数据
 │   ├── runtime.rs       # 运行时配置引擎（覆盖、校验、原子切换）
 │   └── overlay.rs       # inbound / default_mark / hijack-dns 覆盖
+├── src/singbox/         # sing-box 二进制下载、强制 SHA256 校验、安全解压与版本管理
+│   ├── mod.rs           # 路径所有权、版本探测告警与 sing-box.meta.json
+│   ├── version.rs       # SemVer 与 VersionSpec 契约（>= 1.14.0）
+│   ├── platform.rs      # Linux -musl 优先 / 纯 Go 回退与 macOS 目标匹配
+│   ├── archive.rs       # 白名单 Tar 安全解压与 RAII 临时文件清理
+│   ├── github.rs        # GitHub Releases API 查询、流式下载与强制 SHA256 校验
+│   └── ops.rs           # check / install / bootstrap / rollback 离线与预检流程
 ├── src/control/         # 网关本机控制面（UDS NDJSON、退避调度、单飞句柄）
 │   ├── mod.rs
 │   ├── protocol.rs      # 控制请求/响应与观测快照协议
 │   ├── schedule.rs      # 周期刷新与封顶指数退避状态机
+│   ├── singbox.rs       # sing-box 二进制更新单飞槽、Phase 1 预检与观测状态
 │   ├── state.rs         # GatewayControlHandle 与单飞合并
 │   └── uds.rs           # work_dir/canto.sock 服务与客户端
 ├── src/time.rs          # 共享 UTC RFC3339 时间格式化与解析
@@ -61,7 +69,8 @@ canto
 │   └── guard.rs         # RAII NetworkGuard 异常安全清理器与原子刷新
 ├── src/supervisor/      # 子进程监督
 │   ├── mod.rs
-│   └── process.rs       # sing-box 启动、存活监督、日志分流与信号处理
+│   ├── process.rs       # sing-box 启动、存活监督、日志分流与信号处理
+│   └── switch.rs        # 二进制更新两阶段切换、10s 健康窗口与自动回滚
 ├── src/web/             # 可选 Web Studio（Axum + 嵌入式 Svelte）
 │   ├── server.rs        # HTTP 服务绑定与优雅退出
 │   ├── studio/          # 模板 / 节点源 / Profile / 标签展开
@@ -71,7 +80,7 @@ canto
 
 ### 2.1 职责边界与协作流程
 1. **启动阶段**：CLI 读取 `canto.toml` 并叠加 `CANTO_*` 环境变量覆盖。`[network].enabled` 默认为 `false`，`--no-network` / `network.enabled = false` 跳过网络接管；作为网关使用时需显式设置 `network.enabled = true`，启用时一律 tproxy：策略路由 + `table inet canto`。
-2. **配置准备**：读取必填的 `[singbox].source`（本地文件或 HTTP(S) URL）。`run`、`config generate`、无 `--config` 的 `config check`、以及 `status` 走同一条拉取路径。覆盖 inbound 和 `auto_detect_interface`，写出 `config_path`，再调用 `sing-box check`。`bypass_cn` 时再读或下载 `cn_ip.txt`。
+2. **配置准备**：读取必填的 `[singbox].source`（本地文件或 HTTP(S) URL）。若 `[singbox.update].auto_download = true` 且目标 **sing-box 二进制**缺失，在准备源配置与加载 nftables 前先按强制 SHA256 校验完成引导下载（已有二进制绝不静默升级）。`run`、`config generate`、无 `--config` 的 `config check`、以及 `status` 走同一条拉取路径。覆盖 inbound 和 `auto_detect_interface`，写出 `config_path`，再调用 `sing-box check`。`bypass_cn` 时再读或下载 `cn_ip.txt`。
 3. **网络接管**：check 通过后装策略路由和 `table inet canto`。
 4. **进程托管**：`ProcessSupervisor` 异步拉起 sing-box，消费 stdout/stderr。源地址是 URL 且 `refresh_interval_secs > 0` 时，按间隔刷新：失败则保持当前进程与 nft；成功则覆盖、check、重启 sing-box，**不拆** nft。
 5. **退出与恢复**：SIGINT/SIGTERM 或子进程退出时，先停止 sing-box，再由 `NetworkGuard` Drop 删除 `inet canto` 表和策略路由。刷新重启不会走到这一步。
@@ -214,7 +223,7 @@ canto 用 `tokio::process::Command` 启动 sing-box：
 * stderr → `tracing::warn!(target: "sing_box", ...)`
 
 ### 5.2 信号处理与优雅停机
-主循环等待子进程退出、SIGINT、SIGTERM、SIGHUP，以及 URL 源与 `cn_ip.txt` 的动态刷新 deadline（`cn_ip.txt` 失败退避与重启超期 `min(30s, interval)` 衔接见 [ADR 0028](adr/0028-cn-ip-list-refresh-and-source-governance.md)）。收到 SIGINT/SIGTERM 后（包括刷新拉取期间）先向 sing-box 发送 SIGTERM，超时再 SIGKILL，随后 `NetworkGuard` Drop。URL 源刷新先原子更新 nft（如有 FakeIP / `clash_api` 变化）再落盘并重启 sing-box；`cn_ip.txt` 刷新（周期或 `canto refresh cn-ip [--force]`）支持有序多源回退、CIDR 规范化合并、HTTP 条件请求与无变化零写盘，先原子更新 nft 再原子写盘，`SIGHUP` 从磁盘重新读取 `cn_ip.txt` 并原子更新 nft 且零写盘，均不重启 sing-box；任一失败均保留旧文件与现有运行状态。OpenWrt 上的 `procd` 交付见 `deploy/openwrt/` 与 [openwrt-gateway.md](openwrt-gateway.md)。
+主循环等待子进程退出、SIGINT、SIGTERM、SIGHUP、URL 源与 `cn_ip.txt` 的动态刷新 deadline，以及通过 `work_dir/canto.sock` 触发的 **sing-box 二进制**更新/回滚指令（见 [ADR 0029](adr/0029-sing-box-binary-download-verification-and-safe-update.md)）。在线**二进制更新**采用两阶段执行：Phase 1 异步完成 Release 查询、流式下载（上限 `128 MiB`）、强制 SHA256 校验、白名单 Tar 解压（上限 `256 MiB`）与 `<staging> version`/`check` 预检；Phase 2 在主监督循环串行完成备份、原子替换、重启 `sing-box`（不拆 nftables）与 `10s` 健康观察窗口，窗口内异常退出或启动失败自动还原 `<binary>.prev` 并恢复 last-good。收到 SIGINT/SIGTERM 后（包括刷新拉取或预检期间）取消在途任务并先向 sing-box 发送 SIGTERM，超时再 SIGKILL，随后 `NetworkGuard` Drop。URL 源刷新先原子更新 nft（如有 FakeIP / `clash_api` 变化）再落盘并重启 sing-box；`cn_ip.txt` 刷新（周期或 `canto refresh cn-ip [--force]`）支持有序多源回退、CIDR 规范化合并、HTTP 条件请求与无变化零写盘，先原子更新 nft 再原子写盘，`SIGHUP` 从磁盘重新读取 `cn_ip.txt` 并原子更新 nft 且零写盘，均不重启 sing-box；任一失败均保留旧文件与现有运行状态。OpenWrt 上的 `procd` 交付见 `deploy/openwrt/` 与 [openwrt-gateway.md](openwrt-gateway.md)。
 
 ---
 
@@ -232,6 +241,14 @@ refresh_interval_secs = 86400
 hosts_enabled = true
 hosts_paths = ["/etc/hosts"]
 # clash_api_listen = "0.0.0.0:9090"
+
+[singbox.update]
+version = "1.14"          # "1.14" | "latest" | 精确版本（硬性要求 >= 1.14.0）
+auto_download = false     # true 时仅启动缺失引导下载，不静默升级已有二进制
+keep_backup = false       # false 时健康窗口通过后清理 <binary>.prev
+# target = "linux-amd64-musl"  # 留空自动探测（Linux 优先 -musl 全静态变体）
+# download_mirrors = []        # 有序镜像前缀，全败后兜底一次官方直连
+# api_base_url = "https://api.github.com"
 
 [network]
 enabled = true
@@ -357,6 +374,6 @@ Svelte 前端在编译期嵌入二进制。发布前执行 `cd web && npm run bu
 * **测试 Linux 网关**（[#12](https://github.com/thunderfury-org/canto/issues/12)）：见 [linux-test-gateway.md](linux-test-gateway.md)。
 * **OpenWrt 真机交付**（[#7](https://github.com/thunderfury-org/canto/issues/7)）：已提供 `deploy/openwrt/`（`procd`、`90-canto.nft`、`canto.toml.example`）与 [openwrt-gateway.md](openwrt-gateway.md)；先停 ShellCrash 再接管，canto 仍不自动卸载 ShellCrash。
 * **安装与自启**：已提供 systemd 示例与 OpenWrt `procd` 脚本；暂无自动安装脚本、OpenRC 或交叉编译发布流水线。
-* **内核与面板**：不下载 sing-box，不安装 Dashboard。
+* **sing-box 二进制与面板**：已按 [ADR 0029](adr/0029-sing-box-binary-download-verification-and-safe-update.md) 支持 **sing-box 二进制**下载、强制 SHA256 校验、离线安装、两阶段在线安全**二进制更新**与 `10s` 健康窗口自动回滚（`canto singbox {check, install, update, rollback}`）；不自动下载或安装第三方 Dashboard 面板，也不做后台定时自动升级。
 * **TUI / 交互菜单**：不替代 `crash` 选单。可视化编辑走 Web Studio，不做 SSH 舰队。
 * **daemon**：当前不实现；用 systemd 或 procd 托管 `canto run`。

@@ -18,6 +18,7 @@ fn make_handle() -> (GatewayControlHandle, mpsc::Receiver<GatewayCommand>) {
             startup_note: None,
             interval: Some(Duration::from_secs(7 * 86_400)),
         },
+        sing_box: crate::control::InitialSingBoxStatusConfig::default(),
     })
 }
 
@@ -216,6 +217,7 @@ async fn test_cn_ip_disabled_snapshot_and_rejected_refresh() {
             vec!["https://mirror1.example/cn.txt".to_string()],
             "network.bypass_cn is false",
         ),
+        sing_box: crate::control::InitialSingBoxStatusConfig::default(),
     });
     let snap = handle.snapshot();
     assert!(!snap.cn_ip.enabled);
@@ -278,4 +280,70 @@ fn test_sighup_outcome_updates_observability_without_touching_schedule() {
     assert_eq!(after.consecutive_failures, 1);
     assert_eq!(after.next_refresh_at, before.next_refresh_at);
     assert_eq!(handle.next_cn_ip_deadline(), deadline_before);
+}
+
+#[tokio::test]
+async fn test_sing_box_singleflight_conflict_and_independence() {
+    let (handle, mut cmd_rx) = make_handle();
+    let src_guard = handle.begin_auto_refresh().unwrap();
+    let cn_guard = handle.begin_auto_cn_ip_refresh().unwrap();
+
+    // Non-empty sing_box snapshot exists from the start.
+    assert!(!handle.snapshot().sing_box.in_flight);
+    assert_eq!(handle.snapshot().sing_box.version_spec, "1.14");
+
+    // Source and CN IP in-flight must NOT block sing-box binary update.
+    let h1 = handle.clone();
+    let t1 =
+        tokio::spawn(async move { h1.update_sing_box(Some("1.14.9".to_string()), false).await });
+    let GatewayCommand::UpdateSingBox {
+        version,
+        force,
+        guard: sb_guard,
+    } = cmd_rx.recv().await.unwrap()
+    else {
+        panic!("expected UpdateSingBox");
+    };
+    assert_eq!(version.as_deref(), Some("1.14.9"));
+    assert!(!force);
+    assert!(handle.snapshot().sing_box.in_flight);
+
+    // Concurrent update or rollback returns Conflict immediately.
+    assert!(matches!(
+        handle.update_sing_box(None, true).await,
+        Err(CantoError::Conflict(_))
+    ));
+    assert!(matches!(
+        handle.rollback_sing_box().await,
+        Err(CantoError::Conflict(_))
+    ));
+
+    // Guard drop releases the slot and wakes caller with Process error.
+    drop(sb_guard);
+    let err = t1.await.unwrap().unwrap_err();
+    assert!(matches!(err, CantoError::Process(_)), "{err:?}");
+    assert!(!handle.snapshot().sing_box.in_flight);
+
+    // Slot is reusable afterwards for rollback.
+    let h2 = handle.clone();
+    let t2 = tokio::spawn(async move { h2.rollback_sing_box().await });
+    let GatewayCommand::RollbackSingBox { guard: rb_guard } = cmd_rx.recv().await.unwrap() else {
+        panic!("expected RollbackSingBox");
+    };
+    assert!(handle.snapshot().sing_box.in_flight);
+    rb_guard.complete(Ok(crate::control::SingBoxUpdateResponse {
+        status: crate::control::SingBoxUpdateStatus::Applied,
+        message: "rolled back".to_string(),
+        previous_version: Some("1.15.0".to_string()),
+        current_version: Some("1.14.9".to_string()),
+        target_version: Some("1.14.9".to_string()),
+        restarted_sing_box: true,
+        sing_box_pid: Some(42),
+    }));
+    let res = t2.await.unwrap().unwrap();
+    assert_eq!(res.status, crate::control::SingBoxUpdateStatus::Applied);
+    assert!(!handle.snapshot().sing_box.in_flight);
+
+    drop(src_guard);
+    drop(cn_guard);
 }

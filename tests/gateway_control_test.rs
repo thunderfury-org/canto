@@ -113,6 +113,7 @@ async fn with_running_gateway<F, Fut>(
         startup_fallback_error: initial.fallback_error,
         source_interval,
         cn_ip: InitialCnIpStatusConfig::disabled(Vec::new(), "network.bypass_cn is false"),
+        sing_box: canto::control::InitialSingBoxStatusConfig::default(),
     });
     let server = bound.into_server(handle.clone());
     let (control_shutdown_tx, control_shutdown_rx) = oneshot::channel();
@@ -177,7 +178,10 @@ async fn with_running_gateway<F, Fut>(
                                 TickAction::Continue
                             }
                             SupervisorTick::CnIpRefresh
-                            | SupervisorTick::ManualCnIpRefresh { .. } => TickAction::Continue,
+                            | SupervisorTick::ManualCnIpRefresh { .. }
+                            | SupervisorTick::ManualSingBoxUpdate { .. }
+                            | SupervisorTick::ApplyStagedSingBox(_)
+                            | SupervisorTick::ManualSingBoxRollback { .. } => TickAction::Continue,
                         },
                     )
                     .await

@@ -9,8 +9,19 @@ use tokio::time::Instant;
 use tracing::{error, info, warn};
 
 use crate::config::validator::ConfigValidator;
-use crate::control::{CnIpInflightGuard, GatewayCommand, PendingRefreshReply, SourceInflightGuard};
+use crate::control::{
+    CnIpInflightGuard, GatewayCommand, PendingRefreshReply, PendingSingBoxSwitch,
+    SingBoxInflightGuard, SourceInflightGuard,
+};
 use crate::error::{CantoError, Result};
+use crate::singbox::{
+    BinaryProbe, SingBoxBinaryPaths, probe_binary_version, resolve_binary_paths,
+    warn_if_legacy_version,
+};
+use crate::supervisor::switch::{BinarySwitchPlan, SwitchOutcome, execute_binary_switch};
+
+/// Default post-restart health observation window for **sing-box binary** updates and rollbacks.
+pub const DEFAULT_HEALTH_WINDOW: Duration = Duration::from_secs(10);
 
 pub enum SupervisorTick {
     SourceRefresh,
@@ -24,55 +35,63 @@ pub enum SupervisorTick {
         guard: CnIpInflightGuard,
     },
     CnIpFileReload,
+    ManualSingBoxUpdate {
+        version: Option<String>,
+        force: bool,
+        guard: SingBoxInflightGuard,
+    },
+    ApplyStagedSingBox(Box<PendingSingBoxSwitch>),
+    ManualSingBoxRollback {
+        guard: SingBoxInflightGuard,
+    },
 }
 
 pub enum TickAction {
     Continue,
     RestartSingBox(Option<PendingRefreshReply>),
+    SwitchSingBoxBinary(Box<BinarySwitchPlan>),
 }
 
 pub struct ProcessSupervisor {
-    binary: PathBuf,
+    binary_paths: SingBoxBinaryPaths,
     config_path: PathBuf,
     work_dir: PathBuf,
+    health_window: Duration,
 }
 
 impl ProcessSupervisor {
     pub fn new(binary: PathBuf, config_path: PathBuf, work_dir: PathBuf) -> Self {
+        let binary_paths = resolve_binary_paths(&binary, &work_dir);
         Self {
-            binary,
+            binary_paths,
             config_path,
             work_dir,
+            health_window: DEFAULT_HEALTH_WINDOW,
         }
     }
 
-    /// Checks if the sing-box binary is available and executable
-    pub fn verify_binary(&self) -> Result<()> {
-        let which_check = std::process::Command::new(&self.binary)
-            .arg("version")
-            .output();
-
-        match which_check {
-            Ok(output) if output.status.success() => {
-                let version_str = String::from_utf8_lossy(&output.stdout);
-                let first_line = version_str.lines().next().unwrap_or("sing-box");
-                info!("Found sing-box: {first_line}");
-                Ok(())
-            }
-            Ok(output) => {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                Err(CantoError::Process(format!(
-                    "sing-box binary returned error status: {stderr}"
-                )))
-            }
-            Err(_) => Err(CantoError::SingBoxNotFound(self.binary.clone())),
-        }
+    pub fn with_health_window(mut self, window: Duration) -> Self {
+        self.health_window = window;
+        self
     }
 
-    /// Runs `sing-box check -c <config_path>` to validate configuration syntax
+    pub fn binary_paths(&self) -> &SingBoxBinaryPaths {
+        &self.binary_paths
+    }
+
+    /// Checks if the effective sing-box binary is available and executable, warning (without
+    /// blocking) when an existing binary is `< 1.14.0` or reports an unparseable version string.
+    pub fn verify_binary(&self) -> Result<BinaryProbe> {
+        let binary = self.binary_paths.effective_binary();
+        let probe = probe_binary_version(&binary)?;
+        warn_if_legacy_version(&binary, &probe);
+        Ok(probe)
+    }
+
+    /// Runs `<binary> check -c <config_path>` to validate configuration syntax
     pub fn check_config(&self, config: Option<&Path>) -> Result<()> {
         let target_config = config.unwrap_or(&self.config_path);
-        crate::config::validator::SingBoxValidator::new(self.binary.clone())
+        crate::config::validator::SingBoxValidator::from_paths(self.binary_paths.clone())
             .validate_config(target_config)
     }
 
@@ -119,7 +138,7 @@ impl ProcessSupervisor {
         let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
             .map_err(|e| CantoError::Process(format!("Failed to listen for SIGHUP: {e}")))?;
 
-        loop {
+        'outer: loop {
             let mut child = match self.spawn_child().await {
                 Ok(child) => child,
                 Err(e) => {
@@ -205,6 +224,27 @@ impl ProcessSupervisor {
                         pending_reply = reply;
                         break;
                     }
+                    Some(TickAction::SwitchSingBoxBinary(plan)) => {
+                        let outcome = execute_binary_switch(
+                            *plan,
+                            child,
+                            self.health_window,
+                            #[cfg(unix)]
+                            &mut sigterm,
+                            async || self.spawn_child().await,
+                            async |c| Self::terminate_child(c).await,
+                            &mut on_child_started,
+                        )
+                        .await?;
+                        match outcome {
+                            SwitchOutcome::Continue(next_child) => {
+                                child = next_child;
+                            }
+                            SwitchOutcome::Shutdown => {
+                                break 'outer Ok(());
+                            }
+                        }
+                    }
                     Some(TickAction::Continue) => {}
                     None => {
                         on_child_started(None);
@@ -286,13 +326,14 @@ impl ProcessSupervisor {
             ))
         })?;
 
+        let binary = self.binary_paths.effective_binary();
         info!(
             "Starting sing-box child process: {} run -c {}",
-            self.binary.display(),
+            binary.display(),
             config_arg
         );
 
-        let mut child = Command::new(&self.binary)
+        let mut child = Command::new(&binary)
             .args(["run", "-c", config_arg])
             .current_dir(&self.work_dir)
             .stdout(Stdio::piped())
@@ -378,6 +419,19 @@ fn map_command(cmd: GatewayCommand) -> SupervisorTick {
         }
         GatewayCommand::RefreshCnIp { force, guard } => {
             SupervisorTick::ManualCnIpRefresh { force, guard }
+        }
+        GatewayCommand::UpdateSingBox {
+            version,
+            force,
+            guard,
+        } => SupervisorTick::ManualSingBoxUpdate {
+            version,
+            force,
+            guard,
+        },
+        GatewayCommand::ApplyStagedSingBox(switch) => SupervisorTick::ApplyStagedSingBox(switch),
+        GatewayCommand::RollbackSingBox { guard } => {
+            SupervisorTick::ManualSingBoxRollback { guard }
         }
     }
 }

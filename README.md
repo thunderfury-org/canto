@@ -28,6 +28,8 @@ src/
 │   ├── mod.rs
 │   ├── settings.rs    # canto settings (canto.toml)
 │   └── overlay.rs     # Runtime inbound / default_mark overlay
+├── singbox/           # sing-box binary download, SHA256 verification, safe extract & versioning
+├── control/           # Local gateway control socket (canto.sock), scheduling & single-flight handle
 ├── network/           # Transparent proxy network orchestration
 │   ├── mod.rs
 │   ├── cnip.rs        # cn_ip.txt parse / download
@@ -106,6 +108,7 @@ Optional environment overrides (applied after loading `canto.toml`): `CANTO_WORK
 
 - `canto run`: Overlay the source JSON, validate it, apply tproxy nftables, and supervise sing-box.
 - `canto status`: Inspect sing-box binary availability, source/runtime config, and proxy parameters.
+- `canto singbox check|install|update|rollback`: Inspect, offline-install, safely update (two-phase swap with 10s health window and automatic rollback), or roll back the managed sing-box binary.
 - `canto config generate`: Load `source`, overlay inbounds / `default_mark`, and write `config_path`.
 - `canto config check`: Validate sing-box configuration syntax using `sing-box check`.
 - `canto config init`: Initialize a default `canto.toml`.
