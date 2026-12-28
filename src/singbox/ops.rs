@@ -3,14 +3,17 @@ use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
 use crate::config::SingBoxUpdateSettings;
+use crate::config::validator::{ConfigValidator, SingBoxValidator};
 use crate::error::{CantoError, Result};
-use crate::singbox::archive::{MAX_EXTRACTED_BINARY_BYTES, TempFileGuard, extract_sing_box_binary};
+use crate::singbox::archive::{
+    MAX_EXTRACTED_BINARY_BYTES, TempFileGuard, extract_sing_box_binary_guarded,
+};
 use crate::singbox::github::{GitHubReleaseClient, ResolvedRelease};
 use crate::singbox::platform::detect_asset_targets;
 use crate::singbox::version::{BinaryProbe, VersionSpec};
 use crate::singbox::{
     SingBoxBinaryPaths, SingBoxMeta, probe_binary_version, probe_optional_binary,
-    sing_box_meta_path, write_sing_box_meta,
+    read_sing_box_meta, sing_box_meta_path, write_sing_box_meta,
 };
 use crate::time::now_rfc3339;
 
@@ -22,7 +25,6 @@ pub struct StagedSingBox {
     pub release: ResolvedRelease,
     pub previous_version: Option<String>,
     pub config_fingerprint: Option<Vec<u8>>,
-    pub max_binary_bytes: u64,
 }
 
 impl StagedSingBox {
@@ -107,12 +109,7 @@ pub async fn check_sing_box(
 
     let effective = paths.effective_binary();
     let probe = probe_binary_version(&effective).ok();
-    let installed_version = probe.as_ref().map(|p| {
-        p.parsed_version
-            .as_ref()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| p.first_line.clone())
-    });
+    let installed_version = probe.as_ref().map(probe_version_label);
     let up_to_date = probe
         .as_ref()
         .and_then(|p| p.parsed_version.as_ref())
@@ -164,33 +161,32 @@ pub async fn stage_release_binary(
         .download_verified_archive(&release, &update_cfg.download_mirrors)
         .await?;
 
+    // Move `verified` and extract/verify inside `spawn_blocking` so cancelling this future
+    // mid-extraction or mid-check still drops `TempFileGuard` cleanly on thread completion
+    // and never leaks `<binary>.next` or the temporary archive.
     let staging_path = paths.staging_path()?;
-    let staging_for_extract = staging_path.clone();
-    let archive_path = verified.path().to_path_buf();
-    let extract_res = tokio::task::spawn_blocking(move || {
-        extract_sing_box_binary(
-            &archive_path,
-            &staging_for_extract,
+    let config_check_owned = config_check_path.map(Path::to_path_buf);
+    let (guard, config_fingerprint) = tokio::task::spawn_blocking(move || {
+        let (_bytes, guard) = extract_sing_box_binary_guarded(
+            verified.path(),
+            &staging_path,
             MAX_EXTRACTED_BINARY_BYTES,
-        )
+        )?;
+        drop(verified);
+        verify_staged_binary(&staging_path, config_check_owned.as_deref())?;
+        let fingerprint = config_check_owned
+            .as_deref()
+            .and_then(read_config_fingerprint);
+        Ok::<_, CantoError>((guard, fingerprint))
     })
     .await
-    .map_err(|e| CantoError::Process(format!("tar extraction task panicked: {e}")))?;
+    .map_err(|e| CantoError::Process(format!("staging task panicked: {e}")))??;
 
-    // Drop verified temp archive promptly once extraction finishes (success or failure).
-    drop(verified);
-    extract_res?;
-
-    let guard = TempFileGuard::new(staging_path.clone());
-    verify_staged_binary(&staging_path, config_check_path)?;
-
-    let config_fingerprint = config_check_path.and_then(read_config_fingerprint);
     let staged = StagedSingBox {
         guard,
         release,
         previous_version,
         config_fingerprint,
-        max_binary_bytes: MAX_EXTRACTED_BINARY_BYTES,
     };
     Ok(StageOutcome::Staged(Box::new(staged)))
 }
@@ -233,31 +229,7 @@ pub fn verify_staged_binary(
 }
 
 pub fn run_sing_box_check(binary: &Path, config_path: &Path) -> Result<()> {
-    let cfg_arg = config_path.to_str().ok_or_else(|| {
-        CantoError::Config(format!(
-            "config path is not valid UTF-8: {}",
-            config_path.display()
-        ))
-    })?;
-    let output = std::process::Command::new(binary)
-        .args(["check", "-c", cfg_arg])
-        .output()
-        .map_err(|e| {
-            CantoError::Process(format!(
-                "failed to run '{} check -c {cfg_arg}': {e}",
-                binary.display()
-            ))
-        })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let msg = if !stderr.is_empty() { stderr } else { stdout };
-        return Err(CantoError::Config(format!(
-            "sing-box check failed with '{}':\n{msg}",
-            binary.display()
-        )));
-    }
-    Ok(())
+    SingBoxValidator::new(binary.to_path_buf()).validate_config(config_path)
 }
 
 /// Offline download, verify, and atomic install (caller must verify no live `canto.sock`).
@@ -276,7 +248,7 @@ pub async fn install_offline(
         paths,
         update_cfg,
         work_dir,
-        config_path,
+        Some(config_path),
         version_override,
         force,
         skip_config_check,
@@ -311,7 +283,7 @@ pub async fn bootstrap_if_missing(
         paths,
         update_cfg,
         work_dir,
-        Path::new(""),
+        None,
         None,
         false,
         true,
@@ -327,16 +299,14 @@ async fn install_with_operation(
     paths: &SingBoxBinaryPaths,
     update_cfg: &SingBoxUpdateSettings,
     work_dir: &Path,
-    config_path: &Path,
+    config_path: Option<&Path>,
     version_override: Option<&str>,
     force: bool,
     skip_config_check: bool,
     operation: &str,
     client: &GitHubReleaseClient,
 ) -> Result<SingBoxInstallOutcome> {
-    let config_check_path =
-        (!skip_config_check && !config_path.as_os_str().is_empty() && config_path.is_file())
-            .then_some(config_path);
+    let config_check_path = config_path.filter(|p| !skip_config_check && p.is_file());
 
     let staged = match stage_release_binary(
         paths,
@@ -381,11 +351,17 @@ fn commit_offline_staged(
         fs::create_dir_all(parent)?;
     }
 
+    let meta_path = sing_box_meta_path(work_dir);
+    let prev_meta = read_sing_box_meta(&meta_path);
     let backup_path = paths.backup_path()?;
     let mut saved_backup_path = None;
     let mut backup_version = None;
+    let mut backup_sha256 = None;
+    let mut backup_asset_target = None;
     if keep_backup && managed.is_file() {
         backup_version = staged.previous_version.clone();
+        backup_sha256 = prev_meta.as_ref().and_then(|m| m.sha256.clone());
+        backup_asset_target = prev_meta.as_ref().map(|m| m.asset_target.clone());
         fs::rename(managed, &backup_path)?;
         saved_backup_path = Some(backup_path.clone());
     }
@@ -403,17 +379,29 @@ fn commit_offline_staged(
     }
     staged.disarm();
 
+    if !keep_backup
+        && backup_path.exists()
+        && let Err(e) = fs::remove_file(&backup_path)
+    {
+        warn!(
+            "Failed to remove stale backup '{}': {e}",
+            backup_path.display()
+        );
+    }
+
     let version_str = staged.release.version.to_string();
     let meta = SingBoxMeta {
         binary_path: managed.display().to_string(),
         version: version_str.clone(),
         asset_target: staged.release.target.clone(),
-        sha256: staged.release.sha256.clone(),
+        sha256: Some(staged.release.sha256.clone()),
         installed_at: now_rfc3339(),
         last_operation: operation.to_string(),
         backup_version,
+        backup_sha256,
+        backup_asset_target,
     };
-    if let Err(e) = write_sing_box_meta(&sing_box_meta_path(work_dir), &meta) {
+    if let Err(e) = write_sing_box_meta(&meta_path, &meta) {
         warn!("Failed to persist sing-box.meta.json: {e}");
     }
 
@@ -456,18 +444,21 @@ pub fn rollback_offline(
     }
     fs::rename(&backup_path, managed)?;
 
-    let prev_meta = crate::singbox::read_sing_box_meta(&sing_box_meta_path(work_dir));
+    let prev_meta = read_sing_box_meta(&sing_box_meta_path(work_dir));
     let meta = SingBoxMeta {
         binary_path: managed.display().to_string(),
         version: restored_version.clone(),
         asset_target: prev_meta
             .as_ref()
-            .map(|m| m.asset_target.clone())
+            .and_then(|m| m.backup_asset_target.clone())
+            .or_else(|| prev_meta.as_ref().map(|m| m.asset_target.clone()))
             .unwrap_or_else(|| "unknown".to_string()),
-        sha256: String::new(),
+        sha256: prev_meta.as_ref().and_then(|m| m.backup_sha256.clone()),
         installed_at: now_rfc3339(),
         last_operation: "rollback".to_string(),
         backup_version: None,
+        backup_sha256: None,
+        backup_asset_target: None,
     };
     if let Err(e) = write_sing_box_meta(&sing_box_meta_path(work_dir), &meta) {
         warn!("Failed to persist sing-box.meta.json after rollback: {e}");

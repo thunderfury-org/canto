@@ -68,10 +68,6 @@ pub fn targets_for_platform(
         {
             Some(m) if m.starts_with("armv6") => &["linux-armv6"],
             Some(m) if m.starts_with("armv5") => &["linux-armv5"],
-            Some(m) if m.starts_with("armv7") || m.starts_with("armv8") => {
-                &["linux-armv7-musl", "linux-armv7"]
-            }
-            _ if cfg!(target_feature = "v7") => &["linux-armv7-musl", "linux-armv7"],
             _ => &["linux-armv7-musl", "linux-armv7"],
         },
         ("linux", "mipsel" | "mipsle") => {

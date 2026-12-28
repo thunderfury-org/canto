@@ -557,20 +557,20 @@ async fn handle_status(settings: Settings) -> Result<()> {
         settings.canto.work_dir.clone(),
     );
 
-    match supervisor.verify_binary() {
-        Ok(probe) => {
-            let paths = supervisor.binary_paths();
-            info!(
-                "sing-box binary: Available ({}, version={})",
-                paths.display_effective_binary(),
-                probe_version_label(&probe)
-            );
+    if !live_status_shown {
+        match supervisor.verify_binary() {
+            Ok(probe) => {
+                let paths = supervisor.binary_paths();
+                info!(
+                    "sing-box binary: Available ({}, managed={}, managed_path={}, version={})",
+                    paths.display_effective_binary(),
+                    paths.is_using_managed(),
+                    paths.managed_path().display(),
+                    probe_version_label(&probe)
+                );
+            }
+            Err(e) => error!("sing-box binary: Missing or unusable ({e})"),
         }
-        Err(e) => error!("sing-box binary: Missing or unusable ({e})"),
-    }
-    if live_status_shown {
-        // Live sing_box snapshot already logged above without hitting GitHub.
-    } else {
         log_offline_sing_box_status(&settings);
     }
 

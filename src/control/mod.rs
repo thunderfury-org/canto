@@ -14,8 +14,8 @@ pub use schedule::{
     BACKOFF_STEPS_SECS, OVERDUE_STARTUP_BUFFER, RefreshSchedule, SourceRefreshSchedule,
 };
 pub use singbox::{
-    InitialSingBoxStatusConfig, PendingSingBoxSwitch, SingBoxInflightGuard, SingBoxOutcomeUpdate,
-    build_committed_meta, spawn_sing_box_update_staging,
+    CommittedMetaInput, InitialSingBoxStatusConfig, PendingSingBoxSwitch, SingBoxInflightGuard,
+    SingBoxOutcomeUpdate, build_committed_meta, spawn_sing_box_update_staging,
 };
 pub use state::{
     CnIpInflightGuard, CnIpRefreshOutcomeRecord, GatewayCommand, GatewayControlHandle,

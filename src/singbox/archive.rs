@@ -41,24 +41,25 @@ impl Drop for TempFileGuard {
 }
 
 /// Safely extracts the single regular `sing-box` binary from a verified `.tar.gz` archive
-/// directly into `staging_path` (which must live on the same filesystem as the target).
+/// directly into `staging_path` and returns an armed [`TempFileGuard`] so callers can cancel
+/// across async boundaries without leaking `<binary>.next`.
 ///
 /// Allows at most one single-component top-level directory and at most one regular `LICENSE`
 /// file (skipped without writing to disk). Rejects path traversal, absolute paths, symlinks,
 /// hard links, special files, extra files, duplicates, empty binaries, and entries exceeding
 /// `max_binary_bytes`.
-pub fn extract_sing_box_binary(
+pub fn extract_sing_box_binary_guarded(
     archive_path: &Path,
     staging_path: &Path,
     max_binary_bytes: u64,
-) -> Result<u64> {
+) -> Result<(u64, TempFileGuard)> {
     if let Some(parent) = staging_path.parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent)?;
     }
 
-    let mut staging_guard = TempFileGuard::new(staging_path.to_path_buf());
+    let staging_guard = TempFileGuard::new(staging_path.to_path_buf());
     let file = File::open(archive_path)?;
     let decoder = GzDecoder::new(file);
     let mut archive = Archive::new(decoder);
@@ -183,7 +184,18 @@ pub fn extract_sing_box_binary(
     })?;
 
     set_file_mode(staging_path, 0o755)?;
-    staging_guard.disarm();
+    Ok((total, staging_guard))
+}
+
+/// Convenience wrapper that extracts the binary and disarms the staging guard on success.
+pub fn extract_sing_box_binary(
+    archive_path: &Path,
+    staging_path: &Path,
+    max_binary_bytes: u64,
+) -> Result<u64> {
+    let (total, mut guard) =
+        extract_sing_box_binary_guarded(archive_path, staging_path, max_binary_bytes)?;
+    guard.disarm();
     Ok(total)
 }
 

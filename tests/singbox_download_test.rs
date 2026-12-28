@@ -715,6 +715,94 @@ esac
         Err(canto::CantoError::NotFound(_))
     ));
 
+    // keep_backup = false cleans up a stale pre-existing .prev on offline install.
+    fs::write(nonexistent_paths.backup_path().unwrap(), b"stale-backup").unwrap();
+    let no_backup_cfg = SingBoxUpdateSettings {
+        keep_backup: false,
+        ..update_cfg.clone()
+    };
+    let res_no_backup = install_offline(
+        &nonexistent_paths,
+        &no_backup_cfg,
+        &dir,
+        &cfg_path,
+        Some("1.15.0"),
+        false,
+        false,
+        &client,
+    )
+    .await
+    .unwrap();
+    assert_eq!(res_no_backup.current_version, "1.15.0");
+    assert!(!nonexistent_paths.backup_path().unwrap().exists());
+
+    // Non-executable existing binary fails bootstrap without being overwritten.
+    let perm_bin = dir.join("perm-sing-box");
+    fs::write(&perm_bin, b"not-executable").unwrap();
+    let perm_paths = resolve_binary_paths(&perm_bin, &dir);
+    let perm_err = bootstrap_if_missing(&perm_paths, &update_cfg, &dir, &client)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(perm_err, canto::CantoError::Process(_)),
+        "{perm_err:?}"
+    );
+    assert_eq!(fs::read(&perm_bin).unwrap(), b"not-executable");
+
+    // SHA256 mismatch via install_offline rejects without touching target or leaving temp files.
+    let mut bad_cfg = update_cfg.clone();
+    bad_cfg.version = "1.14.9".to_string();
+    let bad_target = dir.join("untouched-sing-box");
+    let bad_paths = resolve_binary_paths(&bad_target, &dir);
+    let (bad_archive, _) = make_singbox_tar_gz("sing-box-1.14.9-linux-amd64-musl", b"tampered");
+    let mh = Arc::new(AtomicU64::new(0));
+    let oh = Arc::new(AtomicU64::new(0));
+    let (bad_url, bad_srv) =
+        start_mock_github(bad_archive, "f".repeat(64), mh, oh, None, false, false).await;
+    let bad_client = GitHubReleaseClient::new(Some(&bad_url)).unwrap();
+    assert!(
+        install_offline(
+            &bad_paths,
+            &bad_cfg,
+            &dir,
+            &cfg_path,
+            None,
+            false,
+            true,
+            &bad_client,
+        )
+        .await
+        .is_err()
+    );
+    assert!(!bad_target.exists());
+    assert!(!bad_paths.staging_path().unwrap().exists());
+    bad_srv.abort();
+
+    // Active canto.sock refuses `canto singbox install` via CLI handler.
+    let sock_path = canto::control::control_socket_path(&dir);
+    let bound = canto::control::BoundControlSocket::bind(sock_path)
+        .await
+        .unwrap();
+    let mut settings = canto::Settings::default();
+    settings.canto.work_dir = dir.clone();
+    settings.singbox.binary = dir.join("cli-sing-box");
+    settings.singbox.update = update_cfg;
+    let conflict_err = canto::cli::handle_singbox(
+        canto::cli::SingboxCommands::Install {
+            version: None,
+            force: false,
+            skip_config_check: true,
+        },
+        settings,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(conflict_err, canto::CantoError::Conflict(_)),
+        "{conflict_err:?}"
+    );
+    drop(bound);
+
     server.abort();
     let _ = fs::remove_dir_all(&dir);
 }

@@ -383,6 +383,7 @@ pub fn spawn_sing_box_update_staging(
             }
             Err(err) => {
                 let msg = err.to_string();
+                let target_ver = version_override.or_else(|| Some(update_cfg.version.clone()));
                 let snap = control_handle.snapshot();
                 control_handle.record_sing_box_outcome(SingBoxOutcomeUpdate {
                     binary_path: snap.sing_box.binary_path,
@@ -391,7 +392,7 @@ pub fn spawn_sing_box_update_staging(
                     has_backup: snap.sing_box.has_backup,
                     backup_version: snap.sing_box.backup_version,
                     operation: SingBoxOperation::Update,
-                    target_version: version_override,
+                    target_version: target_ver.clone(),
                     outcome: SingBoxUpdateStatus::Failed,
                     reason: msg.clone(),
                 });
@@ -400,7 +401,7 @@ pub fn spawn_sing_box_update_staging(
                     message: msg,
                     previous_version: snap.sing_box.installed_version.clone(),
                     current_version: snap.sing_box.installed_version,
-                    target_version: None,
+                    target_version: target_ver,
                     restarted_sing_box: false,
                     sing_box_pid: snap.sing_box_pid,
                 }));
@@ -410,21 +411,27 @@ pub fn spawn_sing_box_update_staging(
 }
 
 /// Builds a `SingBoxMeta` record when an online swap commits after passing the health window.
-pub fn build_committed_meta(
-    binary_path: &std::path::Path,
-    version: &str,
-    asset_target: &str,
-    sha256: &str,
-    operation: SingBoxOperation,
-    backup_version: Option<String>,
-) -> SingBoxMeta {
+pub struct CommittedMetaInput<'a> {
+    pub binary_path: &'a std::path::Path,
+    pub version: &'a str,
+    pub asset_target: &'a str,
+    pub sha256: Option<String>,
+    pub operation: SingBoxOperation,
+    pub backup_version: Option<String>,
+    pub backup_sha256: Option<String>,
+    pub backup_asset_target: Option<String>,
+}
+
+pub fn build_committed_meta(input: CommittedMetaInput<'_>) -> SingBoxMeta {
     SingBoxMeta {
-        binary_path: binary_path.display().to_string(),
-        version: version.to_string(),
-        asset_target: asset_target.to_string(),
-        sha256: sha256.to_string(),
+        binary_path: input.binary_path.display().to_string(),
+        version: input.version.to_string(),
+        asset_target: input.asset_target.to_string(),
+        sha256: input.sha256,
         installed_at: now_rfc3339(),
-        last_operation: operation.as_str().to_string(),
-        backup_version,
+        last_operation: input.operation.as_str().to_string(),
+        backup_version: input.backup_version,
+        backup_sha256: input.backup_sha256,
+        backup_asset_target: input.backup_asset_target,
     }
 }

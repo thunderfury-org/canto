@@ -6,8 +6,9 @@ use tokio::select;
 use tracing::{error, info, warn};
 
 use crate::control::{
-    GatewayControlHandle, PendingSingBoxSwitch, SingBoxInflightGuard, SingBoxOperation,
-    SingBoxOutcomeUpdate, SingBoxUpdateResponse, SingBoxUpdateStatus, build_committed_meta,
+    CommittedMetaInput, GatewayControlHandle, PendingSingBoxSwitch, SingBoxInflightGuard,
+    SingBoxOperation, SingBoxOutcomeUpdate, SingBoxUpdateResponse, SingBoxUpdateStatus,
+    build_committed_meta,
 };
 use crate::error::{CantoError, Result};
 use crate::singbox::{
@@ -90,6 +91,7 @@ enum SwapRecord {
         asset_target: String,
         sha256: String,
         backup_path: PathBuf,
+        rollback_old_path: PathBuf,
         managed_path: PathBuf,
     },
     Rollback {
@@ -133,12 +135,12 @@ impl SwapRecord {
         match self {
             Self::Update {
                 had_existing_managed,
-                backup_path,
+                rollback_old_path,
                 managed_path,
                 ..
             } => {
                 if *had_existing_managed {
-                    fs::rename(backup_path, managed_path)?;
+                    fs::rename(rollback_old_path, managed_path)?;
                 } else {
                     let _ = fs::remove_file(managed_path);
                 }
@@ -213,6 +215,24 @@ where
         }
     };
 
+    let rollback_old_path = match binary_paths.rollback_old_path() {
+        Ok(p) => p,
+        Err(e) => {
+            complete_failed_no_restart(
+                &control_handle,
+                &binary_paths,
+                match &kind {
+                    BinarySwitchKind::Update { .. } => SingBoxOperation::Update,
+                    BinarySwitchKind::Rollback => SingBoxOperation::Rollback,
+                },
+                None,
+                e.to_string(),
+                guard,
+            );
+            return Ok(SwitchOutcome::Continue(current_child));
+        }
+    };
+
     // Pre-stop validation: keep the live sing-box untouched if checks fail before swap.
     let prepared = match kind {
         BinarySwitchKind::Update { mut staged } => {
@@ -261,10 +281,12 @@ where
             terminate_child(&mut current_child).await;
             on_child_started(None);
 
-            if had_existing_managed && let Err(e) = fs::rename(&managed_path, &backup_path) {
+            // Stage the current binary into `<binary>.rollback-old` so an existing `<binary>.prev`
+            // is never clobbered if the new binary fails to start or crashes during the health window.
+            if had_existing_managed && let Err(e) = fs::rename(&managed_path, &rollback_old_path) {
                 return recover_after_swap_io_error(
                     e,
-                    "failed to back up current sing-box binary",
+                    "failed to move current sing-box binary aside before swap",
                     &binary_paths,
                     &control_handle,
                     SingBoxOperation::Update,
@@ -277,8 +299,10 @@ where
                 .await;
             }
             if let Err(e) = fs::rename(staged.staging_path(), &managed_path) {
-                if had_existing_managed && let Err(re) = fs::rename(&backup_path, &managed_path) {
-                    warn!("Failed to restore backup binary after rename failure: {re}");
+                if had_existing_managed
+                    && let Err(re) = fs::rename(&rollback_old_path, &managed_path)
+                {
+                    warn!("Failed to restore previous binary after rename failure: {re}");
                 }
                 return recover_after_swap_io_error(
                     e,
@@ -303,6 +327,7 @@ where
                 asset_target,
                 sha256,
                 backup_path,
+                rollback_old_path,
                 managed_path,
             }
         }
@@ -318,20 +343,6 @@ where
                 );
                 return Ok(SwitchOutcome::Continue(current_child));
             }
-            let rollback_old_path = match binary_paths.rollback_old_path() {
-                Ok(p) => p,
-                Err(e) => {
-                    complete_failed_no_restart(
-                        &control_handle,
-                        &binary_paths,
-                        SingBoxOperation::Rollback,
-                        None,
-                        e.to_string(),
-                        guard,
-                    );
-                    return Ok(SwitchOutcome::Continue(current_child));
-                }
-            };
             let cfg_check = config_path.is_file().then_some(config_path.as_path());
             let backup_probe = match verify_staged_binary(&backup_path, cfg_check) {
                 Ok(probe) => probe,
@@ -436,9 +447,14 @@ where
 
     match health {
         HealthResult::Shutdown => {
-            info!("Shutdown signal received during sing-box health window; terminating child");
+            info!(
+                "Shutdown signal received during sing-box health window; terminating child and reverting unverified swap"
+            );
             terminate_child(&mut new_child).await;
             on_child_started(None);
+            if let Err(e) = prepared.revert_on_disk() {
+                warn!("Failed to revert unverified binary during shutdown: {e}");
+            }
             drop(guard);
             Ok(SwitchOutcome::Shutdown)
         }
@@ -521,30 +537,55 @@ fn finalize_healthy_switch(
             asset_target,
             sha256,
             backup_path,
+            rollback_old_path,
             managed_path,
         } => {
-            let (has_backup, backup_version) = if keep_backup && had_existing_managed {
-                (true, previous_version.clone())
-            } else {
-                if backup_path.exists()
-                    && let Err(e) = fs::remove_file(&backup_path)
-                {
-                    warn!(
-                        "Failed to remove temporary backup '{}': {e}",
-                        backup_path.display()
-                    );
-                }
-                (false, None)
-            };
-            let meta = build_committed_meta(
-                &managed_path,
-                &target_version,
-                &asset_target,
-                &sha256,
-                SingBoxOperation::Update,
-                backup_version.clone(),
-            );
-            if let Err(e) = write_sing_box_meta(&sing_box_meta_path(work_dir), &meta) {
+            let meta_path = sing_box_meta_path(work_dir);
+            let prev_meta = read_sing_box_meta(&meta_path);
+            let (has_backup, backup_version, backup_sha256, backup_asset_target) =
+                if keep_backup && had_existing_managed {
+                    let b_sha = prev_meta.as_ref().and_then(|m| m.sha256.clone());
+                    let b_target = prev_meta.as_ref().map(|m| m.asset_target.clone());
+                    if let Err(e) = fs::rename(&rollback_old_path, &backup_path) {
+                        warn!(
+                            "Failed to promote '{}' to backup '{}': {e}",
+                            rollback_old_path.display(),
+                            backup_path.display()
+                        );
+                        (false, None, None, None)
+                    } else {
+                        (true, previous_version.clone(), b_sha, b_target)
+                    }
+                } else {
+                    if rollback_old_path.exists()
+                        && let Err(e) = fs::remove_file(&rollback_old_path)
+                    {
+                        warn!(
+                            "Failed to remove temporary rollback binary '{}': {e}",
+                            rollback_old_path.display()
+                        );
+                    }
+                    if backup_path.exists()
+                        && let Err(e) = fs::remove_file(&backup_path)
+                    {
+                        warn!(
+                            "Failed to remove temporary backup '{}': {e}",
+                            backup_path.display()
+                        );
+                    }
+                    (false, None, None, None)
+                };
+            let meta = build_committed_meta(CommittedMetaInput {
+                binary_path: &managed_path,
+                version: &target_version,
+                asset_target: &asset_target,
+                sha256: Some(sha256),
+                operation: SingBoxOperation::Update,
+                backup_version: backup_version.clone(),
+                backup_sha256,
+                backup_asset_target,
+            });
+            if let Err(e) = write_sing_box_meta(&meta_path, &meta) {
                 warn!("Failed to persist sing-box.meta.json after update: {e}");
             }
             let msg =
@@ -588,16 +629,20 @@ fn finalize_healthy_switch(
             let prev_meta = read_sing_box_meta(&sing_box_meta_path(work_dir));
             let asset_target = prev_meta
                 .as_ref()
-                .map(|m| m.asset_target.clone())
+                .and_then(|m| m.backup_asset_target.clone())
+                .or_else(|| prev_meta.as_ref().map(|m| m.asset_target.clone()))
                 .unwrap_or_else(|| "unknown".to_string());
-            let meta = build_committed_meta(
-                &managed_path,
-                &restored_version,
-                &asset_target,
-                "",
-                SingBoxOperation::Rollback,
-                None,
-            );
+            let restored_sha256 = prev_meta.as_ref().and_then(|m| m.backup_sha256.clone());
+            let meta = build_committed_meta(CommittedMetaInput {
+                binary_path: &managed_path,
+                version: &restored_version,
+                asset_target: &asset_target,
+                sha256: restored_sha256,
+                operation: SingBoxOperation::Rollback,
+                backup_version: None,
+                backup_sha256: None,
+                backup_asset_target: None,
+            });
             if let Err(e) = write_sing_box_meta(&sing_box_meta_path(work_dir), &meta) {
                 warn!("Failed to persist sing-box.meta.json after rollback: {e}");
             }

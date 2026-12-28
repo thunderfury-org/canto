@@ -42,7 +42,7 @@ status: accepted
 5. **闪存友好的流式下载、Tar 安全解压与同版本幂等**：
    - 目标解析版本与本地已安装版本一致且未传 `--force` 时，直接返回 `up_to_date`（退出码 `0`），零下载、零写盘、不重启 `sing-box`。
    - 启用 `reqwest` `stream` 特性将 `.tar.gz` 流式写入 `std::env::temp_dir()`（OpenWrt 默认 `/tmp` tmpfs，支持 `TMPDIR` 覆盖，硬上限 `128 MiB`）并同步计算 SHA256；**仅在完整 SHA256 校验通过后**才调用 `flate2` + `tar` 解压，防止未校验字节进入解压器。
-   - Tar 解压严格白名单仅提取唯一普通文件条目 `sing-box`（`EntryType::Regular`，拒绝路径穿越 `..`、软硬链接、额外条目与重复条目，解压上限 `256 MiB`），直接流式写入目标二进制同目录的 `<binary>.next`（初始权限 `0600`，`sync_all` 后设为 `0755`），确保最终 `fs::rename` 严格同文件系统不触发 `EXDEV`；全程使用 RAII guard 在任何错误或中断时自动清理临时压缩包与 `.next`。
+   - Tar 解压严格白名单仅提取唯一普通文件条目 `sing-box`（`EntryType::Regular`，允许官方归档自带的单层顶层目录与可选单个 `LICENSE` 条目且跳过不落盘；拒绝路径穿越 `..`、软硬链接、额外条目与重复条目，解压上限 `256 MiB`），直接流式写入目标二进制同目录的 `<binary>.next`（初始权限 `0600`，`sync_all` 后设为 `0755`），确保最终 `fs::rename` 严格同文件系统不触发 `EXDEV`；全程使用 RAII guard 在任何错误或中断时自动清理临时压缩包与 `.next`。
    - 离线 `install` 若检测到 `[singbox].config_path` 已存在则默认执行 `<staging> check -c <config_path>`（允许 `--skip-config-check` 跳过）；首次装机尚无配置文件时仅校验 `<staging> version`。
 
 6. **两阶段在线安全切换、10s 健康窗口、自动回滚与 CLI / 控制面契约**：

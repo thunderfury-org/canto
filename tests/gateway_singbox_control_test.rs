@@ -452,7 +452,7 @@ async fn test_two_phase_online_update_nonblocking_conflict_idempotent_and_force(
     with_singbox_gateway(
         dir,
         update_cfg,
-        Duration::from_millis(300),
+        Duration::from_millis(500),
         move |client, work_dir| async move {
             let pid1 = wait_for_pid(&client).await;
             // Status makes zero GitHub API requests.
@@ -542,10 +542,13 @@ async fn test_health_window_crash_rolls_back_automatically_without_writing_meta(
     let (base_url, _api_hits, _dl_hits, _gate, server) = start_mock_releases(map).await;
 
     let dir = temp_dir("auto_rollback");
+    // Pre-create a saved 1.14.7 backup to verify a failed online update preserves it intact.
+    let prev_backup = dir.join("bin").join("sing-box.prev");
+    write_binary(&prev_backup, &script_healthy("1.14.7"));
     let update_cfg = SingBoxUpdateSettings {
         version: "1.14".to_string(),
         auto_download: false,
-        keep_backup: false,
+        keep_backup: true,
         target: Some("linux-amd64-musl".to_string()),
         download_mirrors: Vec::new(),
         api_base_url: Some(base_url),
@@ -563,8 +566,13 @@ async fn test_health_window_crash_rolls_back_automatically_without_writing_meta(
             assert_eq!(res.target_version.as_deref(), Some("1.14.9"));
             let restored_pid = res.sing_box_pid.unwrap();
 
-            // Restored last-good binary stays running and sing-box.meta.json was NOT rewritten.
+            // Restored last-good binary stays running, sing-box.meta.json was NOT rewritten,
+            // and the pre-existing 1.14.7 backup was NOT clobbered.
             assert!(!sing_box_meta_path(&work_dir).exists());
+            assert!(!work_dir.join("bin").join("sing-box.rollback-old").exists());
+            let prev_content =
+                fs::read_to_string(work_dir.join("bin").join("sing-box.prev")).unwrap();
+            assert!(prev_content.contains("1.14.7"), "{prev_content}");
             let st = client.status().await.unwrap();
             assert_eq!(st.sing_box_pid, Some(restored_pid));
             assert_eq!(st.sing_box.installed_version.as_deref(), Some("1.14.8"));
@@ -607,7 +615,7 @@ async fn test_keep_backup_and_online_rollback_cleans_backup_and_prevents_loop() 
     with_singbox_gateway(
         dir,
         update_cfg,
-        Duration::from_millis(250),
+        Duration::from_millis(500),
         move |client, work_dir| async move {
             let _pid1 = wait_for_pid(&client).await;
             let up = client.update_sing_box(None, false).await.unwrap();

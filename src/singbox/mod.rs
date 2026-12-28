@@ -12,9 +12,11 @@ use std::path::{Component, Path, PathBuf};
 use tracing::{info, warn};
 
 use crate::error::{CantoError, Result};
-use crate::singbox::archive::TempFileGuard;
 
-pub use archive::{MAX_EXTRACTED_BINARY_BYTES, extract_sing_box_binary};
+pub use archive::{
+    MAX_EXTRACTED_BINARY_BYTES, TempFileGuard, extract_sing_box_binary,
+    extract_sing_box_binary_guarded,
+};
 pub use github::{
     DEFAULT_GITHUB_API_BASE, DOWNLOAD_CONNECT_TIMEOUT, DOWNLOAD_READ_TIMEOUT,
     DOWNLOAD_TOTAL_TIMEOUT, GitHubReleaseClient, MAX_ARCHIVE_BYTES, ResolvedRelease,
@@ -147,7 +149,16 @@ pub fn probe_binary_version(binary: &Path) -> Result<BinaryProbe> {
     let output = std::process::Command::new(binary)
         .arg("version")
         .output()
-        .map_err(|_| CantoError::SingBoxNotFound(binary.to_path_buf()))?;
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                CantoError::SingBoxNotFound(binary.to_path_buf())
+            } else {
+                CantoError::Process(format!(
+                    "failed to execute sing-box binary '{}': {e}",
+                    binary.display()
+                ))
+            }
+        })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -197,11 +208,16 @@ pub struct SingBoxMeta {
     pub binary_path: String,
     pub version: String,
     pub asset_target: String,
-    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     pub installed_at: String,
     pub last_operation: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_asset_target: Option<String>,
 }
 
 pub fn sing_box_meta_path(work_dir: &Path) -> PathBuf {
@@ -278,5 +294,35 @@ mod tests {
             explicit.backup_path().unwrap(),
             Path::new("/usr/bin/sing-box.prev")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_probe_binary_permission_denied_is_not_mapped_to_not_found() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "canto_probe_perm_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sing-box");
+        fs::write(&file, "#!/bin/sh\necho ok\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let err = probe_binary_version(&file).unwrap_err();
+        assert!(matches!(err, CantoError::Process(_)), "{err:?}");
+
+        let missing_err = probe_binary_version(&dir.join("missing")).unwrap_err();
+        assert!(
+            matches!(missing_err, CantoError::SingBoxNotFound(_)),
+            "{missing_err:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

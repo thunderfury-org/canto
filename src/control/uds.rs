@@ -40,46 +40,59 @@ impl Drop for SocketFileGuard {
     }
 }
 
+#[cfg(unix)]
+enum SocketProbe {
+    Absent,
+    NotSocket,
+    Active,
+    Stale,
+}
+
+#[cfg(unix)]
+async fn probe_control_socket(socket_path: &Path) -> Result<SocketProbe> {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::FileTypeExt;
+    use tokio::net::UnixStream;
+
+    let meta = match std::fs::symlink_metadata(socket_path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(SocketProbe::Absent),
+        Err(e) => {
+            return Err(CantoError::Process(format!(
+                "Failed to inspect control socket '{}': {e}",
+                socket_path.display()
+            )));
+        }
+    };
+    if !meta.file_type().is_socket() {
+        return Ok(SocketProbe::NotSocket);
+    }
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        UnixStream::connect(socket_path),
+    )
+    .await
+    {
+        Ok(Ok(_)) | Err(_) => Ok(SocketProbe::Active),
+        Ok(Err(e)) if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound) => {
+            Ok(SocketProbe::Stale)
+        }
+        Ok(Err(e)) => Err(CantoError::Process(format!(
+            "Failed to probe control socket '{}': {e}",
+            socket_path.display()
+        ))),
+    }
+}
+
 /// Non-destructively probes whether a live canto gateway instance is listening on `socket_path`.
 /// Never removes stale socket files (unlike `ensure_no_active_instance`).
 pub async fn is_control_socket_active(socket_path: &Path) -> Result<bool> {
     #[cfg(unix)]
     {
-        use std::io::ErrorKind;
-        use std::os::unix::fs::FileTypeExt;
-        use tokio::net::UnixStream;
-
-        let meta = match std::fs::symlink_metadata(socket_path) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-            Err(e) => {
-                return Err(CantoError::Process(format!(
-                    "Failed to inspect control socket '{}': {e}",
-                    socket_path.display()
-                )));
-            }
-        };
-        if !meta.file_type().is_socket() {
-            return Ok(false);
-        }
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            UnixStream::connect(socket_path),
-        )
-        .await
-        {
-            Ok(Ok(_stream)) => Ok(true),
-            Err(_) => Ok(true),
-            Ok(Err(e))
-                if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound) =>
-            {
-                Ok(false)
-            }
-            Ok(Err(e)) => Err(CantoError::Process(format!(
-                "Failed to probe control socket '{}': {e}",
-                socket_path.display()
-            ))),
-        }
+        Ok(matches!(
+            probe_control_socket(socket_path).await?,
+            SocketProbe::Active
+        ))
     }
 
     #[cfg(not(unix))]
@@ -95,44 +108,18 @@ pub async fn ensure_no_active_instance(socket_path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::io::ErrorKind;
-        use std::os::unix::fs::FileTypeExt;
-        use tokio::net::UnixStream;
 
-        let meta = match std::fs::symlink_metadata(socket_path) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(e) => {
-                return Err(CantoError::Process(format!(
-                    "Failed to inspect control socket '{}': {e}",
-                    socket_path.display()
-                )));
-            }
-        };
-
-        if !meta.file_type().is_socket() {
-            return Err(CantoError::Process(format!(
+        match probe_control_socket(socket_path).await? {
+            SocketProbe::Absent => Ok(()),
+            SocketProbe::NotSocket => Err(CantoError::Process(format!(
                 "Control socket path '{}' exists and is not a Unix socket",
                 socket_path.display()
-            )));
-        }
-
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            UnixStream::connect(socket_path),
-        )
-        .await
-        {
-            Ok(Ok(_stream)) => Err(CantoError::Conflict(format!(
+            ))),
+            SocketProbe::Active => Err(CantoError::Conflict(format!(
                 "Another canto gateway instance is already running (control socket '{}' is active)",
                 socket_path.display()
             ))),
-            Err(_) => Err(CantoError::Conflict(format!(
-                "Another canto gateway instance appears active (connect to '{}' timed out)",
-                socket_path.display()
-            ))),
-            Ok(Err(e))
-                if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound) =>
-            {
+            SocketProbe::Stale => {
                 tracing::warn!("Removing stale control socket '{}'", socket_path.display());
                 if let Err(remove_err) = std::fs::remove_file(socket_path)
                     && remove_err.kind() != ErrorKind::NotFound
@@ -144,10 +131,6 @@ pub async fn ensure_no_active_instance(socket_path: &Path) -> Result<()> {
                 }
                 Ok(())
             }
-            Ok(Err(e)) => Err(CantoError::Process(format!(
-                "Failed to probe existing control socket '{}': {e}",
-                socket_path.display()
-            ))),
         }
     }
 

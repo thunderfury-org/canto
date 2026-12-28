@@ -186,6 +186,11 @@ impl GitHubReleaseClient {
         &self,
         spec: &VersionSpec,
     ) -> Result<(SingBoxVersion, GitHubRelease)> {
+        let VersionSpec::MinorChannel { major, minor } = *spec else {
+            return Err(CantoError::Config(format!(
+                "expected minor channel spec, got '{spec}'"
+            )));
+        };
         let mut best: Option<(SingBoxVersion, GitHubRelease)> = None;
         for page in 1..=MAX_RELEASE_PAGES {
             let url = format!(
@@ -194,6 +199,7 @@ impl GitHubReleaseClient {
             );
             let releases: Vec<GitHubRelease> = self.fetch_json(&url).await?;
             let page_len = releases.len();
+            let mut saw_channel_or_newer_stable = false;
             for rel in releases {
                 if rel.draft || rel.prerelease {
                     continue;
@@ -201,6 +207,9 @@ impl GitHubReleaseClient {
                 let Ok(ver) = SingBoxVersion::parse(&rel.tag_name) else {
                     continue;
                 };
+                if !ver.is_prerelease() && (ver.major, ver.minor) >= (major, minor) {
+                    saw_channel_or_newer_stable = true;
+                }
                 if !spec.matches_release(&ver, rel.prerelease) {
                     continue;
                 }
@@ -208,7 +217,7 @@ impl GitHubReleaseClient {
                     best = Some((ver, rel));
                 }
             }
-            if best.is_some() || page_len < 100 {
+            if page_len < 100 || (best.is_some() && !saw_channel_or_newer_stable) {
                 break;
             }
         }

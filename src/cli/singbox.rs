@@ -8,9 +8,9 @@ use crate::control::{
 };
 use crate::error::{CantoError, Result};
 use crate::singbox::{
-    GitHubReleaseClient, check_sing_box, install_offline, probe_optional_binary,
-    probe_version_label, read_sing_box_meta, resolve_binary_paths, resolve_display_target,
-    rollback_offline, sing_box_meta_path, warn_if_legacy_version,
+    GitHubReleaseClient, MIN_SINGBOX_VERSION, SingBoxVersion, check_sing_box, install_offline,
+    probe_optional_binary, probe_version_label, read_sing_box_meta, resolve_binary_paths,
+    resolve_display_target, rollback_offline, sing_box_meta_path,
 };
 
 pub async fn handle_singbox(cmd: SingboxCommands, settings: Settings) -> Result<()> {
@@ -186,6 +186,22 @@ pub fn log_live_sing_box_status(sb: &SingBoxObservabilitySnapshot) {
             sb.last_reason.as_deref().unwrap_or("")
         );
     }
+    match sb.installed_version.as_deref().map(SingBoxVersion::parse) {
+        Some(Ok(ver)) if ver < MIN_SINGBOX_VERSION => {
+            tracing::warn!(
+                "Existing sing-box binary '{}' is version {ver}, below recommended {MIN_SINGBOX_VERSION}+; compatibility will be determined by `sing-box check`",
+                sb.binary_path
+            );
+        }
+        Some(Err(_)) | None => {
+            tracing::warn!(
+                "Could not parse SemVer from running sing-box binary '{}' ({:?}); compatibility will be determined by `sing-box check`",
+                sb.binary_path,
+                sb.installed_version
+            );
+        }
+        Some(Ok(_)) => {}
+    }
 }
 
 /// Logs offline sing-box binary metadata and local version probe without querying GitHub.
@@ -216,9 +232,5 @@ pub fn log_offline_sing_box_status(settings: &Settings) {
             meta.last_operation,
             meta.binary_path
         );
-    }
-    let effective = paths.effective_binary();
-    if let Some(probe) = probe_optional_binary(&effective) {
-        warn_if_legacy_version(&effective, &probe);
     }
 }
