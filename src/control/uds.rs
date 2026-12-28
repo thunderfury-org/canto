@@ -398,7 +398,7 @@ impl ControlClient {
                 .await?
             {
                 Some(ControlResponse::CnIpRefreshResult { result }) => Ok(result),
-                Some(ControlResponse::Error { message }) => Err(CantoError::Config(message)),
+                Some(ControlResponse::Error { message }) => Err(CantoError::Process(message)),
                 Some(_) => Err(CantoError::Process(
                     "Unexpected control socket response for CN IP refresh request".to_string(),
                 )),
@@ -538,6 +538,7 @@ mod tests {
             cidr_count: 5,
             updated_at_unix: Some(1_767_225_600),
             downloaded_on_startup: true,
+            startup_note: None,
             interval: Some(std::time::Duration::from_secs(604_800)),
         });
 

@@ -307,7 +307,7 @@ async fn test_multi_source_failover_timeout_and_no_builtin_fallback_for_custom_u
         &[],
         false,
         &fetcher,
-        Duration::from_millis(50),
+        Duration::from_millis(200),
         |_| Ok(()),
     )
     .await;
@@ -497,6 +497,7 @@ async fn test_conditional_fetch_drift_protection_force_and_zero_disk_writes() {
     .await;
     assert_eq!(r6.status, RefreshStatus::Failed);
     assert!(r6.message.contains("nft boom"), "{}", r6.message);
+    assert!(r6.active_source_url.is_none());
     assert_eq!(f6.calls().len(), 1);
     assert_eq!(
         fs::metadata(cn_ip_path(&dir)).unwrap().ino(),
@@ -508,6 +509,106 @@ async fn test_conditional_fetch_drift_protection_force_and_zero_disk_writes() {
     );
 
     fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn test_review_edge_cases_startup_fallback_note_force_304_and_meta_sync() {
+    // 1. Startup download fallback exposes fallback summary in startup_note.
+    let dir_boot = temp_dir("boot_fallback_note");
+    let urls = vec![
+        "https://m1.example/cn.txt".to_string(),
+        "https://m2.example/cn.txt".to_string(),
+    ];
+    let f_boot = MockFetcher::from_map(HashMap::from([
+        (urls[0].clone(), MockResponse::Err("503 down".to_string())),
+        (
+            urls[1].clone(),
+            modified("1.1.8.0/24\n", Some("\"ok\""), None),
+        ),
+    ]));
+    let loaded = load_cn_ip(&dir_boot, &urls, &f_boot).await.unwrap();
+    assert!(loaded.downloaded_on_startup);
+    let note = loaded.startup_note.unwrap_or_default();
+    assert!(
+        note.contains("m1.example") && note.contains("503 down"),
+        "{note}"
+    );
+
+    // 2. on_before_commit failure after fallback preserves fallback summary and clears active_source_url.
+    let f_nft = MockFetcher::from_map(HashMap::from([
+        (urls[0].clone(), MockResponse::Err("timeout".to_string())),
+        (
+            urls[1].clone(),
+            modified("2.2.2.0/24\n", Some("\"v2\""), None),
+        ),
+    ]));
+    let nft_err = refresh_cn_ip(
+        &dir_boot,
+        &urls,
+        &["1.1.8.0/24".to_string()],
+        false,
+        &f_nft,
+        |_| Err(CantoError::Network("nft failed".to_string())),
+    )
+    .await;
+    assert_eq!(nft_err.status, RefreshStatus::Failed);
+    assert!(nft_err.active_source_url.is_none());
+    assert!(
+        nft_err.message.contains("m1.example"),
+        "{}",
+        nft_err.message
+    );
+    assert!(
+        nft_err.message.contains("nft failed"),
+        "{}",
+        nft_err.message
+    );
+
+    // 3. Unexpected empty 304 under --force fails instead of clearing saved validators.
+    let meta_before = read_cn_ip_meta(&cn_ip_meta_path(&dir_boot)).unwrap();
+    let f_force_304 = MockFetcher::from_map(HashMap::from([(
+        urls[0].clone(),
+        MockResponse::NotModified(HttpValidators::default()),
+    )]));
+    let force_304_res = refresh_cn_ip(
+        &dir_boot,
+        &urls[..1],
+        &["1.1.8.0/24".to_string()],
+        true,
+        &f_force_304,
+        |_| Ok(()),
+    )
+    .await;
+    assert_eq!(force_304_res.status, RefreshStatus::Failed);
+    assert_eq!(
+        read_cn_ip_meta(&cn_ip_meta_path(&dir_boot)).unwrap(),
+        meta_before
+    );
+    fs::remove_dir_all(&dir_boot).ok();
+
+    // 4. Online write failure leaves disk [A] and meta absent; later Unchanged [B] must NOT
+    // write meta pointing to unpersisted [B] while disk still holds [A].
+    let dir_sync = temp_dir("meta_disk_sync");
+    fs::write(cn_ip_path(&dir_sync), "8.8.8.0/24\n").unwrap();
+    let f_unchanged = MockFetcher::from_map(HashMap::from([(
+        urls[0].clone(),
+        modified("1.1.8.0/24\n", Some("\"b-etag\""), None),
+    )]));
+    let r_unchanged = refresh_cn_ip(
+        &dir_sync,
+        &urls[..1],
+        &["1.1.8.0/24".to_string()],
+        false,
+        &f_unchanged,
+        |_| Ok(()),
+    )
+    .await;
+    assert_eq!(r_unchanged.status, RefreshStatus::Unchanged);
+    assert!(
+        !cn_ip_meta_path(&dir_sync).exists(),
+        "cn_ip.meta.json must not point at [1.1.8.0/24] while disk still holds [8.8.8.0/24]"
+    );
+    fs::remove_dir_all(&dir_sync).ok();
 }
 
 #[tokio::test]

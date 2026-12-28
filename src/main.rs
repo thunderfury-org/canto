@@ -152,6 +152,7 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
             cidr_count: loaded.map(|l| l.cidrs.len()).unwrap_or(0),
             updated_at_unix: loaded.and_then(|l| l.updated_at_unix),
             downloaded_on_startup: loaded.is_some_and(|l| l.downloaded_on_startup),
+            startup_note: loaded.and_then(|l| l.startup_note.clone()),
             interval: cnip_interval,
         }
     } else {
@@ -271,40 +272,25 @@ async fn handle_run(args: RunArgs, settings: Settings) -> Result<()> {
                             None => TickAction::Continue,
                         }
                     }
-                    SupervisorTick::CnIpRefresh => {
-                        let Some(guard) = control_handle.begin_auto_cn_ip_refresh() else {
-                            return TickAction::Continue;
+                    SupervisorTick::CnIpRefresh | SupervisorTick::ManualCnIpRefresh { .. } => {
+                        let (trigger, force, guard) = match tick {
+                            SupervisorTick::CnIpRefresh => {
+                                let Some(guard) = control_handle.begin_auto_cn_ip_refresh() else {
+                                    return TickAction::Continue;
+                                };
+                                (RefreshTrigger::Periodic, false, guard)
+                            }
+                            SupervisorTick::ManualCnIpRefresh { force, guard } => {
+                                (RefreshTrigger::Manual, force, guard)
+                            }
+                            _ => unreachable!(),
                         };
                         let current_cidrs = network_guard
                             .as_ref()
                             .map(|g| g.current_cnip().to_vec())
                             .unwrap_or_default();
                         execute_cn_ip_refresh(
-                            RefreshTrigger::Periodic,
-                            false,
-                            guard,
-                            &settings.canto.work_dir,
-                            &resolved_cn_ip_urls,
-                            &current_cidrs,
-                            &cnip_fetcher,
-                            &control_handle,
-                            |next| {
-                                if let Some(net_guard) = network_guard.as_mut() {
-                                    net_guard.refresh_cnip(next.to_vec())?;
-                                }
-                                Ok(())
-                            },
-                        )
-                        .await;
-                        TickAction::Continue
-                    }
-                    SupervisorTick::ManualCnIpRefresh { force, guard } => {
-                        let current_cidrs = network_guard
-                            .as_ref()
-                            .map(|g| g.current_cnip().to_vec())
-                            .unwrap_or_default();
-                        execute_cn_ip_refresh(
-                            RefreshTrigger::Manual,
+                            trigger,
                             force,
                             guard,
                             &settings.canto.work_dir,

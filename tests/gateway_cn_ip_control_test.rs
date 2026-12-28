@@ -176,6 +176,7 @@ async fn with_cn_ip_gateway<F, Fut>(
             cidr_count: loaded.cidrs.len(),
             updated_at_unix: loaded.updated_at_unix,
             downloaded_on_startup: loaded.downloaded_on_startup,
+            startup_note: loaded.startup_note.clone(),
             interval: cn_ip_interval,
         };
         (cfg, loaded.cidrs)

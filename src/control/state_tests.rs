@@ -15,6 +15,7 @@ fn make_handle() -> (GatewayControlHandle, mpsc::Receiver<GatewayCommand>) {
             cidr_count: 10,
             updated_at_unix: Some(1_767_225_600),
             downloaded_on_startup: true,
+            startup_note: None,
             interval: Some(Duration::from_secs(7 * 86_400)),
         },
     })

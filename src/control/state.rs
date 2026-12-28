@@ -15,9 +15,7 @@ use crate::control::protocol::{
 };
 use crate::control::schedule::RefreshSchedule;
 use crate::error::{CantoError, Result};
-use crate::network::{
-    cn_ip_content_hash, cn_ip_meta_path, read_cn_ip_file, read_cn_ip_meta, refresh_cn_ip,
-};
+use crate::network::{matched_cn_ip_source_url, read_cn_ip_file, refresh_cn_ip};
 use crate::time::{format_unix_utc, now_unix_secs};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,6 +194,7 @@ pub struct InitialCnIpStatusConfig {
     pub cidr_count: usize,
     pub updated_at_unix: Option<u64>,
     pub downloaded_on_startup: bool,
+    pub startup_note: Option<String>,
     pub interval: Option<Duration>,
 }
 
@@ -209,6 +208,7 @@ impl InitialCnIpStatusConfig {
             cidr_count: 0,
             updated_at_unix: None,
             downloaded_on_startup: false,
+            startup_note: None,
             interval: None,
         }
     }
@@ -275,7 +275,7 @@ impl GatewayControlHandle {
                 last_success_at: None,
                 last_applied_at: cfg.cn_ip.updated_at_unix.map(format_unix_utc),
                 last_outcome: None,
-                last_reason: None,
+                last_reason: cfg.cn_ip.startup_note,
                 consecutive_failures: sched.consecutive_failures(),
                 schedule_mode: sched.mode(),
                 next_refresh_at: sched.next_refresh_rfc3339(),
@@ -657,6 +657,11 @@ pub async fn execute_cn_ip_refresh<F, H>(
         on_before_commit,
     )
     .await;
+    if report.status.is_success() {
+        tracing::info!("{}", report.message);
+    } else {
+        tracing::warn!("{}", report.message);
+    }
     let record = CnIpRefreshOutcomeRecord {
         status: report.status,
         reason: report.message.clone(),
@@ -687,20 +692,15 @@ pub fn execute_cn_ip_sighup_reload<H>(
     let record = match read_cn_ip_file(work_dir) {
         Ok(Some(cidrs)) => {
             let next_count = cidrs.len();
-            let content_hash = cn_ip_content_hash(&cidrs);
+            let active_source_url = matched_cn_ip_source_url(work_dir, &cidrs);
             match on_apply(cidrs) {
-                Ok(true) => {
-                    let active_source_url = read_cn_ip_meta(&cn_ip_meta_path(work_dir))
-                        .filter(|m| m.content_hash == content_hash)
-                        .map(|m| m.source_url);
-                    CnIpRefreshOutcomeRecord {
-                        status: RefreshStatus::Applied,
-                        reason: format!("Reloaded {next_count} CN CIDRs from cn_ip.txt on SIGHUP"),
-                        cidr_count: next_count,
-                        active_source_url,
-                        update_active_source: true,
-                    }
-                }
+                Ok(true) => CnIpRefreshOutcomeRecord {
+                    status: RefreshStatus::Applied,
+                    reason: format!("Reloaded {next_count} CN CIDRs from cn_ip.txt on SIGHUP"),
+                    cidr_count: next_count,
+                    active_source_url,
+                    update_active_source: true,
+                },
                 Ok(false) => CnIpRefreshOutcomeRecord {
                     status: RefreshStatus::Unchanged,
                     reason: format!("cn_ip.txt unchanged ({next_count} CIDRs) on SIGHUP"),

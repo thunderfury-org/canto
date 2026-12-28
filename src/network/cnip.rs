@@ -40,6 +40,7 @@ pub struct LoadedCnIp {
     pub active_source_url: Option<String>,
     pub updated_at_unix: Option<u64>,
     pub downloaded_on_startup: bool,
+    pub startup_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +72,15 @@ pub fn write_cn_ip_meta(meta_path: &Path, meta: &CnIpMeta) -> Result<()> {
         formatted.push('\n');
     }
     atomic_write_file(meta_path, "json.next", formatted.as_bytes())
+}
+
+/// Returns the persisted `source_url` from `cn_ip.meta.json` only when its `content_hash`
+/// matches the canonical `cidrs` list (guards against manual edits / `SIGHUP` drift).
+pub fn matched_cn_ip_source_url(work_dir: &Path, cidrs: &[String]) -> Option<String> {
+    let content_hash = cn_ip_content_hash(cidrs);
+    read_cn_ip_meta(&cn_ip_meta_path(work_dir))
+        .filter(|m| m.content_hash == content_hash)
+        .map(|m| m.source_url)
 }
 
 pub fn validate_cn_ip_urls(urls: &[String]) -> Result<Vec<String>> {
@@ -218,6 +228,7 @@ pub async fn load_cn_ip(
                 active_source_url,
                 updated_at_unix,
                 downloaded_on_startup: false,
+                startup_note: None,
             });
         }
         Ok(None) => {}
@@ -242,12 +253,16 @@ pub async fn load_cn_ip(
     }
     let cidrs = report.applied_cidrs.unwrap_or_default();
     let content_hash = cn_ip_content_hash(&cidrs);
+    if report.message.contains("fallback after:") {
+        warn!("{}", report.message);
+    }
     Ok(LoadedCnIp {
         cidrs,
         content_hash,
         active_source_url: report.active_source_url,
         updated_at_unix: Some(now_unix_secs()),
         downloaded_on_startup: true,
+        startup_note: Some(report.message),
     })
 }
 
@@ -388,27 +403,28 @@ where
         {
             Ok(Ok(result)) => result,
             Ok(Err(err)) => {
-                let reason = format!("{url}: {err}");
-                warn!("CN IP candidate failed, trying next if available: {reason}");
-                failures.push(reason);
+                record_candidate_failure(&mut failures, url, err);
                 continue;
             }
             Err(_) => {
-                let reason = format!("{url}: timed out after {candidate_timeout:?}");
-                warn!("CN IP candidate failed, trying next if available: {reason}");
-                failures.push(reason);
+                record_candidate_failure(
+                    &mut failures,
+                    url,
+                    format!("timed out after {candidate_timeout:?}"),
+                );
                 continue;
             }
         };
 
         match fetched {
             ConditionalFetchResult::NotModified(validators) => {
-                if current_cidrs.is_none() {
-                    let reason = format!(
-                        "{url}: unexpected HTTP 304 Not Modified without a valid local cn_ip.txt"
-                    );
-                    warn!("CN IP candidate failed, trying next if available: {reason}");
-                    failures.push(reason);
+                if force || current_cidrs.is_none() {
+                    let detail = if force {
+                        "unexpected HTTP 304 Not Modified on forced request"
+                    } else {
+                        "unexpected HTTP 304 Not Modified without a valid local cn_ip.txt"
+                    };
+                    record_candidate_failure(&mut failures, url, detail);
                     continue;
                 }
                 // 304 never touches cn_ip.txt and only updates metadata when validators change.
@@ -441,17 +457,17 @@ where
             }
             ConditionalFetchResult::Modified { body, validators } => {
                 if body.len() > MAX_CN_IP_BYTES {
-                    let reason = format!("{url}: response exceeds {MAX_CN_IP_BYTES} bytes");
-                    warn!("CN IP candidate failed, trying next if available: {reason}");
-                    failures.push(reason);
+                    record_candidate_failure(
+                        &mut failures,
+                        url,
+                        format!("response exceeds {MAX_CN_IP_BYTES} bytes"),
+                    );
                     continue;
                 }
                 let cidrs = match parse_cn_ip_text(&body) {
                     Ok(cidrs) => cidrs,
                     Err(err) => {
-                        let reason = format!("{url}: {err}");
-                        warn!("CN IP candidate failed, trying next if available: {reason}");
-                        failures.push(reason);
+                        record_candidate_failure(&mut failures, url, err);
                         continue;
                     }
                 };
@@ -460,6 +476,7 @@ where
 
                 if current_cidrs == Some(cidrs.as_slice()) {
                     sync_cn_ip_meta_on_unchanged(
+                        work_dir,
                         &meta_path,
                         url,
                         &validators,
@@ -484,11 +501,14 @@ where
                 if let Err(err) = on_before_commit(&cidrs) {
                     return CnIpRefreshReport {
                         status: RefreshStatus::Failed,
-                        message: format!(
-                            "Failed to apply CN IP list from {url} to nftables: {err}; keeping current list and rules"
+                        message: with_fallback_summary(
+                            format!(
+                                "Failed to apply CN IP list from {url} to nftables: {err}; keeping current list and rules"
+                            ),
+                            &failures,
                         ),
                         cidr_count: current_count,
-                        active_source_url: Some(url.clone()),
+                        active_source_url: None,
                         updated_nft: false,
                         applied_cidrs: None,
                     };
@@ -587,7 +607,14 @@ fn build_cn_ip_condition(
     }
 }
 
+fn record_candidate_failure(failures: &mut Vec<String>, url: &str, detail: impl std::fmt::Display) {
+    let reason = format!("{url}: {detail}");
+    warn!("CN IP candidate failed, trying next if available: {reason}");
+    failures.push(reason);
+}
+
 fn sync_cn_ip_meta_on_unchanged(
+    work_dir: &Path,
     meta_path: &Path,
     url: &str,
     validators: &HttpValidators,
@@ -603,6 +630,19 @@ fn sync_cn_ip_meta_on_unchanged(
     });
     if matches_all {
         return;
+    }
+    // Avoid writing metadata pointing at an unpersisted in-memory list when a prior write failed.
+    if existing.is_none_or(|m| m.content_hash != content_hash) {
+        let disk_matches = read_cn_ip_file(work_dir)
+            .ok()
+            .flatten()
+            .is_some_and(|disk_cidrs| cn_ip_content_hash(&disk_cidrs) == content_hash);
+        if !disk_matches {
+            warn!(
+                "Skipping cn_ip.meta.json sync on unchanged refresh because on-disk cn_ip.txt differs from active list"
+            );
+            return;
+        }
     }
     let updated_at = existing
         .filter(|m| m.content_hash == content_hash)

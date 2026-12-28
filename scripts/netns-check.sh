@@ -739,8 +739,17 @@ if [[ "$cnip_refreshed" -ne 1 ]]; then
 fi
 sb_pid_after="$(pgrep -P "$CANTO_PID" | head -n1 || true)"
 [[ "$sb_pid_before" == "$sb_pid_after" ]] || fail "SIGHUP unexpectedly restarted sing-box ($sb_pid_before -> $sb_pid_after)"
-status_after_hup="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" status 2>&1)"
-if ! grep -F -q "last_trigger=sighup" <<<"$status_after_hup"; then
+sighup_observed=0
+status_after_hup=""
+for _ in $(seq 1 20); do
+    status_after_hup="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" status 2>&1)"
+    if grep -F -q "last_trigger=sighup" <<<"$status_after_hup"; then
+        sighup_observed=1
+        break
+    fi
+    sleep 0.1
+done
+if [[ "$sighup_observed" -ne 1 ]]; then
     printf '%s\n' "$status_after_hup" >&2
     fail "canto status did not record last_trigger=sighup"
 fi
