@@ -13,8 +13,10 @@ use crate::control::lifecycle::LifecycleOpGuard;
 use crate::control::logs::{LogRingBuffer, LogSource};
 use crate::control::protocol::{
     CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, GatewayLifecycleState,
-    GatewayStatusSnapshot, RefreshTrigger, RefreshTriggerResponse, SourceObservabilitySnapshot,
+    GatewayStatusSnapshot, RecoveryObservabilitySnapshot, RefreshTrigger, RefreshTriggerResponse,
+    SourceObservabilitySnapshot,
 };
+use crate::control::recovery::{RecoveryPolicy, RecoverySchedule};
 use crate::control::schedule::RefreshSchedule;
 use crate::control::singbox::{
     InitialSingBoxStatusConfig, PendingSingBoxSwitch, SingBoxInflightGuard,
@@ -142,6 +144,8 @@ impl RefreshSlotResponse for CnIpRefreshTriggerResponse {
 pub struct ControlInner {
     pub(crate) source_schedule: RefreshSchedule,
     pub(crate) cn_ip_schedule: RefreshSchedule,
+    pub(crate) recovery: RecoverySchedule,
+    pub(crate) lifecycle_free_notify: Arc<tokio::sync::Notify>,
     pub(crate) cn_ip_disabled_reason: Option<String>,
     pub(crate) snapshot: GatewayStatusSnapshot,
     pub(crate) source_inflight: Option<InflightEntry<RefreshTriggerResponse>>,
@@ -179,6 +183,7 @@ impl<R: RefreshSlotResponse> InflightGuard<R> {
         {
             *slot = None;
             *in_flight = false;
+            inner.lifecycle_free_notify.notify_waiters();
         }
     }
 }
@@ -362,6 +367,7 @@ impl GatewayControlHandle {
             gateway_pid: std::process::id(),
             started_at: now.clone(),
             sing_box_pid: None,
+            recovery: RecoveryObservabilitySnapshot::default(),
             source: SourceObservabilitySnapshot {
                 locator: cfg.locator.to_string(),
                 kind: cfg.locator.kind(),
@@ -386,6 +392,8 @@ impl GatewayControlHandle {
             inner: Arc::new(Mutex::new(ControlInner {
                 source_schedule,
                 cn_ip_schedule,
+                recovery: RecoverySchedule::new(RecoveryPolicy::default(), 0),
+                lifecycle_free_notify: Arc::new(tokio::sync::Notify::new()),
                 cn_ip_disabled_reason,
                 snapshot,
                 source_inflight: None,

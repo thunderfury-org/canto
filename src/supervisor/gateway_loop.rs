@@ -4,29 +4,28 @@ use std::time::Duration;
 use tokio::process::Child;
 use tokio::select;
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 use tracing::{info, warn};
 
 use crate::config::{
     GatewayConfig, HttpFetcher, NetworkSettings, RuntimeConfigEngine, StartupLoadSource,
-    extract_runtime_network_hints, load_gateway_config, save_gateway_config,
+    load_gateway_config, save_gateway_config,
 };
 use crate::control::{
-    ConfigChangeTier, GatewayActionResponse, GatewayCommand, GatewayControlHandle,
-    GatewayLifecycleState, InitialLifecycleConfig, InitialSingBoxStatusConfig, InitialStatusConfig,
-    LifecycleOpGuard, PendingRefreshReply, RefreshTrigger, execute_cn_ip_refresh,
-    execute_cn_ip_sighup_reload, execute_source_refresh, spawn_sing_box_update_staging,
+    ConfigChangeTier, DEFAULT_RECOVERY_BACKOFF_STEPS, DEFAULT_RECOVERY_STABILITY_WINDOW,
+    GatewayActionResponse, GatewayCommand, GatewayControlHandle, GatewayLifecycleState,
+    InitialLifecycleConfig, InitialStatusConfig, PendingRefreshReply, RecoveryMode, RecoveryPolicy,
+    RecoveryTrigger, RefreshTrigger, execute_cn_ip_refresh, execute_cn_ip_sighup_reload,
+    execute_source_refresh, spawn_sing_box_update_staging,
 };
 use crate::error::{CantoError, Result};
-use crate::network::{CN_IP_CANDIDATE_TIMEOUT, NetworkGuard, resolve_cn_ip_urls};
-use crate::singbox::{
-    GitHubReleaseClient, SingBoxBinaryPaths, bootstrap_if_missing, probe_version_label,
-    resolve_binary_paths,
-};
-use crate::supervisor::gateway_apply::{
-    build_cn_ip_config, build_initial_status_parts, wait_health_window,
-};
+use crate::network::{CN_IP_CANDIDATE_TIMEOUT, NetworkGuard};
+use crate::singbox::{GitHubReleaseClient, SingBoxBinaryPaths};
+use crate::supervisor::gateway_apply::{build_initial_status_parts, wait_health_window};
 use crate::supervisor::process::{DEFAULT_HEALTH_WINDOW, ProcessSupervisor};
+use crate::supervisor::recovery::{AutoAttemptSource, BootAction};
 use crate::supervisor::switch::{BinarySwitchPlan, SwitchOutcome, execute_binary_switch};
+use crate::time::now_unix_secs;
 
 /// Default health observation window for gateway start, restart, and Tier-2 config apply.
 pub const DEFAULT_START_HEALTH_WINDOW: Duration = Duration::from_secs(2);
@@ -39,6 +38,8 @@ pub struct GatewayRuntimeOptions {
     pub web_port: Option<u16>,
     pub start_health_window: Duration,
     pub binary_switch_health_window: Duration,
+    pub recovery_backoff_steps: Vec<Duration>,
+    pub recovery_stability_window: Duration,
 }
 
 impl GatewayRuntimeOptions {
@@ -50,6 +51,8 @@ impl GatewayRuntimeOptions {
             web_port: None,
             start_health_window: DEFAULT_START_HEALTH_WINDOW,
             binary_switch_health_window: DEFAULT_HEALTH_WINDOW,
+            recovery_backoff_steps: DEFAULT_RECOVERY_BACKOFF_STEPS.to_vec(),
+            recovery_stability_window: DEFAULT_RECOVERY_STABILITY_WINDOW,
         }
     }
 }
@@ -85,6 +88,7 @@ pub struct GatewayRuntime {
     cmd_rx: mpsc::Receiver<GatewayCommand>,
     pub(super) cnip_fetcher: HttpFetcher,
     pub(super) active_config: Option<GatewayConfig>,
+    boot_action: BootAction,
     initial_error: Option<String>,
 }
 
@@ -93,18 +97,43 @@ impl GatewayRuntime {
         fs::create_dir_all(&opts.work_dir)?;
         let cnip_fetcher = HttpFetcher::default().with_timeout(CN_IP_CANDIDATE_TIMEOUT);
 
-        let (active_config, lifecycle, last_error) = match load_gateway_config(&opts.work_dir) {
+        let (active_config, lifecycle, last_error, boot_action) = match load_gateway_config(
+            &opts.work_dir,
+        ) {
             Ok(Some(cfg)) => {
                 if !cfg.enabled {
                     if !opts.web_gateway_mode {
                         return Err(CantoError::Config(
-                            "gateway.json has enabled=false; set enabled=true or enable [web].gateway"
-                                .to_string(),
-                        ));
+                                "gateway.json has enabled=false; set enabled=true or enable [web].gateway"
+                                    .to_string(),
+                            ));
                     }
                     let _ = NetworkGuard::teardown_manual(&cfg.network);
+                    (
+                        Some(cfg),
+                        GatewayLifecycleState::Stopped,
+                        None,
+                        BootAction::StayStandby,
+                    )
+                } else if let Err(err) = cfg.validate_for_start() {
+                    if !opts.web_gateway_mode {
+                        return Err(err);
+                    }
+                    let _ = NetworkGuard::teardown_manual(&cfg.network);
+                    (
+                        Some(cfg),
+                        GatewayLifecycleState::Error,
+                        Some(err.to_string()),
+                        BootAction::StayStandby,
+                    )
+                } else {
+                    let action = if cfg.startup_delay_secs > 0 {
+                        BootAction::StartupDelay
+                    } else {
+                        BootAction::StartImmediately
+                    };
+                    (Some(cfg), GatewayLifecycleState::Stopped, None, action)
                 }
-                (Some(cfg), GatewayLifecycleState::Stopped, None)
             }
             Ok(None) => {
                 if !opts.web_gateway_mode {
@@ -114,14 +143,24 @@ impl GatewayRuntime {
                     )));
                 }
                 let _ = NetworkGuard::teardown_manual(&NetworkSettings::default());
-                (None, GatewayLifecycleState::Uninitialized, None)
+                (
+                    None,
+                    GatewayLifecycleState::Uninitialized,
+                    None,
+                    BootAction::StayStandby,
+                )
             }
             Err(err) => {
                 if !opts.web_gateway_mode {
                     return Err(err);
                 }
                 let _ = NetworkGuard::teardown_manual(&NetworkSettings::default());
-                (None, GatewayLifecycleState::Error, Some(err.to_string()))
+                (
+                    None,
+                    GatewayLifecycleState::Error,
+                    Some(err.to_string()),
+                    BootAction::StayStandby,
+                )
             }
         };
 
@@ -143,6 +182,25 @@ impl GatewayRuntime {
             },
         });
 
+        let initial_startup_delay_secs = active_config
+            .as_ref()
+            .map(|c| c.startup_delay_secs)
+            .unwrap_or(0);
+        handle.configure_recovery(
+            RecoveryPolicy {
+                backoff_steps: opts.recovery_backoff_steps.clone(),
+                stability_window: opts.recovery_stability_window,
+            },
+            initial_startup_delay_secs,
+        );
+        if boot_action == BootAction::StartupDelay {
+            handle.schedule_startup_delay(
+                initial_startup_delay_secs,
+                Instant::now(),
+                now_unix_secs(),
+            );
+        }
+
         Ok((
             Self {
                 opts,
@@ -150,6 +208,7 @@ impl GatewayRuntime {
                 cmd_rx,
                 cnip_fetcher,
                 active_config,
+                boot_action,
                 initial_error: last_error,
             },
             handle,
@@ -164,25 +223,31 @@ impl GatewayRuntime {
         let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
             .map_err(|e| CantoError::Process(format!("Failed to listen for SIGHUP: {e}")))?;
 
-        let mut phase = if let Some(cfg) = self.active_config.clone()
-            && cfg.enabled
-        {
-            match self.start_from_config(cfg).await {
-                Ok(running) => RuntimePhase::Running(Box::new(running)),
-                Err(err) => {
-                    if !self.opts.web_gateway_mode {
-                        return Err(err);
-                    }
-                    warn!("Gateway failed to start on boot; staying online in Error state: {err}");
-                    self.enter_error_state(err.to_string());
-                    RuntimePhase::Standby
+        let mut phase = match self.boot_action {
+            BootAction::StartImmediately => {
+                self.execute_automatic_start_attempt(
+                    AutoAttemptSource::BootInitial,
+                    #[cfg(unix)]
+                    &mut sigterm,
+                )
+                .await
+            }
+            BootAction::StartupDelay => {
+                info!(
+                    "Gateway cold-start delayed by {}s; keeping control socket online",
+                    self.active_config
+                        .as_ref()
+                        .map(|c| c.startup_delay_secs)
+                        .unwrap_or(0)
+                );
+                RuntimePhase::Standby
+            }
+            BootAction::StayStandby => {
+                if let Some(ref err) = self.initial_error {
+                    warn!("Gateway entered Error standby on boot: {err}");
                 }
+                RuntimePhase::Standby
             }
-        } else {
-            if let Some(ref err) = self.initial_error {
-                warn!("Gateway entered Error standby on boot: {err}");
-            }
-            RuntimePhase::Standby
         };
 
         loop {
@@ -209,18 +274,6 @@ impl GatewayRuntime {
         }
     }
 
-    pub(super) fn enter_error_state(&self, reason: String) {
-        let net = self
-            .active_config
-            .as_ref()
-            .map(|c| c.network.clone())
-            .unwrap_or_default();
-        let _ = NetworkGuard::teardown_manual(&net);
-        self.handle.set_sing_box_pid(None);
-        self.handle
-            .set_lifecycle_state(GatewayLifecycleState::Error, Some(reason), false);
-    }
-
     pub(super) fn action_response(
         &self,
         message: String,
@@ -244,50 +297,84 @@ impl GatewayRuntime {
         &mut self,
         #[cfg(unix)] sigterm: &mut tokio::signal::unix::Signal,
     ) -> RuntimePhase {
-        let cmd = {
+        let notify = self.handle.lifecycle_free_notify();
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let (recovery_deadline, wait_lifecycle_free) = self.handle.standby_recovery_wait();
+
+        enum StandbyEvent {
+            Shutdown,
+            Command(Option<GatewayCommand>),
+            RecoveryDue,
+            LifecycleSlotFreed,
+        }
+
+        let event = {
             #[cfg(unix)]
             {
                 select! {
-                    _ = tokio::signal::ctrl_c() => return RuntimePhase::Shutdown(Ok(())),
-                    _ = sigterm.recv() => return RuntimePhase::Shutdown(Ok(())),
-                    cmd = self.cmd_rx.recv() => cmd,
+                    _ = tokio::signal::ctrl_c() => StandbyEvent::Shutdown,
+                    _ = sigterm.recv() => StandbyEvent::Shutdown,
+                    cmd = self.cmd_rx.recv() => StandbyEvent::Command(cmd),
+                    _ = sleep_until_opt(recovery_deadline) => StandbyEvent::RecoveryDue,
+                    _ = async {
+                        if wait_lifecycle_free {
+                            notified.await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => StandbyEvent::LifecycleSlotFreed,
                 }
             }
             #[cfg(not(unix))]
             {
                 select! {
-                    _ = tokio::signal::ctrl_c() => return RuntimePhase::Shutdown(Ok(())),
-                    cmd = self.cmd_rx.recv() => cmd,
+                    _ = tokio::signal::ctrl_c() => StandbyEvent::Shutdown,
+                    cmd = self.cmd_rx.recv() => StandbyEvent::Command(cmd),
+                    _ = sleep_until_opt(recovery_deadline) => StandbyEvent::RecoveryDue,
+                    _ = async {
+                        if wait_lifecycle_free {
+                            notified.await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => StandbyEvent::LifecycleSlotFreed,
                 }
             }
         };
 
-        let Some(cmd) = cmd else {
-            return RuntimePhase::Shutdown(Ok(()));
+        let cmd = match event {
+            StandbyEvent::Shutdown => return RuntimePhase::Shutdown(Ok(())),
+            StandbyEvent::LifecycleSlotFreed => return RuntimePhase::Standby,
+            StandbyEvent::RecoveryDue => {
+                let source = match self.handle.recovery_mode() {
+                    RecoveryMode::StartupDelay => AutoAttemptSource::StartupDelay,
+                    RecoveryMode::BackoffRetry => AutoAttemptSource::BackoffRetry,
+                    RecoveryMode::Idle => return RuntimePhase::Standby,
+                };
+                return self
+                    .execute_automatic_start_attempt(
+                        source,
+                        #[cfg(unix)]
+                        sigterm,
+                    )
+                    .await;
+            }
+            StandbyEvent::Command(Some(cmd)) => cmd,
+            StandbyEvent::Command(None) => return RuntimePhase::Shutdown(Ok(())),
         };
 
         match cmd {
-            GatewayCommand::StartGateway { guard } => self.handle_start_gateway(guard).await,
-            GatewayCommand::StopGateway { guard } => {
-                if let Some(mut cfg) = self.active_config.clone() {
-                    cfg.enabled = false;
-                    if let Err(err) = save_gateway_config(&self.opts.work_dir, &cfg) {
-                        guard.complete(Err(err));
-                        return RuntimePhase::Standby;
-                    }
-                    self.publish_standby_observability(Some(&cfg));
-                    self.active_config = Some(cfg);
-                    self.handle
-                        .set_lifecycle_state(GatewayLifecycleState::Stopped, None, false);
-                }
-                guard.complete(Ok(self.action_response(
-                    "Gateway is already stopped".to_string(),
-                    false,
-                    false,
-                    None,
-                )));
-                RuntimePhase::Standby
+            GatewayCommand::StartGateway { guard } => {
+                self.handle_start_gateway(
+                    guard,
+                    #[cfg(unix)]
+                    sigterm,
+                )
+                .await
             }
+            GatewayCommand::StopGateway { guard } => self.handle_stop_gateway_standby(guard).await,
             GatewayCommand::RestartSingBox { guard } => {
                 guard.complete(Err(CantoError::Conflict(
                     "gateway is not running; start the gateway first".to_string(),
@@ -336,179 +423,6 @@ impl GatewayRuntime {
         }
     }
 
-    async fn handle_start_gateway(&mut self, guard: LifecycleOpGuard) -> RuntimePhase {
-        let cfg = match load_gateway_config(&self.opts.work_dir) {
-            Ok(Some(c)) => c,
-            Ok(None) => {
-                guard.complete(Err(CantoError::Config(
-                    "gateway.json not found; save gateway configuration before starting"
-                        .to_string(),
-                )));
-                return RuntimePhase::Standby;
-            }
-            Err(err) => {
-                self.enter_error_state(err.to_string());
-                guard.complete(Err(err));
-                return RuntimePhase::Standby;
-            }
-        };
-
-        match self.start_from_config(cfg.clone()).await {
-            Ok(mut running) => {
-                running.config.enabled = true;
-                if let Err(err) = save_gateway_config(&self.opts.work_dir, &running.config) {
-                    ProcessSupervisor::terminate_child(&mut running.child).await;
-                    drop(running.network_guard);
-                    self.enter_error_state(err.to_string());
-                    guard.complete(Err(err));
-                    return RuntimePhase::Standby;
-                }
-                self.active_config = Some(running.config.clone());
-                let pid = running.child.id();
-                guard.complete(Ok(GatewayActionResponse {
-                    lifecycle: GatewayLifecycleState::Running,
-                    message: "Gateway started".to_string(),
-                    sing_box_pid: pid,
-                    network_capture_active: running.apply_network,
-                    restarted_sing_box: true,
-                    updated_nft: running.apply_network,
-                    config_tier: None,
-                }));
-                RuntimePhase::Running(Box::new(running))
-            }
-            Err(err) => {
-                self.active_config = Some(cfg);
-                self.enter_error_state(err.to_string());
-                guard.complete(Err(err));
-                RuntimePhase::Standby
-            }
-        }
-    }
-
-    async fn start_from_config(&self, config: GatewayConfig) -> Result<RunningState> {
-        config.validate_for_start()?;
-        let apply_network = config.network.should_apply_capture(self.opts.no_network)?;
-        let binary_paths = resolve_binary_paths(&config.singbox.binary, &self.opts.work_dir);
-
-        if config.singbox.update.auto_download {
-            let gh_client =
-                GitHubReleaseClient::new(config.singbox.update.api_base_url.as_deref())?;
-            let update_cfg = config.singbox.update.clone();
-            if let Some(boot) =
-                bootstrap_if_missing(&binary_paths, &update_cfg, &self.opts.work_dir, &gh_client)
-                    .await?
-            {
-                info!(
-                    "Bootstrapped sing-box binary {} at {}",
-                    boot.current_version,
-                    boot.binary_path.display()
-                );
-            }
-        }
-
-        let supervisor = ProcessSupervisor::new(
-            config.singbox.binary.clone(),
-            config.singbox.config_path.clone(),
-            self.opts.work_dir.clone(),
-        )
-        .with_health_window(self.opts.binary_switch_health_window)
-        .with_log_buffer(self.handle.log_buffer());
-        let probe = supervisor.verify_binary()?;
-        let installed_ver = Some(probe_version_label(&probe));
-
-        let config_engine = RuntimeConfigEngine::from_gateway_config(&self.opts.work_dir, &config)?;
-        let initial_report = config_engine.prepare_initial_detailed().await?;
-        let initial_hints = extract_runtime_network_hints(&initial_report.overlayed);
-
-        let network_guard = if apply_network {
-            Some(
-                NetworkGuard::start_with_web_port(
-                    config.network.clone(),
-                    &self.opts.work_dir,
-                    initial_hints,
-                    self.opts.web_port,
-                    &self.cnip_fetcher,
-                )
-                .await?,
-            )
-        } else {
-            info!("Network rules disabled (pure proxy mode)");
-            None
-        };
-
-        let cnip_enabled = apply_network && config.network.bypass_cn;
-        let resolved_cn_ip_urls = if cnip_enabled {
-            resolve_cn_ip_urls(&config.network.cn_ip_urls)?
-        } else {
-            config.network.cn_ip_urls.clone()
-        };
-        let source_interval = (config_engine.is_url_source()
-            && config.singbox.refresh_interval_secs > 0)
-            .then(|| Duration::from_secs(config.singbox.refresh_interval_secs));
-        let cnip_interval = (cnip_enabled && config.network.cn_ip_refresh_interval_secs > 0)
-            .then(|| Duration::from_secs(config.network.cn_ip_refresh_interval_secs));
-        let cn_ip_cfg = build_cn_ip_config(
-            cnip_enabled,
-            apply_network,
-            self.opts.no_network,
-            resolved_cn_ip_urls.clone(),
-            network_guard.as_ref().and_then(NetworkGuard::initial_cnip),
-            cnip_interval,
-        );
-        let sing_box_cfg = InitialSingBoxStatusConfig::from_local(
-            &binary_paths,
-            &config.singbox.update,
-            &self.opts.work_dir,
-            installed_ver,
-        );
-
-        let mut child = supervisor.spawn_child().await?;
-        self.handle.reconfigure_source_observability(
-            config_engine.locator(),
-            source_interval,
-            initial_report.load_source,
-            initial_report.fallback_error,
-            true,
-        );
-        self.handle.reconfigure_cn_ip_observability(cn_ip_cfg);
-        self.handle.replace_sing_box_observability(sing_box_cfg);
-        self.handle
-            .set_clash_api_ui_url(config.clash_api_ui_url.clone());
-        self.handle.set_sing_box_pid(child.id());
-        self.handle
-            .set_lifecycle_state(GatewayLifecycleState::Running, None, apply_network);
-
-        if let Err(err) = wait_health_window(&mut child, self.opts.start_health_window).await {
-            ProcessSupervisor::terminate_child(&mut child).await;
-            drop(network_guard);
-            self.publish_standby_observability(Some(&config));
-            self.handle.set_sing_box_pid(None);
-            self.handle.set_lifecycle_state(
-                GatewayLifecycleState::Error,
-                Some(err.to_string()),
-                false,
-            );
-            return Err(err);
-        }
-
-        let (staging_shutdown_tx, staging_shutdown_rx) = watch::channel(false);
-        Ok(RunningState {
-            config,
-            supervisor,
-            binary_paths,
-            config_engine,
-            network_guard,
-            apply_network,
-            cnip_enabled,
-            resolved_cn_ip_urls,
-            child,
-            pending_refresh_reply: None,
-            active_staging_task: None,
-            staging_shutdown_tx,
-            staging_shutdown_rx,
-        })
-    }
-
     async fn step_running(
         &mut self,
         mut state: RunningState,
@@ -517,6 +431,7 @@ impl GatewayRuntime {
     ) -> RuntimePhase {
         let source_deadline = self.handle.next_source_deadline();
         let cnip_deadline = self.handle.next_cn_ip_deadline();
+        let stability_deadline = self.handle.next_recovery_stability_deadline();
 
         enum Event {
             ChildExited(std::io::Result<std::process::ExitStatus>),
@@ -525,6 +440,7 @@ impl GatewayRuntime {
             Command(GatewayCommand),
             SourceDue,
             CnIpDue,
+            StabilityReached,
         }
 
         let event = {
@@ -538,6 +454,7 @@ impl GatewayRuntime {
                     cmd = recv_cmd_or_pending(&mut self.cmd_rx) => Event::Command(cmd),
                     _ = sleep_until_opt(source_deadline) => Event::SourceDue,
                     _ = sleep_until_opt(cnip_deadline) => Event::CnIpDue,
+                    _ = sleep_until_opt(stability_deadline) => Event::StabilityReached,
                 }
             }
             #[cfg(not(unix))]
@@ -548,6 +465,7 @@ impl GatewayRuntime {
                     cmd = recv_cmd_or_pending(&mut self.cmd_rx) => Event::Command(cmd),
                     _ = sleep_until_opt(source_deadline) => Event::SourceDue,
                     _ = sleep_until_opt(cnip_deadline) => Event::CnIpDue,
+                    _ = sleep_until_opt(stability_deadline) => Event::StabilityReached,
                 }
             }
         };
@@ -560,6 +478,10 @@ impl GatewayRuntime {
                 drop(state.network_guard);
                 RuntimePhase::Shutdown(Ok(()))
             }
+            Event::StabilityReached => {
+                self.handle.mark_recovery_stable();
+                RuntimePhase::Running(Box::new(state))
+            }
             Event::ChildExited(status) => {
                 cleanup_running_tasks(&mut state).await;
                 drop(state.network_guard);
@@ -567,16 +489,20 @@ impl GatewayRuntime {
                 match ProcessSupervisor::map_exit_status(status) {
                     Ok(()) if !self.opts.web_gateway_mode => RuntimePhase::Shutdown(Ok(())),
                     Ok(()) => {
-                        self.handle.set_lifecycle_state(
-                            GatewayLifecycleState::Stopped,
-                            None,
+                        self.enter_recoverable_error(
+                            "sing-box exited unexpectedly with code 0".to_string(),
+                            RecoveryTrigger::ChildExit,
                             false,
                         );
                         RuntimePhase::Standby
                     }
                     Err(err) if !self.opts.web_gateway_mode => RuntimePhase::Shutdown(Err(err)),
                     Err(err) => {
-                        self.enter_error_state(err.to_string());
+                        self.enter_recoverable_error(
+                            err.to_string(),
+                            RecoveryTrigger::ChildExit,
+                            false,
+                        );
                         RuntimePhase::Standby
                     }
                 }
@@ -675,6 +601,7 @@ impl GatewayRuntime {
                 drop(state.network_guard);
                 state.config.enabled = false;
                 self.handle.set_sing_box_pid(None);
+                self.handle.cancel_recovery();
                 self.publish_standby_observability(Some(&state.config));
                 if let Err(err) = save_gateway_config(&self.opts.work_dir, &state.config) {
                     self.active_config = Some(state.config);
@@ -704,7 +631,15 @@ impl GatewayRuntime {
                             ProcessSupervisor::terminate_child(&mut next_child).await;
                             cleanup_running_tasks(&mut state).await;
                             drop(state.network_guard);
-                            self.enter_error_state(err.to_string());
+                            if self.opts.web_gateway_mode {
+                                self.enter_recoverable_error(
+                                    err.to_string(),
+                                    RecoveryTrigger::RuntimeFailure,
+                                    false,
+                                );
+                            } else {
+                                self.enter_error_state(err.to_string());
+                            }
                             guard.complete(Err(err));
                             return RuntimePhase::Standby;
                         }
@@ -724,7 +659,15 @@ impl GatewayRuntime {
                     Err(err) => {
                         cleanup_running_tasks(&mut state).await;
                         drop(state.network_guard);
-                        self.enter_error_state(err.to_string());
+                        if self.opts.web_gateway_mode {
+                            self.enter_recoverable_error(
+                                err.to_string(),
+                                RecoveryTrigger::RuntimeFailure,
+                                false,
+                            );
+                        } else {
+                            self.enter_error_state(err.to_string());
+                        }
                         guard.complete(Err(err));
                         RuntimePhase::Standby
                     }
@@ -876,7 +819,11 @@ impl GatewayRuntime {
                 if !self.opts.web_gateway_mode {
                     return RuntimePhase::Shutdown(Err(err));
                 }
-                self.enter_error_state(err.to_string());
+                self.enter_recoverable_error(
+                    err.to_string(),
+                    RecoveryTrigger::RuntimeFailure,
+                    false,
+                );
                 RuntimePhase::Standby
             }
         }
@@ -919,7 +866,11 @@ impl GatewayRuntime {
                 if !self.opts.web_gateway_mode {
                     return RuntimePhase::Shutdown(Err(err));
                 }
-                self.enter_error_state(err.to_string());
+                self.enter_recoverable_error(
+                    err.to_string(),
+                    RecoveryTrigger::RuntimeFailure,
+                    false,
+                );
                 RuntimePhase::Standby
             }
         }

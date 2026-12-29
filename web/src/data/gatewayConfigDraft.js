@@ -2,6 +2,7 @@
 // for managed gateway configuration (work_dir/gateway.json).
 
 export const MIN_ADMIN_PASSWORD_LEN = 8;
+export const MAX_STARTUP_DELAY_SECS = 3600;
 
 const DEFAULT_FWMARK = 0x67891;
 const DEFAULT_ROUTING_MARK = 0x67890;
@@ -9,6 +10,7 @@ const DEFAULT_ROUTING_MARK = 0x67890;
 export function createDefaultGatewayDraft() {
   return {
     enabled: false,
+    startupDelaySecs: 0,
     clashApiUiUrl: '',
     singbox: {
       binary: 'sing-box',
@@ -169,6 +171,7 @@ export function configToDraft(apiConfig) {
 
   return {
     enabled: Boolean(apiConfig.enabled),
+    startupDelaySecs: Number(apiConfig.startupDelaySecs ?? base.startupDelaySecs),
     clashApiUiUrl: String(apiConfig.clashApiUiUrl ?? ''),
     singbox: {
       binary: String(sb.binary ?? base.singbox.binary),
@@ -289,6 +292,7 @@ export function draftToApiConfig(draft) {
 
   const out = {
     enabled: Boolean(draft?.enabled),
+    startupDelaySecs: Math.max(0, Number(draft?.startupDelaySecs) || 0),
     singbox,
     network,
   };
@@ -302,6 +306,9 @@ export function isGatewayDraftDirty(draft, saved) {
   const dNet = draft.network || {};
   const sNet = saved.network || {};
   if (
+    (Boolean(validateStartupDelaySecs(draft.startupDelaySecs)) &&
+      String(draft.startupDelaySecs ?? '').trim() !==
+        String(saved.startupDelaySecs ?? '').trim()) ||
     (parseMarkU32(dNet.fwmark) === null &&
       String(dNet.fwmark ?? '').trim() !== String(sNet.fwmark ?? '').trim()) ||
     (parseMarkU32(dNet.routingMark) === null &&
@@ -405,12 +412,26 @@ function validateNonNegativeInt(value, label) {
   return '';
 }
 
+export function validateStartupDelaySecs(value) {
+  if (value === '' || value === null || value === undefined || String(value).trim() === '') {
+    return `冷启动延迟需为 0–${MAX_STARTUP_DELAY_SECS} 之间的整数`;
+  }
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < 0 || num > MAX_STARTUP_DELAY_SECS) {
+    return `冷启动延迟需为 0–${MAX_STARTUP_DELAY_SECS} 之间的整数`;
+  }
+  return '';
+}
+
 export function validateGatewayDraft(draft, { requireSource = false } = {}) {
   /** @type {Record<string, string>} */
   const errors = {};
   const sb = draft?.singbox || {};
   const upd = sb.update || {};
   const net = draft?.network || {};
+
+  const delayErr = validateStartupDelaySecs(draft?.startupDelaySecs);
+  if (delayErr) errors.startupDelaySecs = delayErr;
 
   if (!String(sb.binary ?? '').trim()) errors.binary = '请填写 sing-box 二进制路径';
   if (!String(sb.configPath ?? '').trim()) errors.configPath = '请填写运行时配置输出路径';
@@ -642,6 +663,7 @@ export function buildGatewayConfigConfirmOptions(impact) {
 }
 
 export const ADVANCED_GATEWAY_FIELD_IDS = {
+  startupDelaySecs: 'gw-startup-delay-secs',
   mixedPort: 'gw-mixed-port',
   tproxyPort: 'gw-tproxy-port',
   dnsPort: 'gw-dns-port',

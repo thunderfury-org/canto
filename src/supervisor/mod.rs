@@ -1,6 +1,7 @@
 pub mod gateway_apply;
 pub mod gateway_loop;
 pub mod process;
+pub(crate) mod recovery;
 pub mod switch;
 
 pub use gateway_loop::{DEFAULT_START_HEALTH_WINDOW, GatewayRuntime, GatewayRuntimeOptions};

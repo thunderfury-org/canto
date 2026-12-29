@@ -238,3 +238,44 @@ export function summarizeWizardCaptureIntent(network) {
   const bypass = net.bypassCn ? '绕过大陆 IP' : '不绕过大陆 IP';
   return `启用（${scopes.join('/')} · ${protos.join('/')} · ${bypass}）`;
 }
+
+const RECOVERY_TRIGGERS = {
+  startup_delay: '冷启动延迟',
+  boot_failure: '冷启动失败',
+  child_exit: '进程异常退出',
+  runtime_failure: '运行期切换失败',
+};
+
+export function formatRecoveryTrigger(trigger) {
+  if (!trigger) return '暂无';
+  return RECOVERY_TRIGGERS[trigger] || String(trigger);
+}
+
+export function formatCountdownCompact(targetTimestamp, nowMs = Date.now()) {
+  if (!targetTimestamp) return '';
+  const targetMs = Date.parse(targetTimestamp);
+  if (Number.isNaN(targetMs)) return '';
+  const remainingSecs = Math.max(0, Math.ceil((targetMs - nowMs) / 1000));
+  return formatDurationCompact(remainingSecs);
+}
+
+export function summarizeRecoveryState(status, nowMs = Date.now()) {
+  const rec = status?.recovery || {};
+  const mode = rec.mode === 'startup_delay' || rec.mode === 'backoff_retry' ? rec.mode : 'idle';
+  const active = mode !== 'idle';
+  return {
+    mode,
+    active,
+    isStartupDelay: mode === 'startup_delay',
+    isBackoffRetry: mode === 'backoff_retry',
+    inFlight: Boolean(rec.inFlight),
+    startupDelaySecs: Number(rec.startupDelaySecs) || 0,
+    consecutiveFailures: Number(rec.consecutiveFailures) || 0,
+    lastAttemptLabel: formatGatewayTimestamp(rec.lastAttemptAt),
+    nextAttemptLabel: formatGatewayTimestamp(rec.nextAttemptAt),
+    countdownLabel: active ? formatCountdownCompact(rec.nextAttemptAt, nowMs) : '',
+    triggerLabel: formatRecoveryTrigger(rec.lastTrigger),
+    pollIntervalMs: active ? 3000 : 10000,
+    clockIntervalMs: active ? 1000 : 15000,
+  };
+}

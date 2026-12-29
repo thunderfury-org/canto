@@ -6,7 +6,7 @@ use crate::config::{
     read_runtime_json, read_source_cache_meta, require_gateway_config, source_cache_meta_path,
 };
 use crate::control::{
-    ControlClient, GatewayLifecycleState, GatewayStatusSnapshot, RefreshTrigger,
+    ControlClient, GatewayLifecycleState, GatewayStatusSnapshot, RecoveryTrigger, RefreshTrigger,
     control_socket_path,
 };
 use crate::error::Result;
@@ -173,6 +173,7 @@ fn log_gateway_diagnostics(
             .unwrap_or("none")
     );
     info!("capture: tproxy");
+    info!("startup_delay_secs: {}", gateway.startup_delay_secs);
     info!("bypass_cn: {}", gateway.network.bypass_cn);
     info!(
         "cn_ip_refresh_interval_secs: {}",
@@ -245,6 +246,22 @@ fn format_live_gateway_line(snapshot: &GatewayStatusSnapshot) -> String {
     )
 }
 
+fn format_live_recovery_line(snapshot: &GatewayStatusSnapshot) -> String {
+    let rec = &snapshot.recovery;
+    format!(
+        "gateway recovery: mode={}, startup_delay_secs={}, in_flight={}, consecutive_failures={}, last_attempt={}, next_attempt={}, last_trigger={}",
+        rec.mode.as_str(),
+        rec.startup_delay_secs,
+        rec.in_flight,
+        rec.consecutive_failures,
+        rec.last_attempt_at.as_deref().unwrap_or("none"),
+        rec.next_attempt_at.as_deref().unwrap_or("none"),
+        rec.last_trigger
+            .map(RecoveryTrigger::as_str)
+            .unwrap_or("none"),
+    )
+}
+
 fn log_live_gateway_status(snapshot: &GatewayStatusSnapshot) {
     info!("{}", format_live_gateway_line(snapshot));
     if let Some(ref err) = snapshot.last_error {
@@ -257,6 +274,7 @@ fn log_live_gateway_status(snapshot: &GatewayStatusSnapshot) {
             .map(|p| p.to_string())
             .unwrap_or_else(|| "none".to_string())
     );
+    info!("{}", format_live_recovery_line(snapshot));
     let src = &snapshot.source;
     info!(
         "sing-box source: {} (kind={}, startup={})",
@@ -427,5 +445,34 @@ mod tests {
             );
             assert_eq!(snapshot.last_error.as_deref(), last_error);
         }
+    }
+
+    #[test]
+    fn test_format_live_recovery_line_idle_startup_delay_and_backoff_retry() {
+        let mut snap = snapshot_for_lifecycle(GatewayLifecycleState::Running, None);
+        assert_eq!(
+            format_live_recovery_line(&snap),
+            "gateway recovery: mode=idle, startup_delay_secs=0, in_flight=false, consecutive_failures=0, last_attempt=none, next_attempt=none, last_trigger=none"
+        );
+
+        snap.recovery.mode = crate::control::RecoveryMode::StartupDelay;
+        snap.recovery.startup_delay_secs = 30;
+        snap.recovery.next_attempt_at = Some("2026-12-29T12:00:30Z".to_string());
+        snap.recovery.last_trigger = Some(RecoveryTrigger::StartupDelay);
+        assert_eq!(
+            format_live_recovery_line(&snap),
+            "gateway recovery: mode=startup_delay, startup_delay_secs=30, in_flight=false, consecutive_failures=0, last_attempt=none, next_attempt=2026-12-29T12:00:30Z, last_trigger=startup_delay"
+        );
+
+        snap.recovery.mode = crate::control::RecoveryMode::BackoffRetry;
+        snap.recovery.in_flight = true;
+        snap.recovery.consecutive_failures = 3;
+        snap.recovery.last_attempt_at = Some("2026-12-29T12:01:00Z".to_string());
+        snap.recovery.next_attempt_at = Some("2026-12-29T12:01:30Z".to_string());
+        snap.recovery.last_trigger = Some(RecoveryTrigger::ChildExit);
+        assert_eq!(
+            format_live_recovery_line(&snap),
+            "gateway recovery: mode=backoff_retry, startup_delay_secs=30, in_flight=true, consecutive_failures=3, last_attempt=2026-12-29T12:01:00Z, next_attempt=2026-12-29T12:01:30Z, last_trigger=child_exit"
+        );
     }
 }

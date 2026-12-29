@@ -214,6 +214,60 @@ pub struct CnIpRefreshTriggerResponse {
     pub active_source_url: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryMode {
+    #[default]
+    Idle,
+    StartupDelay,
+    BackoffRetry,
+}
+
+impl RecoveryMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::StartupDelay => "startup_delay",
+            Self::BackoffRetry => "backoff_retry",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryTrigger {
+    StartupDelay,
+    BootFailure,
+    ChildExit,
+    RuntimeFailure,
+}
+
+impl RecoveryTrigger {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::StartupDelay => "startup_delay",
+            Self::BootFailure => "boot_failure",
+            Self::ChildExit => "child_exit",
+            Self::RuntimeFailure => "runtime_failure",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecoveryObservabilitySnapshot {
+    pub mode: RecoveryMode,
+    pub startup_delay_secs: u64,
+    pub in_flight: bool,
+    pub consecutive_failures: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_attempt_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_attempt_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_trigger: Option<RecoveryTrigger>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayStatusSnapshot {
     pub running: bool,
@@ -226,6 +280,8 @@ pub struct GatewayStatusSnapshot {
     pub gateway_pid: u32,
     pub started_at: String,
     pub sing_box_pid: Option<u32>,
+    #[serde(default)]
+    pub recovery: RecoveryObservabilitySnapshot,
     pub source: SourceObservabilitySnapshot,
     pub cn_ip: CnIpObservabilitySnapshot,
     pub sing_box: SingBoxObservabilitySnapshot,

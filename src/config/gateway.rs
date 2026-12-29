@@ -10,6 +10,7 @@ use crate::error::{CantoError, Result};
 
 pub const GATEWAY_CONFIG_FILE: &str = "gateway.json";
 const GATEWAY_CONFIG_TMP_FILE: &str = ".gateway.json.next";
+pub const MAX_STARTUP_DELAY_SECS: u64 = 3600;
 
 pub fn gateway_config_path(work_dir: &Path) -> PathBuf {
     work_dir.join(GATEWAY_CONFIG_FILE)
@@ -19,6 +20,8 @@ pub fn gateway_config_path(work_dir: &Path) -> PathBuf {
 #[serde(default)]
 pub struct GatewayConfig {
     pub enabled: bool,
+    #[serde(default)]
+    pub startup_delay_secs: u64,
     pub singbox: SingBoxSettings,
     pub network: NetworkSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -29,6 +32,7 @@ impl GatewayConfig {
     pub fn default_for_work_dir(work_dir: &Path) -> Self {
         Self {
             enabled: false,
+            startup_delay_secs: 0,
             singbox: SingBoxSettings {
                 source: String::new(),
                 config_path: work_dir.join("config.json"),
@@ -40,6 +44,11 @@ impl GatewayConfig {
     }
 
     pub fn validate_structure(&self) -> Result<()> {
+        if self.startup_delay_secs > MAX_STARTUP_DELAY_SECS {
+            return Err(CantoError::Config(format!(
+                "startup_delay_secs in gateway.json must be between 0 and {MAX_STARTUP_DELAY_SECS}"
+            )));
+        }
         if self.singbox.binary.as_os_str().is_empty() {
             return Err(CantoError::Config(
                 "singbox.binary in gateway.json must not be empty".to_string(),
@@ -197,6 +206,31 @@ mod tests {
         cfg.network.fwmark = cfg.network.routing_mark;
         assert!(save_gateway_config(&dir, &cfg).is_err());
         assert!(!gateway_config_path(&dir).exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_gateway_config_startup_delay_secs_default_roundtrip_and_bounds() {
+        let dir = temp_dir("startup_delay");
+
+        let minimal_json = r#"{"enabled": true}"#;
+        let parsed: GatewayConfig = serde_json::from_str(minimal_json).unwrap();
+        assert_eq!(parsed.startup_delay_secs, 0);
+        parsed.validate_structure().unwrap();
+
+        let mut cfg = GatewayConfig::default_for_work_dir(&dir);
+        assert_eq!(cfg.startup_delay_secs, 0);
+        cfg.startup_delay_secs = MAX_STARTUP_DELAY_SECS;
+        cfg.validate_structure().unwrap();
+        save_gateway_config(&dir, &cfg).unwrap();
+        let loaded = load_gateway_config(&dir).unwrap().unwrap();
+        assert_eq!(loaded.startup_delay_secs, MAX_STARTUP_DELAY_SECS);
+
+        cfg.startup_delay_secs = MAX_STARTUP_DELAY_SECS + 1;
+        let err = cfg.validate_structure().unwrap_err().to_string();
+        assert!(err.contains("startup_delay_secs"), "{err}");
+        assert!(err.contains("3600"), "{err}");
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -366,6 +366,28 @@
       {#if advancedOpen}
         <div id="gw-advanced-panel" class="px-5 pb-5 pt-4 border-t border-slate-200 space-y-5">
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <label for="gw-startup-delay-secs" class="block space-y-1">
+              <span class="text-xs font-medium text-slate-700">冷启动延迟（秒）</span>
+              <input
+                id="gw-startup-delay-secs"
+                name="startupDelaySecs"
+                type="number"
+                min="0"
+                max="3600"
+                step="1"
+                bind:value={gatewayStore.gatewayConfigDraft.startupDelaySecs}
+                class="field w-full rounded px-3 py-2 text-xs font-mono tabular-nums text-slate-900"
+              />
+              {#if fieldErrors.startupDelaySecs}
+                <span class="block text-xs text-rose-700">{fieldErrors.startupDelaySecs}</span>
+              {/if}
+              <span class="block text-[11px] text-slate-500">
+                0–3600 秒，仅冷启动生效，不重启 sing-box。
+              </span>
+            </label>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <label for="gw-mixed-port" class="block space-y-1">
               <span class="text-xs font-medium text-slate-700">mixed_port</span>
               <input

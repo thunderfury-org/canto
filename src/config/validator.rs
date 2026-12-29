@@ -73,9 +73,9 @@ impl ConfigValidator for SingBoxValidator {
         let binary = self.effective_binary();
         info!("Validating sing-box configuration syntax: {config_arg}");
 
-        let output = std::process::Command::new(&binary)
-            .args(["check", "-c", config_arg])
-            .output()
+        let mut cmd = std::process::Command::new(&binary);
+        cmd.args(["check", "-c", config_arg]);
+        let output = crate::singbox::run_command_output_retry_busy(&mut cmd)
             .map_err(|e| CantoError::Process(format!("Failed to invoke sing-box check: {e}")))?;
 
         if output.status.success() {

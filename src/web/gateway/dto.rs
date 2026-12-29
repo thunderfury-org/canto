@@ -7,9 +7,10 @@ use crate::config::{
 };
 use crate::control::{
     CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, ConfigChangeTier, GatewayActionResponse,
-    GatewayLifecycleState, GatewayStatusSnapshot, RefreshTrigger, RefreshTriggerResponse,
-    ScheduleMode, SingBoxObservabilitySnapshot, SingBoxOperation, SingBoxUpdateResponse,
-    SingBoxUpdateStatus, SourceObservabilitySnapshot,
+    GatewayLifecycleState, GatewayStatusSnapshot, RecoveryMode, RecoveryObservabilitySnapshot,
+    RecoveryTrigger, RefreshTrigger, RefreshTriggerResponse, ScheduleMode,
+    SingBoxObservabilitySnapshot, SingBoxOperation, SingBoxUpdateResponse, SingBoxUpdateStatus,
+    SourceObservabilitySnapshot,
 };
 use crate::network::{DiagnosticWarning, GatewayDiagnosticsSnapshot};
 use crate::singbox::SingBoxCheckReport;
@@ -25,6 +26,8 @@ pub struct GatewayHttpStatusResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sing_box_pid: Option<u32>,
     pub network_capture_active: bool,
+    #[serde(default)]
+    pub recovery: RecoveryObservabilityDto,
     pub source: SourceObservabilityDto,
     pub cn_ip: CnIpObservabilityDto,
     pub sing_box: SingBoxObservabilityDto,
@@ -45,11 +48,41 @@ impl GatewayHttpStatusResponse {
             started_at: snap.started_at,
             sing_box_pid: snap.sing_box_pid,
             network_capture_active: snap.network_capture_active,
+            recovery: snap.recovery.into(),
             source: snap.source.into(),
             cn_ip: snap.cn_ip.into(),
             sing_box: snap.sing_box.into(),
             diagnostics,
             clash_api_ui_url: snap.clash_api_ui_url,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RecoveryObservabilityDto {
+    pub mode: RecoveryMode,
+    pub startup_delay_secs: u64,
+    pub in_flight: bool,
+    pub consecutive_failures: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_attempt_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_attempt_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_trigger: Option<RecoveryTrigger>,
+}
+
+impl From<RecoveryObservabilitySnapshot> for RecoveryObservabilityDto {
+    fn from(s: RecoveryObservabilitySnapshot) -> Self {
+        Self {
+            mode: s.mode,
+            startup_delay_secs: s.startup_delay_secs,
+            in_flight: s.in_flight,
+            consecutive_failures: s.consecutive_failures,
+            last_attempt_at: s.last_attempt_at,
+            next_attempt_at: s.next_attempt_at,
+            last_trigger: s.last_trigger,
         }
     }
 }
@@ -388,6 +421,8 @@ impl From<NetworkSettingsDto> for NetworkSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct GatewayConfigDto {
     pub enabled: bool,
+    #[serde(default)]
+    pub startup_delay_secs: u64,
     pub singbox: SingBoxSettingsDto,
     pub network: NetworkSettingsDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -398,6 +433,7 @@ impl From<GatewayConfig> for GatewayConfigDto {
     fn from(c: GatewayConfig) -> Self {
         Self {
             enabled: c.enabled,
+            startup_delay_secs: c.startup_delay_secs,
             singbox: c.singbox.into(),
             network: c.network.into(),
             clash_api_ui_url: c.clash_api_ui_url,
@@ -409,6 +445,7 @@ impl From<GatewayConfigDto> for GatewayConfig {
     fn from(d: GatewayConfigDto) -> Self {
         Self {
             enabled: d.enabled,
+            startup_delay_secs: d.startup_delay_secs,
             singbox: d.singbox.into(),
             network: d.network.into(),
             clash_api_ui_url: d.clash_api_ui_url,

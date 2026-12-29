@@ -6,6 +6,7 @@
     formatGatewayTimestamp,
     formatGatewayUptime,
     getLifecycleBadge,
+    summarizeRecoveryState,
   } from '../data/gatewayView.js';
   import GatewayDiagnosticsPanel from '../components/GatewayDiagnosticsPanel.svelte';
   import GatewayInitWizard from '../components/GatewayInitWizard.svelte';
@@ -14,6 +15,7 @@
   import Activity from 'lucide-svelte/icons/activity';
   import AlertCircle from 'lucide-svelte/icons/alert-circle';
   import AlertTriangle from 'lucide-svelte/icons/alert-triangle';
+  import Clock from 'lucide-svelte/icons/clock';
   import ListChecks from 'lucide-svelte/icons/list-checks';
   import Play from 'lucide-svelte/icons/play';
   import Square from 'lucide-svelte/icons/square';
@@ -23,27 +25,10 @@
   import ShieldCheck from 'lucide-svelte/icons/shield-check';
   import ShieldOff from 'lucide-svelte/icons/shield-off';
 
-  const POLL_INTERVAL_MS = 10000;
-
   let nowMs = $state(Date.now());
 
   onMount(() => {
     void gatewayStore.loadGatewayStatus();
-
-    const pollTimer = setInterval(() => {
-      if (
-        typeof document !== 'undefined' &&
-        document.visibilityState === 'visible' &&
-        !gatewayStore.actionBusy &&
-        !gatewayStore.gatewayStatusLoading
-      ) {
-        void gatewayStore.loadGatewayStatus();
-      }
-    }, POLL_INTERVAL_MS);
-
-    const clockTimer = setInterval(() => {
-      nowMs = Date.now();
-    }, 15000);
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible' && !gatewayStore.actionBusy) {
@@ -53,8 +38,6 @@
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
-      clearInterval(pollTimer);
-      clearInterval(clockTimer);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   });
@@ -62,11 +45,39 @@
   let status = $derived(gatewayStore.gatewayStatus);
   let lifecycle = $derived(status?.lifecycle || 'uninitialized');
   let badge = $derived(getLifecycleBadge(lifecycle));
+  let recoveryMode = $derived(status?.recovery?.mode || 'idle');
+  let recovery = $derived(summarizeRecoveryState(status, nowMs));
+  let recoveryPollMs = $derived(recoveryMode !== 'idle' ? 3000 : 10000);
+  let clockTickMs = $derived(recoveryMode !== 'idle' ? 1000 : 15000);
   let isBusy = $derived(Boolean(gatewayStore.actionBusy));
   let showSkeleton = $derived(
     gatewayStore.gatewayStatusLoading && !status && !gatewayStore.gatewayStatusError,
   );
   let showWizard = $derived(Boolean(gatewayStore.wizardActive));
+
+  $effect(() => {
+    const intervalMs = recoveryPollMs;
+    const pollTimer = setInterval(() => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        !gatewayStore.actionBusy &&
+        !gatewayStore.gatewayStatusLoading
+      ) {
+        void gatewayStore.loadGatewayStatus();
+      }
+    }, intervalMs);
+    return () => clearInterval(pollTimer);
+  });
+
+  $effect(() => {
+    const intervalMs = clockTickMs;
+    nowMs = Date.now();
+    const clockTimer = setInterval(() => {
+      nowMs = Date.now();
+    }, intervalMs);
+    return () => clearInterval(clockTimer);
+  });
 
   $effect(() => {
     if (
@@ -88,10 +99,19 @@
   }
 
   async function handleStop() {
+    const title = recovery.isStartupDelay
+      ? '取消冷启动延迟并停止网关'
+      : recovery.isBackoffRetry
+        ? '停止自动恢复并停止网关'
+        : '停止网关';
+    const message = recovery.isStartupDelay
+      ? '取消后会中止当前冷启动延迟倒计时并将网关持久化为已停止（enabled = false），下次重启不会自动拉起。'
+      : recovery.isBackoffRetry
+        ? '停止后会取消当前自动退避重试并将网关持久化为已停止（enabled = false），需要人工启动或重新配置后才会恢复运行。'
+        : '停止后会终止 sing-box 进程并撤销表 inet canto 透明代理规则，当前经网关转发的连接会短暂断开。';
     const confirmed = await store.confirm({
-      title: '停止网关',
-      message:
-        '停止后会终止 sing-box 进程并撤销表 inet canto 透明代理规则，当前经网关转发的连接会短暂断开。',
+      title,
+      message,
       tone: 'danger',
       confirmText: '确认停止',
       cancelText: '取消',
@@ -250,6 +270,20 @@
               <SlidersHorizontal size={13} aria-hidden="true" />
               <span>前往配置</span>
             </a>
+          {:else if lifecycle === 'stopped' && recovery.isStartupDelay}
+            <button type="button" onclick={handleStart} disabled={isBusy} class="btn btn-primary">
+              <Play size={13} aria-hidden="true" />
+              <span>{gatewayStore.actionBusy === 'start' ? '启动中…' : '立即启动'}</span>
+            </button>
+            <button
+              type="button"
+              onclick={handleStop}
+              disabled={isBusy}
+              class="btn btn-secondary btn-danger"
+            >
+              <Square size={13} aria-hidden="true" />
+              <span>{gatewayStore.actionBusy === 'stop' ? '停止中…' : '停止网关'}</span>
+            </button>
           {:else if lifecycle === 'stopped'}
             <button type="button" onclick={handleStart} disabled={isBusy} class="btn btn-primary">
               <Play size={13} aria-hidden="true" />
@@ -260,6 +294,17 @@
               <RotateCw size={13} aria-hidden="true" />
               <span>{gatewayStore.actionBusy === 'start' ? '重试中…' : '重试启动'}</span>
             </button>
+            {#if recovery.isBackoffRetry}
+              <button
+                type="button"
+                onclick={handleStop}
+                disabled={isBusy}
+                class="btn btn-secondary btn-danger"
+              >
+                <Square size={13} aria-hidden="true" />
+                <span>{gatewayStore.actionBusy === 'stop' ? '停止中…' : '停止网关'}</span>
+              </button>
+            {/if}
           {:else}
             <button
               type="button"
@@ -297,14 +342,66 @@
             >、源地址与劫持意图，再启动网关。
           </div>
         </div>
-      {:else if lifecycle === 'error' && status.lastError}
+      {:else if lifecycle === 'stopped' && recovery.isStartupDelay}
+        <div
+          class="rounded-md border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900 flex items-start gap-2"
+        >
+          <Clock size={15} class="text-sky-600 shrink-0 mt-0.5" aria-hidden="true" />
+          <div class="space-y-0.5 leading-relaxed min-w-0">
+            <div class="font-medium">
+              {#if recovery.inFlight}
+                正在尝试冷启动拉起 sing-box…
+              {:else}
+                冷启动延迟等待中（{recovery.startupDelaySecs}s）
+              {/if}
+            </div>
+            {#if !recovery.inFlight}
+              <div>
+                计划启动时间：<span class="font-mono tabular-nums">{recovery.nextAttemptLabel}</span
+                >{#if recovery.countdownLabel}
+                  （剩余 <span class="font-mono tabular-nums">{recovery.countdownLabel}</span>）
+                {/if}
+              </div>
+              <div class="text-sky-800">
+                可点击「立即启动」跳过等待，或点击「停止网关」取消本次自动启动。
+              </div>
+            {/if}
+          </div>
+        </div>
+      {:else if lifecycle === 'error' && (status.lastError || recovery.isBackoffRetry)}
         <div
           class="rounded-md border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 flex items-start gap-2"
         >
           <AlertCircle size={15} class="text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
-          <div class="space-y-0.5 min-w-0">
-            <div class="font-medium">最近异常原因</div>
-            <div class="font-mono break-all">{status.lastError}</div>
+          <div class="space-y-1 min-w-0">
+            {#if status.lastError}
+              <div class="font-medium">最近异常原因</div>
+              <div class="font-mono break-all">{status.lastError}</div>
+            {/if}
+            {#if recovery.isBackoffRetry}
+              <div class="pt-1 border-t border-rose-200/70 space-y-0.5 text-rose-900">
+                <div class="font-medium">
+                  自动退避恢复中（连续失败 <span class="font-mono tabular-nums"
+                    >{recovery.consecutiveFailures}</span
+                  >
+                  次 · 触发：{recovery.triggerLabel}）
+                </div>
+                {#if recovery.inFlight}
+                  <div>正在自动重试拉起 sing-box…</div>
+                {:else}
+                  <div>
+                    下次重试：<span class="font-mono tabular-nums">{recovery.nextAttemptLabel}</span
+                    >{#if recovery.countdownLabel}
+                      （倒计时 <span class="font-mono tabular-nums">{recovery.countdownLabel}</span
+                      >）
+                    {/if}
+                  </div>
+                {/if}
+                <div class="text-rose-700">
+                  上次尝试：<span class="font-mono tabular-nums">{recovery.lastAttemptLabel}</span>
+                </div>
+              </div>
+            {/if}
           </div>
         </div>
       {/if}

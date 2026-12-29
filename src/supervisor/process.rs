@@ -346,6 +346,7 @@ impl ProcessSupervisor {
             .current_dir(&self.work_dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .map_err(|e| CantoError::Process(format!("Failed to spawn sing-box: {e}")))?;
 

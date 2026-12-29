@@ -51,6 +51,7 @@ impl LifecycleOpGuard {
         let mut inner = lock_unpoisoned(&self.inner);
         if inner.lifecycle_inflight == Some(self.generation) {
             inner.lifecycle_inflight = None;
+            inner.lifecycle_free_notify.notify_waiters();
         }
     }
 }

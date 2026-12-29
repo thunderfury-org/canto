@@ -163,6 +163,7 @@ impl SingBoxInflightGuard {
         if inner.sing_box_inflight == Some(self.generation) {
             inner.sing_box_inflight = None;
             inner.snapshot.sing_box.in_flight = false;
+            inner.lifecycle_free_notify.notify_waiters();
         }
     }
 }
