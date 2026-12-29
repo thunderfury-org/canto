@@ -6,7 +6,10 @@ use crate::config::{
     GatewayConfig, PortsFilter, RuntimeConfigEngine, Settings, has_sniff_rule, load_gateway_config,
     read_source_cache_meta, require_gateway_config, source_cache_meta_path,
 };
-use crate::control::{ControlClient, GatewayStatusSnapshot, RefreshTrigger, control_socket_path};
+use crate::control::{
+    ControlClient, GatewayLifecycleState, GatewayStatusSnapshot, RefreshTrigger,
+    control_socket_path,
+};
 use crate::error::Result;
 use crate::network::{
     check_bridge_nf_tproxy_warning, check_fw4_syn_flood_warning, cn_ip_meta_path, cn_ip_path,
@@ -216,11 +219,24 @@ fn log_gateway_diagnostics(
     }
 }
 
-fn log_live_gateway_status(snapshot: &GatewayStatusSnapshot) {
-    info!(
-        "gateway: Running (pid={}, started_at={})",
+fn format_live_gateway_line(snapshot: &GatewayStatusSnapshot) -> String {
+    let label = match snapshot.lifecycle {
+        GatewayLifecycleState::Running => "Running",
+        GatewayLifecycleState::Stopped => "Stopped",
+        GatewayLifecycleState::Uninitialized => "Uninitialized",
+        GatewayLifecycleState::Error => "Error",
+    };
+    format!(
+        "gateway: {label} (pid={}, started_at={})",
         snapshot.gateway_pid, snapshot.started_at
-    );
+    )
+}
+
+fn log_live_gateway_status(snapshot: &GatewayStatusSnapshot) {
+    info!("{}", format_live_gateway_line(snapshot));
+    if let Some(ref err) = snapshot.last_error {
+        error!("gateway last_error: {err}");
+    }
     info!(
         "sing-box process: pid={}",
         snapshot
@@ -342,5 +358,59 @@ async fn probe_offline_source(work_dir: &std::path::Path, gateway: &GatewayConfi
             Err(e) => error!("sing-box source: Unavailable ({}: {e})", engine.locator()),
         },
         Err(e) => error!("sing-box source: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{SourceLocator, StartupLoadSource};
+    use crate::control::{
+        GatewayControlHandle, InitialCnIpStatusConfig, InitialLifecycleConfig,
+        InitialSingBoxStatusConfig, InitialStatusConfig,
+    };
+
+    fn snapshot_for_lifecycle(
+        lifecycle: GatewayLifecycleState,
+        last_error: Option<&str>,
+    ) -> GatewayStatusSnapshot {
+        let (handle, _rx) = GatewayControlHandle::new_with_lifecycle(InitialLifecycleConfig {
+            lifecycle,
+            last_error: last_error.map(str::to_string),
+            network_capture_active: lifecycle == GatewayLifecycleState::Running,
+            clash_api_ui_url: None,
+            status: InitialStatusConfig {
+                locator: SourceLocator::parse("https://example.com/sub").unwrap(),
+                startup_source: StartupLoadSource::File,
+                startup_fallback_error: None,
+                source_interval: None,
+                cn_ip: InitialCnIpStatusConfig::disabled(Vec::new(), "gateway is not running"),
+                sing_box: InitialSingBoxStatusConfig::default(),
+            },
+        });
+        handle.snapshot()
+    }
+
+    #[test]
+    fn test_format_live_gateway_line_all_lifecycle_states() {
+        let cases = [
+            (GatewayLifecycleState::Running, "Running", None),
+            (GatewayLifecycleState::Stopped, "Stopped", None),
+            (GatewayLifecycleState::Uninitialized, "Uninitialized", None),
+            (GatewayLifecycleState::Error, "Error", Some("boom")),
+        ];
+
+        for (lifecycle, expected_label, last_error) in cases {
+            let snapshot = snapshot_for_lifecycle(lifecycle, last_error);
+            let line = format_live_gateway_line(&snapshot);
+            assert_eq!(
+                line,
+                format!(
+                    "gateway: {expected_label} (pid={}, started_at={})",
+                    snapshot.gateway_pid, snapshot.started_at
+                )
+            );
+            assert_eq!(snapshot.last_error.as_deref(), last_error);
+        }
     }
 }
