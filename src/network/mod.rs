@@ -1,4 +1,5 @@
 pub mod cnip;
+pub mod diagnostics;
 pub mod guard;
 pub mod host;
 pub mod lan;
@@ -12,11 +13,17 @@ pub use cnip::{
     read_cn_ip_file, read_cn_ip_meta, refresh_cn_ip, refresh_cn_ip_with_timeout,
     resolve_cn_ip_urls, update_cn_ip, validate_cn_ip_urls, write_cn_ip_file, write_cn_ip_meta,
 };
+pub use diagnostics::{
+    CaptureIntentSummary, DiagnosticWarning, GatewayDiagnosticsInput, GatewayDiagnosticsSnapshot,
+    collect_gateway_diagnostics, missing_sniff_diagnostic,
+};
 pub use guard::{NetworkGuard, NetworkReconfigureInput, protected_web_port};
 pub use host::{
-    BridgeNetfilterState, check_bridge_nf_tproxy_warning, check_fw4_syn_flood_warning,
-    detect_bridge_nf_tproxy_risk, detect_fw4_syn_flood_risk, is_sysctl_enabled, parse_group_gid,
-    resolve_dns_bypass_gids, should_relax_rp_filter,
+    BridgeNetfilterState, build_bridge_nf_tproxy_warning, build_fw4_syn_flood_warning,
+    check_bridge_nf_tproxy_diagnostic, check_bridge_nf_tproxy_warning,
+    check_fw4_syn_flood_diagnostic, check_fw4_syn_flood_warning, detect_bridge_nf_tproxy_risk,
+    detect_fw4_syn_flood_risk, is_sysctl_enabled, parse_group_gid, resolve_dns_bypass_gids,
+    should_relax_rp_filter,
 };
 pub use lan::{
     baseline_lan_ipv6_cidrs, fallback_lan_cidrs, parse_ipv6_lan_cidrs, parse_scope_link_cidrs,

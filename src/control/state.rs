@@ -10,6 +10,7 @@ use crate::config::{
     SourceFetcher, SourceLocator, StartupLoadSource,
 };
 use crate::control::lifecycle::LifecycleOpGuard;
+use crate::control::logs::{LogRingBuffer, LogSource};
 use crate::control::protocol::{
     CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, GatewayLifecycleState,
     GatewayStatusSnapshot, RefreshTrigger, RefreshTriggerResponse, SourceObservabilitySnapshot,
@@ -266,6 +267,7 @@ pub struct GatewayControlHandle {
     pub(crate) inner: Arc<Mutex<ControlInner>>,
     pub(crate) cmd_tx: mpsc::Sender<GatewayCommand>,
     pub(crate) next_generation: Arc<AtomicU64>,
+    pub(crate) log_buffer: Arc<LogRingBuffer>,
 }
 
 pub struct InitialStatusConfig {
@@ -384,8 +386,17 @@ impl GatewayControlHandle {
             })),
             cmd_tx,
             next_generation: Arc::new(AtomicU64::new(1)),
+            log_buffer: Arc::new(LogRingBuffer::default()),
         };
         (handle, cmd_rx)
+    }
+
+    pub fn log_buffer(&self) -> Arc<LogRingBuffer> {
+        Arc::clone(&self.log_buffer)
+    }
+
+    pub fn log_event(&self, level: &str, message: impl Into<String>) {
+        self.log_buffer.push(LogSource::Canto, level, message);
     }
 
     pub fn snapshot(&self) -> GatewayStatusSnapshot {
@@ -497,6 +508,17 @@ impl GatewayControlHandle {
         src.consecutive_failures = consecutive_failures;
         src.schedule_mode = schedule_mode;
         src.next_refresh_at = next_refresh_at;
+        drop(inner);
+        let level = if status.is_success() { "info" } else { "warn" };
+        self.log_event(
+            level,
+            format!(
+                "source refresh ({}, {}): {}",
+                trigger.as_str(),
+                status.as_str(),
+                reason
+            ),
+        );
     }
 
     /// Updates CN IP observability. `RefreshTrigger::Sighup` never mutates the upstream
@@ -544,6 +566,21 @@ impl GatewayControlHandle {
         cn.consecutive_failures = consecutive_failures;
         cn.schedule_mode = schedule_mode;
         cn.next_refresh_at = next_refresh_at;
+        drop(inner);
+        let level = if record.status.is_success() {
+            "info"
+        } else {
+            "warn"
+        };
+        self.log_event(
+            level,
+            format!(
+                "cn_ip refresh ({}, {}): {}",
+                trigger.as_str(),
+                record.status.as_str(),
+                record.reason
+            ),
+        );
     }
 
     /// Triggers or coalesces into an in-flight source refresh and waits for its completion.

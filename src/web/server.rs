@@ -2,6 +2,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tracing::info;
 
 use crate::config::WebSettings;
@@ -89,14 +90,21 @@ impl BoundWebServer {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let state = WebState::with_gateway(self.settings, self.work_dir, self.gateway);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let state = WebState::with_gateway(self.settings, self.work_dir, self.gateway)
+            .with_shutdown_rx(shutdown_rx);
         let app = create_app(state);
+
+        let wrapped_shutdown = async move {
+            shutdown_signal.await;
+            let _ = shutdown_tx.send(true);
+        };
 
         axum::serve(
             self.listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
-        .with_graceful_shutdown(shutdown_signal)
+        .with_graceful_shutdown(wrapped_shutdown)
         .await
         .map_err(|e| CantoError::Web(format!("Web server error: {e}")))?;
 

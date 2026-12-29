@@ -137,11 +137,31 @@ impl GatewayControlHandle {
         last_error: Option<String>,
         network_capture_active: bool,
     ) {
-        let mut inner = lock_unpoisoned(&self.inner);
-        inner.snapshot.lifecycle = lifecycle;
-        inner.snapshot.running = lifecycle == GatewayLifecycleState::Running;
-        inner.snapshot.last_error = last_error;
-        inner.snapshot.network_capture_active = network_capture_active;
+        let (changed, err_changed) = {
+            let mut inner = lock_unpoisoned(&self.inner);
+            let changed = inner.snapshot.lifecycle != lifecycle;
+            let err_changed = inner.snapshot.last_error != last_error;
+            inner.snapshot.lifecycle = lifecycle;
+            inner.snapshot.running = lifecycle == GatewayLifecycleState::Running;
+            inner.snapshot.last_error = last_error.clone();
+            inner.snapshot.network_capture_active = network_capture_active;
+            (changed, err_changed)
+        };
+        if changed || (err_changed && last_error.is_some()) {
+            match last_error {
+                Some(ref err) => self.log_event(
+                    "error",
+                    format!("gateway lifecycle -> {}: {err}", lifecycle.as_str()),
+                ),
+                None => self.log_event(
+                    "info",
+                    format!(
+                        "gateway lifecycle -> {} (capture={network_capture_active})",
+                        lifecycle.as_str()
+                    ),
+                ),
+            }
+        }
     }
 
     pub fn set_clash_api_ui_url(&self, url: Option<String>) {

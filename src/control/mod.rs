@@ -1,4 +1,5 @@
 pub mod lifecycle;
+pub mod logs;
 pub mod protocol;
 pub mod schedule;
 pub mod singbox;
@@ -6,6 +7,7 @@ pub mod state;
 pub mod uds;
 
 pub use lifecycle::{InitialLifecycleConfig, LifecycleOpGuard, classify_config_change};
+pub use logs::{DEFAULT_LOG_CAPACITY, LogEntry, LogFilter, LogRingBuffer, LogSource};
 pub use protocol::{
     CONTROL_SOCKET_FILE, CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, ConfigChangeTier,
     ControlRequest, ControlResponse, GatewayActionResponse, GatewayLifecycleState,

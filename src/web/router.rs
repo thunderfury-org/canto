@@ -3,11 +3,13 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 
 use crate::web::auth::{
-    COOKIE_NAME, handle_logout, handle_status, handle_verify_auth, require_admin_auth,
+    COOKIE_NAME, handle_capabilities, handle_change_password, handle_logout, handle_setup_password,
+    handle_status, handle_verify_auth, require_admin_auth,
 };
+use crate::web::gateway::gateway_router;
 use crate::web::state::WebState;
 use crate::web::static_files::static_handler;
 use crate::web::studio::api::{
@@ -20,10 +22,18 @@ use crate::web::studio::ruleset::{inspect_release, list_ruleset_presets};
 
 pub fn create_app(state: WebState) -> Router {
     let auth_api = Router::new()
+        .route("/auth/capabilities", get(handle_capabilities))
+        .route("/auth/setup", post(handle_setup_password))
         .route("/auth/verify", post(handle_verify_auth))
         .route("/auth/logout", post(handle_logout));
 
-    let mut protected_api = Router::new().route("/status", get(handle_status));
+    let mut protected_api = Router::new()
+        .route("/status", get(handle_status))
+        .route("/auth/password", post(handle_change_password));
+
+    if state.settings.gateway {
+        protected_api = protected_api.nest("/gateway", gateway_router());
+    }
 
     if state.settings.studio && state.studio.is_some() {
         protected_api = protected_api
@@ -60,8 +70,13 @@ pub fn create_app(state: WebState) -> Router {
                 require_admin_auth,
             ));
 
-    let api = Router::new()
-        .merge(auth_api)
+    let mut api = Router::new().merge(auth_api);
+    if !state.settings.gateway {
+        api = api
+            .route("/gateway", any(api_fallback_404))
+            .route("/gateway/{*rest}", any(api_fallback_404));
+    }
+    let api = api
         .merge(protected_api)
         .layer(middleware::from_fn(same_origin_write_guard));
 
