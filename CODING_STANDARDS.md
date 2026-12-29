@@ -15,7 +15,7 @@
 - **Pure Data Seam（领域计算与视图解耦）**：
   - `.svelte` 组件只负责 DOM 布局、交互状态与事件转发；配置转换、规范化、引用图谱、占位符展开、校验推导统一沉淀到 `web/src/data/*.js` 纯函数模块。既有大视图（如 `TemplateEditor.svelte`、`DnsEditor.svelte`）已逼近行数棘轮上限，新增区块优先拆分为聚焦子组件与纯数据模块。
   - 修改 `web/src/data/*.js` 的纯函数逻辑时，须在对应 `web/test/<module>.test.js` 同步覆盖新分支与往返边界（文件配对本身由 `codingStandards.test.js` 守卫）。
-  - 跨页面状态与 `/api` 调用统一归口 `StudioStore`（`web/src/data/store.svelte.js`；`TemplateEditor.svelte` 既有 `/api/rulesets/*` 保持原位）；跨模板状态、草稿会话或派生子模板列表的批量改写也统一经由 `StudioStore` 方法与 `web/src/data/*.js` 提交，不在 `.svelte` 视图内直接修改其他模板对象字段。UI 组件测试使用 `web/test-ui/helpers.js` 的夹具同步 `templateSession` 基线并复用公共抽屉/弹窗交互辅助函数。
+  - 跨页面状态与 `/api` 调用统一归口 `StudioStore`（`web/src/data/store.svelte.js`）与 `GatewayStore`（`web/src/data/gatewayStore.svelte.js`，负责 `/api/gateway/*` 与 `/api/auth/{capabilities,setup,password}`；`TemplateEditor.svelte` 既有 `/api/rulesets/*` 保持原位）；跨模板状态、草稿会话或派生子模板列表的批量改写也统一经由 `StudioStore` 方法与 `web/src/data/*.js` 提交，不在 `.svelte` 视图内直接修改其他模板对象字段。UI 组件测试使用 `web/test-ui/helpers.js` 的夹具同步 `templateSession` 基线并复用公共抽屉/弹窗交互辅助函数。
 - **交互、布局与视觉层级**：完整设计决策见 [ADR 0016](docs/adr/0016-web-studio-ui-patterns-and-visual-hierarchy.md) 与 [ADR 0020](docs/adr/0020-confirm-modal-and-drawer-discard-guard.md)：
   - 按数据本质选型（深层配置用 Master-Row + Drawer、出站策略用紧凑表格、节点分组用 Accordion 正则调试、海量规则用宽幅 Modal）；顶层模板与节点源采用单列主行列表 + 全宽详情页下钻。
   - 编辑抽屉与表单使用本地 Draft 暂存，仅在用户确认或点击主保存时显式写回。

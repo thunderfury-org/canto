@@ -232,6 +232,34 @@ pub fn run_sing_box_check(binary: &Path, config_path: &Path) -> Result<()> {
     SingBoxValidator::new(binary.to_path_buf()).validate_config(config_path)
 }
 
+pub struct StandbyInstallRequest<'a> {
+    pub paths: &'a SingBoxBinaryPaths,
+    pub update_cfg: &'a SingBoxUpdateSettings,
+    pub work_dir: &'a Path,
+    pub config_path: &'a Path,
+    pub version_override: Option<&'a str>,
+    pub force: bool,
+    pub client: &'a GitHubReleaseClient,
+}
+
+/// Downloads, SHA256-verifies, validates (`<staging> version` plus `<staging> check` only
+/// when `config_path` exists), and atomically installs a managed **sing-box binary** while
+/// the gateway is in standby (`Uninitialized`, `Stopped`, or `Error`) with no running child.
+pub async fn install_standby(req: StandbyInstallRequest<'_>) -> Result<SingBoxInstallOutcome> {
+    install_with_operation(
+        req.paths,
+        req.update_cfg,
+        req.work_dir,
+        Some(req.config_path),
+        req.version_override,
+        req.force,
+        false,
+        "install",
+        req.client,
+    )
+    .await
+}
+
 /// Offline download, verify, and atomic install (caller must verify no live `canto.sock`).
 #[allow(clippy::too_many_arguments)]
 pub async fn install_offline(

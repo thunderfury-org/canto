@@ -833,6 +833,15 @@ function sameView(left, right) {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+export function formatTemplateSaveError(result) {
+  if (result?.status === 409) return '模板已在其他地方保存。可以放弃，或强制保存。';
+  if (result?.status === 404) return '模板已不在服务器上。可以克隆新建，或放弃。';
+  if (result?.status === 0) {
+    return '保存模板失败: ' + (result.error?.message || result.error || '网络错误');
+  }
+  return '保存模板失败: ' + (result?.errorMessage || `HTTP ${result?.status || ''}`);
+}
+
 async function readError(res) {
   try {
     const data = await res.json();

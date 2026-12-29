@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
@@ -132,11 +133,17 @@ pub fn has_sniff_rule(config: &Value) -> bool {
         })
 }
 
+/// Reads and parses a runtime JSON file, returning `None` if missing or unreadable/invalid.
+pub fn read_runtime_json(path: &Path) -> Option<Value> {
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
 /// Loads a complete sing-box JSON object from a local source file.
 pub fn load_source(path: &Path) -> Result<Value> {
     if path.as_os_str().is_empty() {
         return Err(CantoError::Config(
-            "sing-box source is required ([singbox].source in canto.toml)".to_string(),
+            "sing-box source is required (singbox.source in work_dir/gateway.json)".to_string(),
         ));
     }
 
@@ -181,7 +188,26 @@ pub fn write_runtime_config(value: &Value, output_path: &Path) -> Result<()> {
     if !formatted.ends_with('\n') {
         formatted.push('\n');
     }
-    fs::write(output_path, formatted)?;
+    let tmp_name = format!(
+        ".{}.next",
+        output_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("config.json")
+    );
+    let tmp_path = output_path.with_file_name(tmp_name);
+    let write_res = (|| -> Result<()> {
+        let mut file = File::create(&tmp_path)?;
+        file.write_all(formatted.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp_path, output_path)?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
     info!(
         "Wrote runtime sing-box configuration to {}",
         output_path.display()

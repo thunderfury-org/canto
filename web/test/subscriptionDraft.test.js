@@ -7,6 +7,8 @@ import {
   isDirty,
   leavePrompt,
   preselect,
+  resolveNavigationPendingKind,
+  resolvePendingKind,
   saveBlocker,
   unsavedKind,
 } from '../src/data/subscriptionDraft.js';
@@ -83,6 +85,15 @@ test('leave copy names whichever drafts are actually unsaved', () => {
   assert.match(leavePrompt(allThree).body, /配置模板/);
   assert.match(leavePrompt(allThree).body, /节点源/);
 
+  assert.equal(unsavedKind({ gateway: true }), 'gateway');
+  assert.equal(leavePrompt('gateway').title, '还有未保存的网关配置');
+  assert.match(leavePrompt('gateway').body, /网关配置/);
+
+  const gwAndTpl = unsavedKind({ template: true, gateway: true });
+  assert.equal(leavePrompt(gwAndTpl).title, '还有未保存的修改');
+  assert.match(leavePrompt(gwAndTpl).body, /配置模板/);
+  assert.match(leavePrompt(gwAndTpl).body, /网关配置/);
+
   assert.equal(leavePrompt('none').title, '');
   assert.equal(leavePrompt('none').body, '');
 });
@@ -103,4 +114,58 @@ test('ProfileView delegates drawer to Drawer and Drawer guards leave modal Escap
   );
   assert.match(profileSource, /<Drawer/);
   assert.match(drawerSource, /handleCancel[\s\S]*?store\.leaveOpen/);
+});
+
+test('resolvePendingKind and resolveNavigationPendingKind separate logout and navigation scopes', () => {
+  assert.equal(
+    resolveNavigationPendingKind({
+      destinationChanged: false,
+      onProfiles: true,
+      subscription: true,
+    }),
+    'none',
+  );
+  assert.equal(
+    resolveNavigationPendingKind({
+      destinationChanged: true,
+      onProfiles: true,
+      subscription: true,
+    }),
+    'subscription',
+  );
+  assert.equal(
+    resolveNavigationPendingKind({
+      destinationChanged: true,
+      onGatewayConfig: true,
+      gateway: true,
+    }),
+    'gateway',
+  );
+  assert.equal(
+    resolveNavigationPendingKind({
+      destinationChanged: true,
+      onProfiles: false,
+      onGatewayConfig: false,
+      subscription: true,
+      gateway: true,
+    }),
+    'none',
+  );
+
+  assert.equal(
+    resolvePendingKind('navigation', {
+      onGatewayConfig: true,
+      gateway: true,
+      template: true,
+    }),
+    'gateway',
+  );
+  assert.equal(
+    resolvePendingKind('logout', {
+      onGatewayConfig: false,
+      gateway: true,
+      template: true,
+    }),
+    'template+gateway',
+  );
 });

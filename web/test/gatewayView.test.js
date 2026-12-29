@@ -1,0 +1,223 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  getLifecycleBadge,
+  formatGatewayUptime,
+  formatGatewayReason,
+  formatGatewayTimestamp,
+  formatScheduleMode,
+  formatRefreshOutcome,
+  formatRefreshTrigger,
+  formatStartupSource,
+  buildDiagnosticWarnings,
+  buildCaptureIntentChips,
+  summarizeSingBoxStatus,
+  summarizeWizardCaptureIntent,
+  validateWizardSourceStep,
+  isExternalHttpUrl,
+} from '../src/data/gatewayView.js';
+
+test('getLifecycleBadge maps all 4 states to light-slate console tones', () => {
+  const running = getLifecycleBadge('running');
+  assert.equal(running.state, 'running');
+  assert.equal(running.label, '运行中');
+  assert.equal(running.tone, 'emerald');
+  assert.match(running.badgeClass, /emerald/);
+  assert.match(running.dotClass, /emerald/);
+
+  const stopped = getLifecycleBadge('stopped');
+  assert.equal(stopped.state, 'stopped');
+  assert.equal(stopped.label, '已停止');
+  assert.equal(stopped.tone, 'slate');
+  assert.match(stopped.badgeClass, /slate/);
+
+  const error = getLifecycleBadge('error');
+  assert.equal(error.state, 'error');
+  assert.equal(error.label, '异常');
+  assert.equal(error.tone, 'rose');
+  assert.match(error.badgeClass, /rose/);
+
+  const uninit = getLifecycleBadge('uninitialized');
+  assert.equal(uninit.state, 'uninitialized');
+  assert.equal(uninit.label, '待初始化');
+  assert.equal(uninit.tone, 'amber');
+  assert.match(uninit.badgeClass, /amber/);
+
+  assert.equal(getLifecycleBadge('mystery').state, 'uninitialized');
+});
+
+test('formatGatewayUptime formats elapsed duration from startedAt timestamp', () => {
+  const now = Date.parse('2026-12-29T03:05:10Z');
+  assert.equal(formatGatewayUptime('2026-12-29T03:05:00Z', now), '10s');
+  assert.equal(formatGatewayUptime('2026-12-29T03:00:00Z', now), '5m 10s');
+  assert.equal(formatGatewayUptime('2026-12-29T01:00:10Z', now), '2h 5m');
+  assert.equal(formatGatewayUptime('2026-12-27T01:05:10Z', now), '2d 2h');
+  assert.equal(formatGatewayUptime('2026-12-29T05:00:00Z', now), '0s');
+  assert.equal(formatGatewayUptime(null, now), '--');
+  assert.equal(formatGatewayUptime('not-a-date', now), '--');
+});
+
+test('formatGatewayTimestamp and schedule/outcome/trigger/startup labels stay crisp', () => {
+  assert.equal(formatGatewayTimestamp(null), '暂无');
+  assert.equal(formatGatewayTimestamp(''), '暂无');
+  assert.equal(formatGatewayTimestamp('2026-12-29T01:02:03Z'), '2026-12-29 01:02:03');
+
+  assert.equal(formatScheduleMode('periodic', 1800), '周期刷新（30m）');
+  assert.equal(formatScheduleMode('backoff_retry', 300), '退避重试');
+  assert.equal(formatScheduleMode('disabled', 0), '已禁用');
+
+  assert.equal(formatRefreshOutcome('applied').label, '已应用');
+  assert.equal(formatRefreshOutcome('applied').tone, 'emerald');
+  assert.equal(formatRefreshOutcome('not_modified').label, '未变更 (304)');
+  assert.equal(formatRefreshOutcome('unchanged').label, '内容未变');
+  assert.equal(formatRefreshOutcome('failed').label, '失败');
+  assert.equal(formatRefreshOutcome('failed').tone, 'rose');
+  assert.equal(formatRefreshOutcome(null).label, '暂无');
+
+  assert.equal(formatRefreshTrigger('periodic'), '定时');
+  assert.equal(formatRefreshTrigger('manual'), '手动');
+  assert.equal(formatRefreshTrigger('sighup'), 'SIGHUP');
+  assert.equal(formatRefreshTrigger(null), '暂无');
+
+  assert.equal(formatStartupSource('live'), '在线拉取');
+  assert.equal(formatStartupSource('cache_fallback'), '缓存回退');
+  assert.equal(formatStartupSource('file'), '本地文件');
+});
+
+test('buildDiagnosticWarnings preserves fixCommand and orders host/runtime warnings', () => {
+  const warnings = buildDiagnosticWarnings({
+    fw4SynFloodWarning: {
+      message: 'fw4 syn_flood enabled',
+      fixCommand: 'nft add rule ... && fw4 reload',
+    },
+    brNetfilterWarning: {
+      message: 'br_netfilter enabled on br-lan',
+      fixCommand: 'sysctl -w net.bridge.bridge-nf-call-iptables=0',
+    },
+    missingSniffWarning: {
+      message: 'route.rules missing sniff',
+    },
+  });
+
+  assert.equal(warnings.length, 3);
+  assert.deepEqual(
+    warnings.map((w) => w.key),
+    ['fw4_syn_flood', 'br_netfilter', 'missing_sniff'],
+  );
+  assert.equal(warnings[0].fixCommand, 'nft add rule ... && fw4 reload');
+  assert.equal(warnings[1].title, 'br_netfilter 冲突风险');
+  assert.equal(warnings[2].fixCommand, null);
+  assert.deepEqual(buildDiagnosticWarnings(null), []);
+});
+
+test('buildCaptureIntentChips summarizes enabled/disabled targets, protocols, ports, and bypassCn', () => {
+  const active = buildCaptureIntentChips({
+    enabled: true,
+    lan: true,
+    local: false,
+    docker: true,
+    tcp: true,
+    udp: true,
+    ports: [80, 443],
+    bypassCn: true,
+  });
+  assert.deepEqual(
+    active.map((c) => c.label),
+    ['已启用捕获', 'LAN', 'Docker', 'TCP', 'UDP', '端口: 80, 443', '绕过大陆 IP'],
+  );
+
+  const proxyOnly = buildCaptureIntentChips({
+    enabled: false,
+    lan: true,
+    local: true,
+    docker: false,
+    tcp: true,
+    udp: false,
+    ports: 'common',
+    bypassCn: false,
+  });
+  assert.deepEqual(proxyOnly, [{ key: 'enabled', label: '仅代理（未启用捕获）', tone: 'slate' }]);
+
+  const allPorts = buildCaptureIntentChips({
+    enabled: true,
+    lan: false,
+    local: true,
+    docker: false,
+    tcp: true,
+    udp: false,
+    ports: 'all',
+    bypassCn: false,
+  });
+  assert.ok(allPorts.some((c) => c.label === '全部端口'));
+  assert.ok(allPorts.some((c) => c.label === '不绕过大陆 IP'));
+});
+
+test('summarizeSingBoxStatus formats installed version, backup state, and last operation', () => {
+  const summary = summarizeSingBoxStatus({
+    binaryPath: '/opt/canto/bin/sing-box',
+    managed: true,
+    installedVersion: '1.12.1',
+    versionSpec: '1.12.*',
+    assetTarget: 'linux-amd64',
+    keepBackup: true,
+    hasBackup: true,
+    backupVersion: '1.12.0',
+    inFlight: false,
+    lastOperationAt: '2026-12-29T01:00:00Z',
+    lastOperation: 'update',
+    lastTargetVersion: '1.12.1',
+    lastOutcome: 'applied',
+    lastReason: 'ok',
+  });
+
+  assert.equal(summary.versionLabel, '1.12.1');
+  assert.equal(summary.managedLabel, 'canto 托管');
+  assert.equal(summary.backupLabel, '有备份（1.12.0）');
+  assert.equal(summary.lastOperationLabel, '二进制更新');
+  assert.equal(summary.lastOutcome.label, '已应用');
+  assert.equal(summary.canRollback, true);
+
+  const missing = summarizeSingBoxStatus({
+    binaryPath: '/usr/bin/sing-box',
+    managed: false,
+    installedVersion: null,
+    hasBackup: false,
+  });
+  assert.equal(missing.versionLabel, '未安装');
+  assert.equal(missing.managedLabel, '外部提供');
+  assert.equal(missing.backupLabel, '无备份');
+  assert.equal(missing.canRollback, false);
+});
+
+test('isExternalHttpUrl permits only http/https URLs', () => {
+  assert.equal(isExternalHttpUrl('http://192.168.1.1:9090/ui'), true);
+  assert.equal(isExternalHttpUrl('https://metacubexd.example.com'), true);
+  assert.equal(isExternalHttpUrl('javascript:alert(1)'), false);
+  assert.equal(isExternalHttpUrl(''), false);
+  assert.equal(isExternalHttpUrl(null), false);
+});
+
+test('formatGatewayReason translates known standby English reasons and preserves custom text', () => {
+  assert.equal(formatGatewayReason('gateway is not running'), '网关未运行（待机态）');
+  assert.equal(formatGatewayReason('network.bypass_cn is false'), '未启用大陆 IP 绕过');
+  assert.equal(formatGatewayReason('custom error detail'), 'custom error detail');
+  assert.equal(formatGatewayReason(''), '');
+});
+
+test('validateWizardSourceStep and summarizeWizardCaptureIntent format wizard helpers', () => {
+  assert.ok(validateWizardSourceStep({ singbox: { source: '   ' } }).source);
+  assert.deepEqual(validateWizardSourceStep({ singbox: { source: '/etc/source.json' } }), {});
+  assert.equal(summarizeWizardCaptureIntent({ enabled: false }), '关闭（仅代理，未启用捕获）');
+  assert.equal(
+    summarizeWizardCaptureIntent({
+      enabled: true,
+      lan: true,
+      local: true,
+      docker: false,
+      tcp: true,
+      udp: true,
+      bypassCn: true,
+    }),
+    '启用（LAN/本机 · TCP/UDP · 绕过大陆 IP）',
+  );
+});

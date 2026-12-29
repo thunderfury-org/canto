@@ -27,8 +27,14 @@ pub enum CantoError {
     #[error("{0}")]
     Conflict(String),
 
+    #[error("{0}")]
+    Forbidden(String),
+
     #[error("Process supervisor error: {0}")]
     Process(String),
+
+    #[error("config apply failed and rolled back to previous config: {0}")]
+    ConfigRolledBack(String),
 
     #[error("sing-box binary not found at: {0}")]
     SingBoxNotFound(PathBuf),

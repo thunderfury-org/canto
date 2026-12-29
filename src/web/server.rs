@@ -2,9 +2,11 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tracing::info;
 
 use crate::config::WebSettings;
+use crate::control::GatewayControlHandle;
 use crate::error::{CantoError, Result};
 use crate::web::router::create_app;
 use crate::web::state::WebState;
@@ -12,18 +14,29 @@ use crate::web::state::WebState;
 pub struct WebServer {
     settings: WebSettings,
     work_dir: PathBuf,
+    gateway: Option<GatewayControlHandle>,
 }
 
 pub struct BoundWebServer {
     settings: WebSettings,
     work_dir: PathBuf,
+    gateway: Option<GatewayControlHandle>,
     listener: TcpListener,
     local_addr: SocketAddr,
 }
 
 impl WebServer {
     pub fn new(settings: WebSettings, work_dir: PathBuf) -> Self {
-        Self { settings, work_dir }
+        Self {
+            settings,
+            work_dir,
+            gateway: None,
+        }
+    }
+
+    pub fn with_gateway(mut self, gateway: GatewayControlHandle) -> Self {
+        self.gateway = Some(gateway);
+        self
     }
 
     pub async fn bind(&self) -> Result<BoundWebServer> {
@@ -40,10 +53,11 @@ impl WebServer {
             .local_addr()
             .map_err(|e| CantoError::Web(format!("Failed to get local address: {e}")))?;
 
-        info!("Web Studio listening on http://{}", local_addr);
+        info!("Web server listening on http://{}", local_addr);
         Ok(BoundWebServer {
             settings: self.settings.clone(),
             work_dir: self.work_dir.clone(),
+            gateway: self.gateway.clone(),
             listener,
             local_addr,
         })
@@ -67,19 +81,34 @@ impl BoundWebServer {
         self.local_addr
     }
 
+    pub fn with_gateway(mut self, gateway: GatewayControlHandle) -> Self {
+        self.gateway = Some(gateway);
+        self
+    }
+
     pub async fn run_with_signal<F>(self, shutdown_signal: F) -> Result<()>
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let state = WebState::new(self.settings, self.work_dir);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let state = WebState::with_gateway(self.settings, self.work_dir, self.gateway)
+            .with_shutdown_rx(shutdown_rx);
         let app = create_app(state);
 
-        axum::serve(self.listener, app)
-            .with_graceful_shutdown(shutdown_signal)
-            .await
-            .map_err(|e| CantoError::Web(format!("Web Studio server error: {e}")))?;
+        let wrapped_shutdown = async move {
+            shutdown_signal.await;
+            let _ = shutdown_tx.send(true);
+        };
 
-        info!("Web Studio server stopped gracefully");
+        axum::serve(
+            self.listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(wrapped_shutdown)
+        .await
+        .map_err(|e| CantoError::Web(format!("Web server error: {e}")))?;
+
+        info!("Web server stopped gracefully");
         Ok(())
     }
 }

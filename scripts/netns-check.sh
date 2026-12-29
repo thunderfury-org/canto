@@ -319,28 +319,36 @@ PY
 }
 
 write_canto_toml() {
-    local extra="$1"
+    local udp="${1:-false}"
     mkdir -p "$WORKDIR/run"
     write_test_hosts
     cat >"$WORKDIR/canto.toml" <<EOF
 [canto]
 work_dir = "$WORKDIR/run"
 
-[singbox]
-binary = "$SING_BOX"
-source = "$WORKDIR/source.json"
-config_path = "$WORKDIR/run/config.json"
-hosts_paths = ["$WORKDIR/test.hosts"]
-
-[network]
-enabled = true
-tproxy_port = 7893
-dns_port = 1053
-mixed_port = 7890
-fwmark = 424081
-routing_mark = 424080
-lan_cidrs = ["$LAN_NET"]
-${extra}
+[web]
+enabled = false
+EOF
+    cat >"$WORKDIR/run/gateway.json" <<EOF
+{
+  "enabled": true,
+  "singbox": {
+    "binary": "$SING_BOX",
+    "source": "$WORKDIR/source.json",
+    "config_path": "$WORKDIR/run/config.json",
+    "hosts_paths": ["$WORKDIR/test.hosts"]
+  },
+  "network": {
+    "enabled": true,
+    "tproxy_port": 7893,
+    "dns_port": 1053,
+    "mixed_port": 7890,
+    "fwmark": 424081,
+    "routing_mark": 424080,
+    "lan_cidrs": ["$LAN_NET"],
+    "udp": ${udp}
+  }
+}
 EOF
 }
 
@@ -351,7 +359,7 @@ write_cn_ip() {
 
 write_file_source_config() {
     source_json debug >"$WORKDIR/source.json"
-    write_canto_toml ""
+    write_canto_toml false
     write_cn_ip
 }
 
@@ -365,23 +373,31 @@ write_url_source_config() {
 [canto]
 work_dir = "$WORKDIR/run"
 
-[singbox]
-binary = "$SING_BOX"
-source = "http://127.0.0.1:${SOURCE_HTTP_PORT}/source.json"
-config_path = "$WORKDIR/run/config.json"
-refresh_interval_secs = ${REFRESH_SECS}
-hosts_paths = ["$WORKDIR/test.hosts"]
-
-[network]
-enabled = true
-tproxy_port = 7893
-dns_port = 1053
-mixed_port = 7890
-fwmark = 424081
-routing_mark = 424080
-lan_cidrs = ["$LAN_NET"]
-cn_ip_urls = ["http://127.0.0.1:${SOURCE_HTTP_PORT}/cn_ip.txt"]
-cn_ip_refresh_interval_secs = 3600
+[web]
+enabled = false
+EOF
+    cat >"$WORKDIR/run/gateway.json" <<EOF
+{
+  "enabled": true,
+  "singbox": {
+    "binary": "$SING_BOX",
+    "source": "http://127.0.0.1:${SOURCE_HTTP_PORT}/source.json",
+    "config_path": "$WORKDIR/run/config.json",
+    "refresh_interval_secs": ${REFRESH_SECS},
+    "hosts_paths": ["$WORKDIR/test.hosts"]
+  },
+  "network": {
+    "enabled": true,
+    "tproxy_port": 7893,
+    "dns_port": 1053,
+    "mixed_port": 7890,
+    "fwmark": 424081,
+    "routing_mark": 424080,
+    "lan_cidrs": ["$LAN_NET"],
+    "cn_ip_urls": ["http://127.0.0.1:${SOURCE_HTTP_PORT}/cn_ip.txt"],
+    "cn_ip_refresh_interval_secs": 3600
+  }
+}
 EOF
 }
 
@@ -621,7 +637,7 @@ fi
 pass "tproxy leftovers and ip rules removed after SIGTERM"
 
 log "checking udp=true ruleset applies cleanly"
-write_canto_toml "udp = true"
+write_canto_toml true
 start_canto
 nft_udp="$(ip netns exec "$NS_GW" nft list table inet canto)"
 if ! grep -q "meta l4proto { tcp, udp }" <<<"$nft_udp"; then

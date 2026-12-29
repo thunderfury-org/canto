@@ -1,16 +1,46 @@
 <script>
   import { store } from '../data/store.svelte.js';
+  import { gatewayStore } from '../data/gatewayStore.svelte.js';
   import { leavePrompt } from '../data/subscriptionDraft.js';
   import LayoutDashboard from 'lucide-svelte/icons/layout-dashboard';
   import FileCode2 from 'lucide-svelte/icons/file-code-2';
   import Network from 'lucide-svelte/icons/network';
   import Boxes from 'lucide-svelte/icons/boxes';
+  import Router from 'lucide-svelte/icons/router';
+  import Activity from 'lucide-svelte/icons/activity';
+  import SlidersHorizontal from 'lucide-svelte/icons/sliders-horizontal';
+  import ScrollText from 'lucide-svelte/icons/scroll-text';
   import LogOut from 'lucide-svelte/icons/log-out';
+  import ChevronRight from 'lucide-svelte/icons/chevron-right';
 
   let logoutBusy = $state(false);
   let exitError = $state('');
   let leaveDialogEl = $state(null);
   let cancelLeaveBtn = $state(null);
+  let navEl = $state(null);
+  let showScrollHint = $state(false);
+  let navMode = $derived(gatewayStore.navMode);
+
+  function isPlainLeftClick(e) {
+    return !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0;
+  }
+
+  function updateNavScrollHint() {
+    if (!navEl) {
+      showScrollHint = false;
+      return;
+    }
+    showScrollHint = navEl.scrollWidth - navEl.clientWidth - navEl.scrollLeft > 8;
+  }
+
+  $effect(() => {
+    void navMode;
+    if (!navEl) return;
+    updateNavScrollHint();
+    const onResize = () => updateNavScrollHint();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  });
 
   $effect(() => {
     if (store.leaveOpen) {
@@ -66,118 +96,234 @@
     </div>
 
     <!-- Navigation Tabs -->
-    <nav
-      aria-label="主导航"
-      class="flex items-center bg-slate-100/80 p-1 rounded-lg border border-slate-200 text-xs sm:text-sm overflow-x-auto no-scrollbar w-full md:w-auto justify-between sm:justify-start gap-1"
-    >
-      <a
-        href="#/dashboard"
-        onclick={(e) => {
-          e.preventDefault();
-          store.navigate('dashboard');
-        }}
-        class="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md transition-all duration-150 font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
-        'dashboard'
-          ? 'bg-white text-brand-700 border border-brand-200'
-          : 'text-slate-600 border border-transparent hover:text-slate-900 hover:bg-white/60'}"
+    <div class="relative w-full md:w-auto min-w-0">
+      <nav
+        bind:this={navEl}
+        onscroll={updateNavScrollHint}
+        aria-label="主导航"
+        class="flex items-center bg-slate-100/80 p-1 rounded-lg border border-slate-200 text-xs sm:text-sm overflow-x-auto no-scrollbar w-full md:w-auto justify-between sm:justify-start gap-1"
       >
-        <LayoutDashboard size={14} class="shrink-0" aria-hidden="true" />
-        <span>仪表盘</span>
-      </a>
+        {#if navMode === 'gateway'}
+          <a
+            href="#/gateway"
+            aria-current={store.currentTab === 'gateway' && gatewayStore.section === 'overview'
+              ? 'page'
+              : undefined}
+            onclick={(e) => {
+              if (!isPlainLeftClick(e)) return;
+              e.preventDefault();
+              store.navigate('gateway', { gatewaySection: 'overview' });
+            }}
+            class="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md transition-colors duration-150 font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
+              'gateway' && gatewayStore.section === 'overview'
+              ? 'bg-white text-brand-700 border border-brand-200'
+              : 'text-slate-600 border border-transparent hover:text-slate-900 hover:bg-white/60'}"
+          >
+            <Activity size={14} class="shrink-0" aria-hidden="true" />
+            <span>概览</span>
+          </a>
 
-      <a
-        href="#/sources"
-        onclick={(e) => {
-          e.preventDefault();
-          store.navigate('sources', {});
-        }}
-        class="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md transition-all duration-150 font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
-        'sources'
-          ? 'bg-white text-brand-700 border border-brand-200'
-          : 'text-slate-600 border border-transparent hover:text-slate-900 hover:bg-white/60'}"
-      >
-        <Network size={14} class="shrink-0" aria-hidden="true" />
-        <span>节点源</span>
-        {#if store.hasDirtySources}
-          <span
-            class="h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0"
-            title="有未保存的节点源草稿"
-            aria-hidden="true"
-          ></span>
-          <span class="sr-only">（有未保存修改）</span>
-        {/if}
-        <span
-          class="text-[10px] sm:text-xs px-1.5 rounded border font-mono tabular-nums whitespace-nowrap {store.currentTab ===
-          'sources'
-            ? 'bg-brand-50 text-brand-700 border-brand-200'
-            : 'bg-white text-slate-500 border-slate-200'}"
-        >
-          {store.sources.length}
-        </span>
-      </a>
+          <a
+            href="#/gateway/config"
+            aria-current={store.currentTab === 'gateway' && gatewayStore.section === 'config'
+              ? 'page'
+              : undefined}
+            onclick={(e) => {
+              if (!isPlainLeftClick(e)) return;
+              e.preventDefault();
+              store.navigate('gateway', { gatewaySection: 'config' });
+            }}
+            class="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md transition-colors duration-150 font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
+              'gateway' && gatewayStore.section === 'config'
+              ? 'bg-white text-brand-700 border border-brand-200'
+              : 'text-slate-600 border border-transparent hover:text-slate-900 hover:bg-white/60'}"
+          >
+            <SlidersHorizontal size={14} class="shrink-0" aria-hidden="true" />
+            <span>网关配置</span>
+            {#if gatewayStore.hasDirtyConfig}
+              <span
+                class="h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0"
+                title="有未保存的网关配置草稿"
+                aria-hidden="true"
+              ></span>
+              <span class="sr-only">（有未保存修改）</span>
+            {/if}
+          </a>
 
-      <a
-        href="#/templates"
-        onclick={(e) => {
-          e.preventDefault();
-          store.navigate('templates', {});
-        }}
-        class="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md transition-all duration-150 font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
-        'templates'
-          ? 'bg-white text-brand-700 border border-brand-200'
-          : 'text-slate-600 border border-transparent hover:text-slate-900 hover:bg-white/60'}"
-      >
-        <FileCode2 size={14} class="shrink-0" aria-hidden="true" />
-        <span>配置模板</span>
-        {#if store.hasDirtyTemplates}
-          <span
-            class="h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0"
-            title="有未保存的配置模板草稿"
-            aria-hidden="true"
-          ></span>
-          <span class="sr-only">（有未保存修改）</span>
-        {/if}
-        <span
-          class="text-[10px] sm:text-xs px-1.5 rounded border font-mono tabular-nums whitespace-nowrap {store.currentTab ===
-          'templates'
-            ? 'bg-brand-50 text-brand-700 border-brand-200'
-            : 'bg-white text-slate-500 border-slate-200'}"
-        >
-          {store.templates.length}
-        </span>
-      </a>
+          <a
+            href="#/gateway/logs"
+            aria-current={store.currentTab === 'gateway' && gatewayStore.section === 'logs'
+              ? 'page'
+              : undefined}
+            onclick={(e) => {
+              if (!isPlainLeftClick(e)) return;
+              e.preventDefault();
+              store.navigate('gateway', { gatewaySection: 'logs' });
+            }}
+            class="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md transition-colors duration-150 font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
+              'gateway' && gatewayStore.section === 'logs'
+              ? 'bg-white text-brand-700 border border-brand-200'
+              : 'text-slate-600 border border-transparent hover:text-slate-900 hover:bg-white/60'}"
+          >
+            <ScrollText size={14} class="shrink-0" aria-hidden="true" />
+            <span>日志</span>
+          </a>
+        {:else}
+          {#if navMode === 'hybrid'}
+            <a
+              href="#/gateway"
+              aria-current={store.currentTab === 'gateway' ? 'page' : undefined}
+              onclick={(e) => {
+                if (!isPlainLeftClick(e)) return;
+                e.preventDefault();
+                store.navigate('gateway', { gatewaySection: gatewayStore.section || 'overview' });
+              }}
+              class="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md transition-colors duration-150 font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
+              'gateway'
+                ? 'bg-white text-brand-700 border border-brand-200'
+                : 'text-slate-600 border border-transparent hover:text-slate-900 hover:bg-white/60'}"
+            >
+              <Router size={14} class="shrink-0" aria-hidden="true" />
+              <span>网关</span>
+              {#if gatewayStore.hasDirtyConfig}
+                <span
+                  class="h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0"
+                  title="有未保存的网关配置草稿"
+                  aria-hidden="true"
+                ></span>
+                <span class="sr-only">（有未保存修改）</span>
+              {/if}
+            </a>
+          {/if}
 
-      <a
-        href="#/profiles"
-        onclick={(e) => {
-          e.preventDefault();
-          store.navigate('profiles', {});
-        }}
-        class="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md transition-all duration-150 font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
-        'profiles'
-          ? 'bg-white text-brand-700 border border-brand-200'
-          : 'text-slate-600 border border-transparent hover:text-slate-900 hover:bg-white/60'}"
-      >
-        <Boxes size={14} class="shrink-0" aria-hidden="true" />
-        <span>订阅</span>
-        {#if store.hasDirtySubscription}
-          <span
-            class="h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0"
-            title="有未保存的订阅草稿"
-            aria-hidden="true"
-          ></span>
-          <span class="sr-only">（有未保存修改）</span>
+          <a
+            href="#/dashboard"
+            aria-current={store.currentTab === 'dashboard' ? 'page' : undefined}
+            onclick={(e) => {
+              if (!isPlainLeftClick(e)) return;
+              e.preventDefault();
+              store.navigate('dashboard');
+            }}
+            class="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md transition-colors duration-150 font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
+            'dashboard'
+              ? 'bg-white text-brand-700 border border-brand-200'
+              : 'text-slate-600 border border-transparent hover:text-slate-900 hover:bg-white/60'}"
+          >
+            <LayoutDashboard size={14} class="shrink-0" aria-hidden="true" />
+            <span>仪表盘</span>
+          </a>
+
+          <a
+            href="#/sources"
+            aria-current={store.currentTab === 'sources' ? 'page' : undefined}
+            onclick={(e) => {
+              if (!isPlainLeftClick(e)) return;
+              e.preventDefault();
+              store.navigate('sources', {});
+            }}
+            class="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md transition-colors duration-150 font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
+            'sources'
+              ? 'bg-white text-brand-700 border border-brand-200'
+              : 'text-slate-600 border border-transparent hover:text-slate-900 hover:bg-white/60'}"
+          >
+            <Network size={14} class="shrink-0" aria-hidden="true" />
+            <span>节点源</span>
+            {#if store.hasDirtySources}
+              <span
+                class="h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0"
+                title="有未保存的节点源草稿"
+                aria-hidden="true"
+              ></span>
+              <span class="sr-only">（有未保存修改）</span>
+            {/if}
+            <span
+              class="text-[10px] sm:text-xs px-1.5 rounded border font-mono tabular-nums whitespace-nowrap {store.currentTab ===
+              'sources'
+                ? 'bg-brand-50 text-brand-700 border-brand-200'
+                : 'bg-white text-slate-500 border-slate-200'}"
+            >
+              {store.sources.length}
+            </span>
+          </a>
+
+          <a
+            href="#/templates"
+            aria-current={store.currentTab === 'templates' ? 'page' : undefined}
+            onclick={(e) => {
+              if (!isPlainLeftClick(e)) return;
+              e.preventDefault();
+              store.navigate('templates', {});
+            }}
+            class="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md transition-colors duration-150 font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
+            'templates'
+              ? 'bg-white text-brand-700 border border-brand-200'
+              : 'text-slate-600 border border-transparent hover:text-slate-900 hover:bg-white/60'}"
+          >
+            <FileCode2 size={14} class="shrink-0" aria-hidden="true" />
+            <span>配置模板</span>
+            {#if store.hasDirtyTemplates}
+              <span
+                class="h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0"
+                title="有未保存的配置模板草稿"
+                aria-hidden="true"
+              ></span>
+              <span class="sr-only">（有未保存修改）</span>
+            {/if}
+            <span
+              class="text-[10px] sm:text-xs px-1.5 rounded border font-mono tabular-nums whitespace-nowrap {store.currentTab ===
+              'templates'
+                ? 'bg-brand-50 text-brand-700 border-brand-200'
+                : 'bg-white text-slate-500 border-slate-200'}"
+            >
+              {store.templates.length}
+            </span>
+          </a>
+
+          <a
+            href="#/profiles"
+            aria-current={store.currentTab === 'profiles' ? 'page' : undefined}
+            onclick={(e) => {
+              if (!isPlainLeftClick(e)) return;
+              e.preventDefault();
+              store.navigate('profiles', {});
+            }}
+            class="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md transition-colors duration-150 font-medium whitespace-nowrap shrink-0 flex-1 sm:flex-initial {store.currentTab ===
+            'profiles'
+              ? 'bg-white text-brand-700 border border-brand-200'
+              : 'text-slate-600 border border-transparent hover:text-slate-900 hover:bg-white/60'}"
+          >
+            <Boxes size={14} class="shrink-0" aria-hidden="true" />
+            <span>订阅</span>
+            {#if store.hasDirtySubscription}
+              <span
+                class="h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0"
+                title="有未保存的订阅草稿"
+                aria-hidden="true"
+              ></span>
+              <span class="sr-only">（有未保存修改）</span>
+            {/if}
+            <span
+              class="text-[10px] sm:text-xs px-1.5 rounded border font-mono tabular-nums whitespace-nowrap {store.currentTab ===
+              'profiles'
+                ? 'bg-brand-50 text-brand-700 border-brand-200'
+                : 'bg-white text-slate-500 border-slate-200'}"
+            >
+              {store.profiles.length}
+            </span>
+          </a>
         {/if}
-        <span
-          class="text-[10px] sm:text-xs px-1.5 rounded border font-mono tabular-nums whitespace-nowrap {store.currentTab ===
-          'profiles'
-            ? 'bg-brand-50 text-brand-700 border-brand-200'
-            : 'bg-white text-slate-500 border-slate-200'}"
+      </nav>
+      {#if showScrollHint}
+        <button
+          type="button"
+          onclick={() => navEl?.scrollBy({ left: 140, behavior: 'smooth' })}
+          aria-label="向右查看更多导航项"
+          class="absolute inset-y-1 right-1 px-1 rounded-r-md border-l border-slate-200 bg-slate-100/95 text-slate-500 hover:text-slate-700 flex items-center md:hidden cursor-pointer"
         >
-          {store.profiles.length}
-        </span>
-      </a>
-    </nav>
+          <ChevronRight size={14} aria-hidden="true" />
+        </button>
+      {/if}
+    </div>
 
     <button
       type="button"
@@ -218,9 +364,12 @@
       <p class="mt-2 text-xs text-slate-500 leading-relaxed">
         {leavePrompt(store.pendingKind())?.body || ''}
       </p>
-      {#if store.profileSaveError || store.templateSaveError || store.sourceSaveError}
+      {#if store.profileSaveError || store.templateSaveError || store.sourceSaveError || gatewayStore.gatewayConfigError}
         <p aria-live="polite" class="mt-3 text-xs text-rose-700">
-          {store.profileSaveError || store.templateSaveError || store.sourceSaveError}
+          {store.profileSaveError ||
+            store.templateSaveError ||
+            store.sourceSaveError ||
+            gatewayStore.gatewayConfigError}
         </p>
       {/if}
       <div class="mt-5 flex flex-wrap justify-end gap-2">

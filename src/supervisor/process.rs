@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -10,8 +11,8 @@ use tracing::{error, info, warn};
 
 use crate::config::validator::ConfigValidator;
 use crate::control::{
-    CnIpInflightGuard, GatewayCommand, PendingRefreshReply, PendingSingBoxSwitch,
-    SingBoxInflightGuard, SourceInflightGuard,
+    CnIpInflightGuard, GatewayCommand, LogRingBuffer, LogSource, PendingRefreshReply,
+    PendingSingBoxSwitch, SingBoxInflightGuard, SourceInflightGuard,
 };
 use crate::error::{CantoError, Result};
 use crate::singbox::{
@@ -57,6 +58,7 @@ pub struct ProcessSupervisor {
     config_path: PathBuf,
     work_dir: PathBuf,
     health_window: Duration,
+    log_buffer: Option<Arc<LogRingBuffer>>,
 }
 
 impl ProcessSupervisor {
@@ -67,7 +69,13 @@ impl ProcessSupervisor {
             config_path,
             work_dir,
             health_window: DEFAULT_HEALTH_WINDOW,
+            log_buffer: None,
         }
+    }
+
+    pub fn with_log_buffer(mut self, log_buffer: Arc<LogRingBuffer>) -> Self {
+        self.log_buffer = Some(log_buffer);
+        self
     }
 
     pub fn with_health_window(mut self, window: Duration) -> Self {
@@ -280,7 +288,7 @@ impl ProcessSupervisor {
                 Ok(None)
             }
             _ = sighup.recv() => Ok(Some(SupervisorTick::CnIpFileReload)),
-            cmd = recv_command(cmd_rx) => Ok(Some(map_command(cmd))),
+            cmd = recv_supported_command(cmd_rx) => Ok(Some(cmd)),
             _ = sleep_until_opt(source_deadline) => Ok(Some(SupervisorTick::SourceRefresh)),
             _ = sleep_until_opt(cnip_deadline) => Ok(Some(SupervisorTick::CnIpRefresh)),
         }
@@ -303,13 +311,13 @@ impl ProcessSupervisor {
                 Self::terminate_child(child).await;
                 Ok(None)
             }
-            cmd = recv_command(cmd_rx) => Ok(Some(map_command(cmd))),
+            cmd = recv_supported_command(cmd_rx) => Ok(Some(cmd)),
             _ = sleep_until_opt(source_deadline) => Ok(Some(SupervisorTick::SourceRefresh)),
             _ = sleep_until_opt(cnip_deadline) => Ok(Some(SupervisorTick::CnIpRefresh)),
         }
     }
 
-    async fn spawn_child(&self) -> Result<Child> {
+    pub(crate) async fn spawn_child(&self) -> Result<Child> {
         if !self.config_path.exists() {
             return Err(CantoError::Config(format!(
                 "Config file '{}' does not exist. Did you generate it first?",
@@ -345,19 +353,27 @@ impl ProcessSupervisor {
         let stderr = child.stderr.take();
 
         if let Some(stdout) = stdout {
+            let log_buffer = self.log_buffer.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stdout).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
                     info!(target: "sing_box", "{line}");
+                    if let Some(ref buf) = log_buffer {
+                        buf.push(LogSource::SingBox, "info", line);
+                    }
                 }
             });
         }
 
         if let Some(stderr) = stderr {
+            let log_buffer = self.log_buffer.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
                     warn!(target: "sing_box", "{line}");
+                    if let Some(ref buf) = log_buffer {
+                        buf.push(LogSource::SingBox, "warn", line);
+                    }
                 }
             });
         }
@@ -365,7 +381,7 @@ impl ProcessSupervisor {
         Ok(child)
     }
 
-    fn map_exit_status(status: std::io::Result<std::process::ExitStatus>) -> Result<()> {
+    pub(crate) fn map_exit_status(status: std::io::Result<std::process::ExitStatus>) -> Result<()> {
         match status {
             Ok(exit_status) => {
                 if exit_status.success() {
@@ -386,7 +402,7 @@ impl ProcessSupervisor {
         }
     }
 
-    async fn terminate_child(child: &mut Child) {
+    pub(crate) async fn terminate_child(child: &mut Child) {
         #[cfg(unix)]
         {
             if let Some(pid) = child.id() {
@@ -412,26 +428,38 @@ impl ProcessSupervisor {
     }
 }
 
-fn map_command(cmd: GatewayCommand) -> SupervisorTick {
+fn map_command(cmd: GatewayCommand) -> Option<SupervisorTick> {
     match cmd {
         GatewayCommand::RefreshSource { force, guard } => {
-            SupervisorTick::ManualSourceRefresh { force, guard }
+            Some(SupervisorTick::ManualSourceRefresh { force, guard })
         }
         GatewayCommand::RefreshCnIp { force, guard } => {
-            SupervisorTick::ManualCnIpRefresh { force, guard }
+            Some(SupervisorTick::ManualCnIpRefresh { force, guard })
         }
         GatewayCommand::UpdateSingBox {
             version,
             force,
             guard,
-        } => SupervisorTick::ManualSingBoxUpdate {
+        } => Some(SupervisorTick::ManualSingBoxUpdate {
             version,
             force,
             guard,
-        },
-        GatewayCommand::ApplyStagedSingBox(switch) => SupervisorTick::ApplyStagedSingBox(switch),
+        }),
+        GatewayCommand::ApplyStagedSingBox(switch) => {
+            Some(SupervisorTick::ApplyStagedSingBox(switch))
+        }
         GatewayCommand::RollbackSingBox { guard } => {
-            SupervisorTick::ManualSingBoxRollback { guard }
+            Some(SupervisorTick::ManualSingBoxRollback { guard })
+        }
+        GatewayCommand::StartGateway { guard }
+        | GatewayCommand::StopGateway { guard }
+        | GatewayCommand::RestartSingBox { guard }
+        | GatewayCommand::ApplyGatewayConfig { guard, .. }
+        | GatewayCommand::InstallStandbySingBox { guard, .. } => {
+            guard.complete(Err(CantoError::Conflict(
+                "lifecycle commands require GatewayRuntime".to_string(),
+            )));
+            None
         }
     }
 }
@@ -444,13 +472,22 @@ async fn sleep_until_opt(deadline: Option<Instant>) {
     }
 }
 
-async fn recv_command(cmd_rx: Option<&mut mpsc::Receiver<GatewayCommand>>) -> GatewayCommand {
-    if let Some(rx) = cmd_rx
-        && let Some(cmd) = rx.recv().await
-    {
-        return cmd;
+async fn recv_supported_command(
+    mut cmd_rx: Option<&mut mpsc::Receiver<GatewayCommand>>,
+) -> SupervisorTick {
+    loop {
+        let Some(rx) = cmd_rx.as_mut() else {
+            std::future::pending::<()>().await;
+            unreachable!()
+        };
+        let Some(cmd) = rx.recv().await else {
+            std::future::pending::<()>().await;
+            unreachable!()
+        };
+        if let Some(tick) = map_command(cmd) {
+            return tick;
+        }
     }
-    std::future::pending::<GatewayCommand>().await
 }
 
 impl crate::config::validator::ConfigValidator for ProcessSupervisor {

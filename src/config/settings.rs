@@ -174,12 +174,10 @@ impl<'de> Deserialize<'de> for PortsFilter {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct Settings {
     pub canto: CantoSettings,
-    pub singbox: SingBoxSettings,
-    pub network: NetworkSettings,
     pub web: WebSettings,
 }
 
@@ -187,22 +185,34 @@ pub struct Settings {
 #[serde(default)]
 pub struct WebSettings {
     pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub studio: bool,
+    #[serde(default)]
+    pub gateway: bool,
+    #[serde(default)]
+    pub wan_access: bool,
     pub listen: String,
     pub admin_token: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public_url: Option<String>,
     #[serde(default = "default_source_refresh_ttl_secs")]
     pub source_refresh_ttl_secs: u64,
+    #[serde(skip)]
+    pub admin_token_from_env: bool,
 }
 
 impl Default for WebSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            studio: true,
+            gateway: false,
+            wan_access: false,
             listen: "0.0.0.0:5800".to_string(),
             admin_token: String::new(),
             public_url: None,
             source_refresh_ttl_secs: default_source_refresh_ttl_secs(),
+            admin_token_from_env: false,
         }
     }
 }
@@ -212,6 +222,18 @@ fn default_source_refresh_ttl_secs() -> u64 {
 }
 
 impl WebSettings {
+    pub fn validate(&self) -> Result<()> {
+        if self.enabled {
+            if !self.studio && !self.gateway {
+                return Err(CantoError::Config(
+                    "when [web].enabled is true, at least one of [web].studio or [web].gateway must be true".to_string(),
+                ));
+            }
+            crate::config::overlay::parse_listen_port(&self.listen)?;
+        }
+        Ok(())
+    }
+
     pub fn resolve_public_url(&self) -> String {
         if let Some(ref url) = self.public_url {
             let trimmed = url.trim();
@@ -223,7 +245,7 @@ impl WebSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CantoSettings {
     pub work_dir: PathBuf,
@@ -288,11 +310,18 @@ impl SingBoxUpdateSettings {
 }
 
 fn validate_http_base_url(raw: &str, field: &str) -> Result<String> {
+    let validated = validate_http_url(raw, field, false)?;
+    Ok(validated.trim_end_matches('/').to_string())
+}
+
+pub(crate) fn validate_http_url(
+    raw: &str,
+    field: &str,
+    allow_query_or_fragment: bool,
+) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(CantoError::Config(format!(
-            "{field} entry must not be empty"
-        )));
+        return Err(CantoError::Config(format!("{field} must not be empty")));
     }
     if trimmed.chars().any(char::is_whitespace) {
         return Err(CantoError::Config(format!(
@@ -306,15 +335,15 @@ fn validate_http_base_url(raw: &str, field: &str) -> Result<String> {
             "{field} must use http:// or https:// with a host: '{trimmed}'"
         )));
     }
-    if parsed.query().is_some() || parsed.fragment().is_some() {
+    if !allow_query_or_fragment && (parsed.query().is_some() || parsed.fragment().is_some()) {
         return Err(CantoError::Config(format!(
             "{field} must not include query parameters or fragments: '{trimmed}'"
         )));
     }
-    Ok(trimmed.trim_end_matches('/').to_string())
+    Ok(trimmed.to_string())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SingBoxSettings {
     pub binary: PathBuf,
@@ -347,7 +376,7 @@ impl Default for SingBoxSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkSettings {
     #[serde(default = "default_false")]
     pub enabled: bool,
@@ -532,11 +561,19 @@ impl NetworkSettings {
 }
 
 impl Settings {
-    /// Load settings from an explicit file or standard search paths, then apply `CANTO_*` env overrides
+    /// Load bootstrap settings from an explicit file or standard search paths,
+    /// then apply bootstrap `CANTO_*` environment overrides.
+    ///
+    /// Callers must invoke `settings.validate()` (after applying any CLI overrides such as
+    /// `canto run --gateway-web`).
     pub fn load(custom_path: Option<&Path>) -> Result<Self> {
         let mut settings = Self::load_without_env(custom_path)?;
         settings.apply_env_overrides()?;
         Ok(settings)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.web.validate()
     }
 
     fn load_without_env(custom_path: Option<&Path>) -> Result<Self> {
@@ -581,36 +618,24 @@ impl Settings {
         if let Some(val) = non_empty_env(&get_var, "CANTO_WORK_DIR") {
             self.canto.work_dir = PathBuf::from(val);
         }
-        if let Some(val) = non_empty_env(&get_var, "CANTO_SINGBOX_BINARY") {
-            self.singbox.binary = PathBuf::from(val);
-        }
-        if let Some(val) = non_empty_env(&get_var, "CANTO_SINGBOX_SOURCE") {
-            self.singbox.source = val;
-        }
-        if let Some(val) = non_empty_env(&get_var, "CANTO_SINGBOX_CONFIG_PATH") {
-            self.singbox.config_path = PathBuf::from(val);
-        }
-        if let Some(val) = non_empty_env(&get_var, "CANTO_SINGBOX_REFRESH_INTERVAL_SECS") {
-            self.singbox.refresh_interval_secs = val.parse::<u64>().map_err(|e| {
-                CantoError::Config(format!(
-                    "Invalid CANTO_SINGBOX_REFRESH_INTERVAL_SECS '{val}': {e}"
-                ))
-            })?;
-        }
-        if let Some(val) = non_empty_env(&get_var, "CANTO_SINGBOX_CLASH_API_LISTEN") {
-            self.singbox.clash_api_listen = Some(val);
-        }
-        if let Some(val) = non_empty_env(&get_var, "CANTO_NETWORK_ENABLED") {
-            self.network.enabled = parse_bool_env("CANTO_NETWORK_ENABLED", &val)?;
-        }
         if let Some(val) = non_empty_env(&get_var, "CANTO_WEB_ENABLED") {
             self.web.enabled = parse_bool_env("CANTO_WEB_ENABLED", &val)?;
+        }
+        if let Some(val) = non_empty_env(&get_var, "CANTO_WEB_STUDIO") {
+            self.web.studio = parse_bool_env("CANTO_WEB_STUDIO", &val)?;
+        }
+        if let Some(val) = non_empty_env(&get_var, "CANTO_WEB_GATEWAY") {
+            self.web.gateway = parse_bool_env("CANTO_WEB_GATEWAY", &val)?;
+        }
+        if let Some(val) = non_empty_env(&get_var, "CANTO_WEB_WAN_ACCESS") {
+            self.web.wan_access = parse_bool_env("CANTO_WEB_WAN_ACCESS", &val)?;
         }
         if let Some(val) = non_empty_env(&get_var, "CANTO_WEB_LISTEN") {
             self.web.listen = val;
         }
         if let Some(val) = non_empty_env(&get_var, "CANTO_ADMIN_TOKEN") {
             self.web.admin_token = val;
+            self.web.admin_token_from_env = true;
         }
         if let Some(val) = non_empty_env(&get_var, "CANTO_PUBLIC_URL") {
             self.web.public_url = Some(val);
@@ -625,6 +650,26 @@ impl Settings {
         Ok(())
     }
 
+    pub fn from_toml_str(content: &str) -> Result<Self> {
+        let table: toml::Table = toml::from_str(content)
+            .map_err(|e| CantoError::Config(format!("Failed to parse TOML configuration: {e}")))?;
+        let mut removed = Vec::new();
+        if table.contains_key("singbox") {
+            removed.push("[singbox]");
+        }
+        if table.contains_key("network") {
+            removed.push("[network]");
+        }
+        if !removed.is_empty() {
+            return Err(CantoError::Config(format!(
+                "Removed legacy section(s) {} found in canto.toml. canto.toml only holds bootstrap settings ([canto] and [web]); migrate gateway settings to work_dir/gateway.json",
+                removed.join(" and ")
+            )));
+        }
+        toml::from_str(content)
+            .map_err(|e| CantoError::Config(format!("Failed to parse TOML configuration: {e}")))
+    }
+
     pub fn from_file(path: &Path) -> Result<Self> {
         let content = fs::read_to_string(path).map_err(|e| {
             CantoError::Config(format!(
@@ -633,14 +678,12 @@ impl Settings {
             ))
         })?;
 
-        let settings: Self = toml::from_str(&content).map_err(|e| {
+        Self::from_toml_str(&content).map_err(|e| {
             CantoError::Config(format!(
-                "Failed to parse TOML configuration at '{}': {e}",
+                "Invalid bootstrap configuration at '{}': {e}",
                 path.display()
             ))
-        })?;
-
-        Ok(settings)
+        })
     }
 
     pub fn to_toml_string(&self) -> Result<String> {

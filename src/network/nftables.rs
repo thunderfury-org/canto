@@ -22,6 +22,7 @@ pub struct ResolvedNetworkAssets {
     pub cnip: Vec<String>,
     pub dns_bypass_gids: Vec<u32>,
     pub hints: RuntimeNetworkHints,
+    pub web_port: Option<u16>,
 }
 
 pub struct NftablesManager<'a> {
@@ -199,7 +200,7 @@ impl<'a> NftablesManager<'a> {
         cnip: &[String],
     ) -> String {
         let mut out = String::new();
-        if self.settings.lan {
+        if self.settings.lan || self.has_web_port() {
             out.push_str(&format_interval_set(
                 "lan_ipv6",
                 "ipv6_addr",
@@ -361,22 +362,39 @@ impl<'a> NftablesManager<'a> {
         if self.settings.lan {
             lines.push("        ip saddr @lan_ipv4 accept".to_string());
             lines.push("        ip6 saddr @lan_ipv6 accept".to_string());
+        } else if let Some(web_port) = self.assets.and_then(|a| a.web_port) {
+            lines.push(format!(
+                "        ip saddr @lan_ipv4 tcp dport {web_port} accept"
+            ));
+            lines.push(format!(
+                "        ip6 saddr @lan_ipv6 tcp dport {web_port} accept"
+            ));
         }
         if self.settings.docker {
             lines.push(format!("        {docker_match} accept"));
         }
-        let ports = self
-            .protected_ports()
+        let tcp_ports = self
+            .protected_tcp_ports()
             .into_iter()
             .map(|p| p.to_string())
             .collect::<Vec<_>>()
             .join(", ");
-        lines.push(format!("        tcp dport {{ {ports} }} reject"));
-        lines.push(format!("        udp dport {{ {ports} }} reject"));
+        let udp_ports = self
+            .protected_udp_ports()
+            .into_iter()
+            .map(|p| p.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!("        tcp dport {{ {tcp_ports} }} reject"));
+        lines.push(format!("        udp dport {{ {udp_ports} }} reject"));
         lines.join("\n")
     }
 
-    fn protected_ports(&self) -> Vec<u16> {
+    fn has_web_port(&self) -> bool {
+        self.assets.and_then(|a| a.web_port).is_some()
+    }
+
+    fn protected_udp_ports(&self) -> Vec<u16> {
         let mut ports = vec![
             self.settings.mixed_port,
             self.settings.tproxy_port,
@@ -384,6 +402,16 @@ impl<'a> NftablesManager<'a> {
         ];
         if let Some(api_port) = self.assets.and_then(|a| a.hints.clash_api_port) {
             ports.push(api_port);
+        }
+        ports.sort_unstable();
+        ports.dedup();
+        ports
+    }
+
+    fn protected_tcp_ports(&self) -> Vec<u16> {
+        let mut ports = self.protected_udp_ports();
+        if let Some(web_port) = self.assets.and_then(|a| a.web_port) {
+            ports.push(web_port);
         }
         ports.sort_unstable();
         ports.dedup();

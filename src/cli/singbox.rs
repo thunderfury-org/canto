@@ -1,7 +1,7 @@
 use tracing::info;
 
 use crate::cli::SingboxCommands;
-use crate::config::Settings;
+use crate::config::{GatewayConfig, Settings, require_gateway_config};
 use crate::control::{
     ControlClient, SingBoxObservabilitySnapshot, SingBoxOperation, SingBoxUpdateStatus,
     control_socket_path, is_control_socket_active,
@@ -14,20 +14,17 @@ use crate::singbox::{
 };
 
 pub async fn handle_singbox(cmd: SingboxCommands, settings: Settings) -> Result<()> {
-    settings.singbox.update.validate()?;
-    let paths = resolve_binary_paths(&settings.singbox.binary, &settings.canto.work_dir);
+    let gateway = require_gateway_config(&settings.canto.work_dir)?;
+    gateway.singbox.update.validate()?;
+    let paths = resolve_binary_paths(&gateway.singbox.binary, &settings.canto.work_dir);
     let socket_path = control_socket_path(&settings.canto.work_dir);
 
     match cmd {
         SingboxCommands::Check { version } => {
-            let client = GitHubReleaseClient::new(settings.singbox.update.api_base_url.as_deref())?;
-            let report = check_sing_box(
-                &paths,
-                &settings.singbox.update,
-                version.as_deref(),
-                &client,
-            )
-            .await?;
+            let client = GitHubReleaseClient::new(gateway.singbox.update.api_base_url.as_deref())?;
+            let report =
+                check_sing_box(&paths, &gateway.singbox.update, version.as_deref(), &client)
+                    .await?;
             info!(
                 "sing-box binary: {} (managed={}, installed={}, version_spec={}, target={}, asset={})",
                 report.binary_path,
@@ -59,12 +56,12 @@ pub async fn handle_singbox(cmd: SingboxCommands, settings: Settings) -> Result<
                     socket_path.display()
                 )));
             }
-            let client = GitHubReleaseClient::new(settings.singbox.update.api_base_url.as_deref())?;
+            let client = GitHubReleaseClient::new(gateway.singbox.update.api_base_url.as_deref())?;
             let outcome = install_offline(
                 &paths,
-                &settings.singbox.update,
+                &gateway.singbox.update,
                 &settings.canto.work_dir,
-                &settings.singbox.config_path,
+                &gateway.singbox.config_path,
                 version.as_deref(),
                 force,
                 skip_config_check,
@@ -104,7 +101,7 @@ pub async fn handle_singbox(cmd: SingboxCommands, settings: Settings) -> Result<
                 let outcome = rollback_offline(
                     &paths,
                     &settings.canto.work_dir,
-                    &settings.singbox.config_path,
+                    &gateway.singbox.config_path,
                 )?;
                 info!(
                     "sing-box binary rolled back offline ({} -> {}): {}",
@@ -205,21 +202,21 @@ pub fn log_live_sing_box_status(sb: &SingBoxObservabilitySnapshot) {
 }
 
 /// Logs offline sing-box binary metadata and local version probe without querying GitHub.
-pub fn log_offline_sing_box_status(settings: &Settings) {
-    let paths = resolve_binary_paths(&settings.singbox.binary, &settings.canto.work_dir);
+pub fn log_offline_sing_box_status(work_dir: &std::path::Path, gateway: &GatewayConfig) {
+    let paths = resolve_binary_paths(&gateway.singbox.binary, work_dir);
     let backup = paths.backup_path().ok();
     let has_backup = backup.as_ref().is_some_and(|p| p.is_file());
     let backup_ver = backup
         .as_deref()
         .and_then(probe_optional_binary)
         .map(|p| probe_version_label(&p));
-    let meta = read_sing_box_meta(&sing_box_meta_path(&settings.canto.work_dir));
+    let meta = read_sing_box_meta(&sing_box_meta_path(work_dir));
     info!(
         "sing-box update policy: version_spec={}, auto_download={}, keep_backup={}, target={}, has_backup={}, backup_version={}",
-        settings.singbox.update.version,
-        settings.singbox.update.auto_download,
-        settings.singbox.update.keep_backup,
-        resolve_display_target(settings.singbox.update.target.as_deref()),
+        gateway.singbox.update.version,
+        gateway.singbox.update.auto_download,
+        gateway.singbox.update.keep_backup,
+        resolve_display_target(gateway.singbox.update.target.as_deref()),
         has_backup,
         backup_ver.as_deref().unwrap_or("none")
     );

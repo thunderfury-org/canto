@@ -2,11 +2,13 @@
   import { onMount } from 'svelte';
   import { Tooltip } from 'bits-ui';
   import { store } from './data/store.svelte.js';
+  import { gatewayStore } from './data/gatewayStore.svelte.js';
   import { AUTH_CHECKING, AUTH_ENTERED } from './data/studioAuth.js';
   import { initRouter, syncHash } from './data/router.js';
   import Navbar from './components/Navbar.svelte';
   import AuthGate from './components/AuthGate.svelte';
   import DashboardView from './views/DashboardView.svelte';
+  import GatewayShell from './views/GatewayShell.svelte';
   import TemplateEditor from './views/TemplateEditor.svelte';
   import SourceManager from './views/SourceManager.svelte';
   import ProfileView from './views/ProfileView.svelte';
@@ -17,7 +19,13 @@
   onMount(() => {
     const cleanup = initRouter(store);
     const onBeforeUnload = (event) => {
-      if (!store.hasDirtyTemplates && !store.hasDirtySources && !store.hasDirtySubscription) return;
+      if (
+        !store.hasDirtyTemplates &&
+        !store.hasDirtySources &&
+        !store.hasDirtySubscription &&
+        !gatewayStore.hasDirtyConfig
+      )
+        return;
       event.preventDefault();
       event.returnValue = '';
     };
@@ -56,6 +64,8 @@
         id: store.creatingProfile ? null : profId,
         subtab: store.creatingProfile ? 'new' : null,
       });
+    } else if (tab === 'gateway') {
+      syncHash({ tab, gatewaySection: gatewayStore.section });
     } else {
       syncHash({ tab });
     }
@@ -95,7 +105,9 @@
         tabindex="-1"
         class="flex-1 max-w-6xl w-full mx-auto px-4 py-6 md:px-6 md:py-8"
       >
-        {#if store.currentTab === 'dashboard'}
+        {#if store.currentTab === 'gateway'}
+          <GatewayShell />
+        {:else if store.currentTab === 'dashboard'}
           <DashboardView />
         {:else if store.currentTab === 'templates'}
           <TemplateEditor />

@@ -1,12 +1,17 @@
+pub mod lifecycle;
+pub mod logs;
 pub mod protocol;
 pub mod schedule;
 pub mod singbox;
 pub mod state;
 pub mod uds;
 
+pub use lifecycle::{InitialLifecycleConfig, LifecycleOpGuard, classify_config_change};
+pub use logs::{DEFAULT_LOG_CAPACITY, LogEntry, LogFilter, LogRingBuffer, LogSource};
 pub use protocol::{
-    CONTROL_SOCKET_FILE, CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, ControlRequest,
-    ControlResponse, GatewayStatusSnapshot, RefreshTrigger, RefreshTriggerResponse, ScheduleMode,
+    CONTROL_SOCKET_FILE, CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, ConfigChangeTier,
+    ControlRequest, ControlResponse, GatewayActionResponse, GatewayLifecycleState,
+    GatewayStatusSnapshot, RefreshTrigger, RefreshTriggerResponse, ScheduleMode,
     SingBoxObservabilitySnapshot, SingBoxOperation, SingBoxUpdateResponse, SingBoxUpdateStatus,
     SourceObservabilitySnapshot, control_socket_path,
 };
@@ -20,8 +25,8 @@ pub use singbox::{
 pub use state::{
     CnIpInflightGuard, CnIpRefreshOutcomeRecord, GatewayCommand, GatewayControlHandle,
     InflightGuard, InitialCnIpStatusConfig, InitialStatusConfig, PendingRefreshReply,
-    SourceInflightGuard, execute_cn_ip_refresh, execute_cn_ip_sighup_reload,
-    execute_source_refresh,
+    SourceInflightGuard, StandbyInstallOverrides, execute_cn_ip_refresh,
+    execute_cn_ip_sighup_reload, execute_source_refresh,
 };
 pub use uds::{
     BoundControlSocket, ControlClient, ControlServer, ensure_no_active_instance,

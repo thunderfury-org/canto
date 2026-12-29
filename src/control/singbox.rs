@@ -257,6 +257,9 @@ impl GatewayControlHandle {
 
     pub fn record_sing_box_outcome(&self, update: SingBoxOutcomeUpdate) {
         let now = now_rfc3339();
+        let outcome = update.outcome;
+        let op = update.operation;
+        let reason = update.reason.clone();
         let mut inner = lock_unpoisoned(&self.inner);
         let sb = &mut inner.snapshot.sing_box;
         sb.binary_path = update.binary_path;
@@ -269,6 +272,20 @@ impl GatewayControlHandle {
         sb.last_target_version = update.target_version;
         sb.last_outcome = Some(update.outcome);
         sb.last_reason = Some(update.reason);
+        drop(inner);
+        let level = match outcome {
+            SingBoxUpdateStatus::Applied | SingBoxUpdateStatus::UpToDate => "info",
+            SingBoxUpdateStatus::RolledBack | SingBoxUpdateStatus::Failed => "warn",
+        };
+        self.log_event(
+            level,
+            format!(
+                "sing-box {} ({}): {}",
+                op.as_str(),
+                outcome.as_str(),
+                reason
+            ),
+        );
     }
 
     fn begin_sing_box_op(
@@ -279,6 +296,17 @@ impl GatewayControlHandle {
         oneshot::Receiver<Result<SingBoxUpdateResponse>>,
     )> {
         let mut inner = lock_unpoisoned(&self.inner);
+        if inner.lifecycle_inflight.is_some() {
+            return Err(CantoError::Conflict(format!(
+                "a gateway lifecycle operation is in progress; cannot start {label}"
+            )));
+        }
+        if inner.snapshot.lifecycle != crate::control::protocol::GatewayLifecycleState::Running {
+            return Err(CantoError::Conflict(format!(
+                "gateway is not running (state: {}); cannot start {label}",
+                inner.snapshot.lifecycle.as_str()
+            )));
+        }
         if inner.sing_box_inflight.is_some() {
             return Err(CantoError::Conflict(format!(
                 "another sing-box binary operation is already in progress; cannot start {label}"
