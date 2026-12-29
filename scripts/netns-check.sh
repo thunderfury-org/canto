@@ -412,6 +412,22 @@ wait_for_ready() {
     return 1
 }
 
+wait_for_gateway_settled() {
+    local i out=""
+    for i in $(seq 1 40); do
+        if out="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" status 2>&1)"; then
+            if grep -F -q "gateway: Running" <<<"$out" \
+                && grep -F -q "cn_ip: enabled=true" <<<"$out" \
+                && grep -E -q "gateway recovery:.*in_flight=false" <<<"$out"; then
+                return 0
+            fi
+        fi
+        sleep 0.25
+    done
+    printf '%s\n' "$out" >&2
+    return 1
+}
+
 wait_for_log() {
     local needle="$1"
     local i
@@ -667,21 +683,26 @@ if [[ ! -S "$WORKDIR/run/canto.sock" ]]; then
 fi
 pass "last-good source cache, metadata, and control socket ready"
 
-status_out="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" status 2>&1)"
-if ! grep -F -q "gateway: Running" <<<"$status_out"; then
-    printf '%s\n' "$status_out" >&2
-    fail "canto status did not report live gateway state"
+if ! wait_for_gateway_settled; then
+    sed -n '1,160p' "$WORKDIR/canto.log" >&2 || true
+    fail "canto status did not report settled live gateway state with cn_ip observability"
 fi
-if ! grep -F -q "cn_ip: enabled=true" <<<"$status_out"; then
-    printf '%s\n' "$status_out" >&2
-    fail "canto status did not report live cn_ip observability"
+refresh_out=""
+if ! refresh_out="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" refresh 2>&1)"; then
+    printf '%s\n' "$refresh_out" >&2
+    sed -n '1,160p' "$WORKDIR/canto.log" >&2 || true
+    fail "canto refresh command failed on unchanged source"
 fi
-refresh_out="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" refresh 2>&1)"
 if ! grep -F -q "source refresh skipped" <<<"$refresh_out"; then
     printf '%s\n' "$refresh_out" >&2
     fail "canto refresh on unchanged source did not skip restart"
 fi
-cn_refresh_unchanged="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" refresh cn-ip 2>&1)"
+cn_refresh_unchanged=""
+if ! cn_refresh_unchanged="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" refresh cn-ip 2>&1)"; then
+    printf '%s\n' "$cn_refresh_unchanged" >&2
+    sed -n '1,160p' "$WORKDIR/canto.log" >&2 || true
+    fail "canto refresh cn-ip command failed on unchanged list"
+fi
 if ! grep -F -q "cn_ip refresh skipped" <<<"$cn_refresh_unchanged"; then
     printf '%s\n' "$cn_refresh_unchanged" >&2
     fail "canto refresh cn-ip on unchanged list did not skip nft/write"
@@ -720,7 +741,12 @@ sb_pid_before="$(pgrep -P "$CANTO_PID" | head -n1 || true)"
 [[ -n "$sb_pid_before" ]] || fail "could not determine sing-box child PID before cn-ip refresh"
 sleep 1.1
 printf '%s\n9.9.9.30/32\n' "${WAN_CN}/32" >"$WORKDIR/http/cn_ip.txt"
-cn_refresh_applied="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" refresh cn-ip 2>&1)"
+cn_refresh_applied=""
+if ! cn_refresh_applied="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" refresh cn-ip 2>&1)"; then
+    printf '%s\n' "$cn_refresh_applied" >&2
+    sed -n '1,160p' "$WORKDIR/canto.log" >&2 || true
+    fail "canto refresh cn-ip command failed on updated list"
+fi
 if ! grep -F -q "cn_ip refresh applied" <<<"$cn_refresh_applied"; then
     printf '%s\n' "$cn_refresh_applied" >&2
     fail "canto refresh cn-ip did not apply updated list"

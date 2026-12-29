@@ -3,7 +3,9 @@
 mod gateway_recovery_common;
 
 use canto::CantoError;
-use canto::config::{GatewayConfig, gateway_config_path, load_gateway_config, save_gateway_config};
+use canto::config::{
+    GatewayConfig, RefreshStatus, gateway_config_path, load_gateway_config, save_gateway_config,
+};
 use canto::control::{
     ConfigChangeTier, ControlClient, GatewayLifecycleState, RecoveryMode, RecoveryTrigger,
     control_socket_path,
@@ -719,15 +721,21 @@ async fn test_stop_and_apply_cancel_backoff_and_inflight_conflict() {
     let (runtime, client, ctrl_tx, ctrl_task) = spawn_control_server(&dir, opts).await;
 
     let body = async {
-        // Auto-start holds lifecycle_inflight while health window runs -> manual StopGateway conflicts.
+        // Auto-start holds lifecycle_inflight while health window runs -> manual commands conflict.
         let inflight = wait_status(&client, Duration::from_secs(3), |s| s.recovery.in_flight).await;
         assert!(inflight.recovery.in_flight);
         assert!(matches!(
             client.stop_gateway().await,
             Err(CantoError::Conflict(_))
         ));
+        assert!(matches!(
+            client.refresh_source(false).await,
+            Err(CantoError::Conflict(_))
+        ));
 
         wait_running_settled(&client, Duration::from_secs(3)).await;
+        let refresh_res = client.refresh_source(false).await.unwrap();
+        assert_eq!(refresh_res.status, RefreshStatus::Unchanged);
 
         // Break binary and trigger RestartSingBox failure -> backoff_retry, then StopGateway cancels.
         let bin = dir.join("slow-bin");
