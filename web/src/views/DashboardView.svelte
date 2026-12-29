@@ -2,9 +2,11 @@
   import { onMount } from 'svelte';
   import { store } from '../data/store.svelte.js';
   import { copyTextToClipboard } from '../data/clipboard.js';
+  import { resolveStudioSubscriptionUrl } from '../data/profileShare.js';
   import { formatDateTime } from '../data/listUtils.js';
   import { formatNodeCount, getEffectiveNodes } from '../data/sourceDraft.js';
   import EmptyState from '../components/EmptyState.svelte';
+  import ProfileQrModal from '../components/ProfileQrModal.svelte';
   import SkeletonBlock from '../components/SkeletonBlock.svelte';
   import TruncatedText from '../components/TruncatedText.svelte';
   import Boxes from 'lucide-svelte/icons/boxes';
@@ -15,12 +17,26 @@
   import Check from 'lucide-svelte/icons/check';
   import ArrowRight from 'lucide-svelte/icons/arrow-right';
   import Eye from 'lucide-svelte/icons/eye';
+  import QrCode from 'lucide-svelte/icons/qr-code';
   import Clock from 'lucide-svelte/icons/clock';
   import RefreshCw from 'lucide-svelte/icons/refresh-cw';
   import AlertCircle from 'lucide-svelte/icons/alert-circle';
 
   let copiedToken = $state(null);
+  let qrProfileId = $state(null);
   let nowMs = $state(Date.now());
+
+  let qrProfile = $derived(
+    qrProfileId ? store.profiles.find((p) => p.id === qrProfileId) || null : null,
+  );
+  let qrIsDirty = $derived(
+    Boolean(qrProfile && store.selectedProfileId === qrProfile.id && store.hasDirtySubscription),
+  );
+
+  function subscriptionUrlOf(prof) {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    return resolveStudioSubscriptionUrl(prof, origin);
+  }
 
   onMount(() => {
     if (store.isAuthenticated) {
@@ -37,7 +53,7 @@
     const ok = await copyTextToClipboard(text);
     if (ok) {
       copiedToken = key;
-      store.notify('已复制订阅链接');
+      store.notify('已复制订阅地址');
       setTimeout(() => (copiedToken = null), 2000);
     } else {
       store.notify('复制失败，请手动复制', 'error');
@@ -277,7 +293,7 @@
             compact
             icon={Boxes}
             title="还没有订阅"
-            description="绑定一份配置模板和节点源，保存后即可得到网关拉取链接。"
+            description="绑定一份配置模板和节点源，保存后即可得到供网关拉取或 sing-box 客户端导入的订阅地址。"
             actionLabel="新建订阅"
             onAction={() => store.navigate('profiles', { subtab: 'new' })}
           />
@@ -285,6 +301,7 @@
       {:else}
         <div class="divide-y divide-slate-200">
           {#each store.profiles as prof (prof.id)}
+            {@const profUrl = subscriptionUrlOf(prof)}
             <div
               class="px-6 py-4 hover:bg-slate-50 transition-colors duration-150 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
             >
@@ -320,10 +337,20 @@
                 </div>
               </div>
 
-              <div class="flex items-center gap-2 shrink-0">
+              <div class="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onclick={() => copyText(prof.publicUrl, prof.id)}
+                  onclick={() => (qrProfileId = prof.id)}
+                  disabled={!profUrl}
+                  class="btn btn-secondary"
+                >
+                  <QrCode size={12} class="text-slate-500" aria-hidden="true" />
+                  <span>二维码</span>
+                </button>
+                <button
+                  type="button"
+                  onclick={() => copyText(profUrl, prof.id)}
+                  disabled={!profUrl}
                   class="btn btn-secondary"
                 >
                   {#if copiedToken === prof.id}
@@ -434,3 +461,10 @@
     </div>
   </div>
 </div>
+
+<ProfileQrModal
+  open={Boolean(qrProfile)}
+  profile={qrProfile}
+  isDirty={qrIsDirty}
+  onclose={() => (qrProfileId = null)}
+/>

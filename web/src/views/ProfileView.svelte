@@ -2,6 +2,7 @@
   import { store } from '../data/store.svelte.js';
   import { canSave, isDirty, saveBlocker, viewOf } from '../data/subscriptionDraft.js';
   import { copyTextToClipboard } from '../data/clipboard.js';
+  import { resolveStudioSubscriptionUrl } from '../data/profileShare.js';
   import { formatNodeCount, getEffectiveNodes } from '../data/sourceDraft.js';
   import Plus from 'lucide-svelte/icons/plus';
   import RefreshCw from 'lucide-svelte/icons/refresh-cw';
@@ -11,15 +12,18 @@
   import Check from 'lucide-svelte/icons/check';
   import Boxes from 'lucide-svelte/icons/boxes';
   import Eye from 'lucide-svelte/icons/eye';
+  import QrCode from 'lucide-svelte/icons/qr-code';
   import X from 'lucide-svelte/icons/x';
   import Drawer from '../components/Drawer.svelte';
   import ActionMenu from '../components/ActionMenu.svelte';
   import EmptyState from '../components/EmptyState.svelte';
+  import ProfileQrModal from '../components/ProfileQrModal.svelte';
   import SkeletonBlock from '../components/SkeletonBlock.svelte';
   import TruncatedText from '../components/TruncatedText.svelte';
 
   let saving = $state(false);
   let copiedId = $state('');
+  let qrProfileId = $state(null);
   let compiledDialogEl = $state(null);
   let prevCompiledFocus = null;
   let compiledModal = $state({
@@ -69,6 +73,17 @@
   let savable = $derived(canSave(draft, store.creatingProfile ? null : published));
   let ready = $derived(store.templates.length > 0 && store.sources.length > 0);
   let missing = $derived(!!store.selectedProfileId && !published && !store.creatingProfile);
+  let qrProfile = $derived(
+    qrProfileId ? store.profiles.find((item) => item.id === qrProfileId) || null : null,
+  );
+  let qrIsDirty = $derived(
+    Boolean(qrProfile && published && published.id === qrProfile.id && dirty),
+  );
+
+  function subscriptionUrlOf(item) {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    return resolveStudioSubscriptionUrl(item, origin);
+  }
 
   function templateName(id) {
     return store.templates.find((item) => item.id === id)?.name || '未找到配置模板';
@@ -127,11 +142,12 @@
   }
 
   async function copyPublished(item) {
-    if (!item?.publicUrl) return;
-    const ok = await copyTextToClipboard(item.publicUrl);
+    const url = subscriptionUrlOf(item);
+    if (!url) return;
+    const ok = await copyTextToClipboard(url);
     if (ok) {
       copiedId = item.id;
-      store.notify('已复制订阅链接');
+      store.notify('已复制订阅地址');
       setTimeout(() => {
         if (copiedId === item.id) copiedId = '';
       }, 2000);
@@ -155,7 +171,7 @@
     try {
       const updated = await store.rotateProfileToken(published.id);
       if (updated) store.profileDraft = viewOf(updated);
-      store.notify('订阅链接已重置');
+      store.notify('订阅地址已重置');
     } catch (err) {
       store.profileSaveError = err.message || String(err);
       store.notify('重置链接失败', 'error');
@@ -225,7 +241,9 @@
         <Boxes size={18} class="text-slate-500" aria-hidden="true" />
         <span>订阅</span>
       </h1>
-      <p class="text-xs text-slate-500 mt-1">选一份配置模板和节点源，得到一条供网关拉取的链接。</p>
+      <p class="text-xs text-slate-500 mt-1">
+        选一份配置模板和节点源，得到一条供网关拉取或 sing-box 客户端导入的订阅地址。
+      </p>
     </div>
     <button type="button" onclick={openCreate} disabled={!ready} class="btn btn-primary shrink-0">
       <Plus size={14} aria-hidden="true" />
@@ -263,7 +281,7 @@
     <EmptyState
       icon={Boxes}
       title="还没有订阅"
-      description="将配置模板与节点源绑定后，保存即可生成一条可供 sing-box 网关拉取的订阅链接。"
+      description="将配置模板与节点源绑定后，保存即可生成一条可供网关拉取或 sing-box 客户端导入的订阅地址。"
       actionLabel="新建订阅"
       actionDisabled={!ready}
       onAction={openCreate}
@@ -273,6 +291,7 @@
       class="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white"
     >
       {#each store.profiles as item (item.id)}
+        {@const itemUrl = subscriptionUrlOf(item)}
         <div
           class="group flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between hover:bg-slate-50/70 transition-colors duration-150"
         >
@@ -321,17 +340,28 @@
               </div>
             </div>
 
-            {#if item.publicUrl}
-              <p
-                class="max-w-2xl pt-0.5 font-mono text-xs text-slate-500 truncate"
-                title={item.publicUrl}
-              >
-                {item.publicUrl}
+            {#if itemUrl}
+              <p class="max-w-2xl pt-0.5 font-mono text-xs text-slate-500 truncate" title={itemUrl}>
+                {itemUrl}
               </p>
             {/if}
           </button>
-          <div class="flex shrink-0 gap-2 items-center self-end sm:self-center">
-            <button type="button" onclick={() => copyPublished(item)} class="btn btn-secondary">
+          <div class="flex shrink-0 flex-wrap gap-2 items-center self-end sm:self-center">
+            <button
+              type="button"
+              onclick={() => (qrProfileId = item.id)}
+              disabled={!itemUrl}
+              class="btn btn-secondary"
+            >
+              <QrCode size={13} aria-hidden="true" />
+              <span>二维码</span>
+            </button>
+            <button
+              type="button"
+              onclick={() => copyPublished(item)}
+              disabled={!itemUrl}
+              class="btn btn-secondary"
+            >
               {#if copiedId === item.id}
                 <Check size={13} class="text-emerald-600" aria-hidden="true" />
                 <span class="text-emerald-700" aria-live="polite">已复制链接</span>
@@ -406,27 +436,40 @@
           />
         </label>
         {#if published}
-          <div class="flex items-center gap-2 pt-1">
-            <div class="min-w-0 flex-1">
+          {@const publishedUrl = subscriptionUrlOf(published)}
+          <div class="flex flex-wrap items-center gap-2 pt-1">
+            <div class="min-w-0 flex-1 basis-40">
               <TruncatedText
-                text={published.publicUrl}
+                text={publishedUrl}
                 as="p"
                 className="font-mono text-xs text-slate-500"
               />
             </div>
-            <button
-              type="button"
-              onclick={() => copyPublished(published)}
-              class="btn btn-secondary shrink-0"
-            >
-              {#if copiedId === published.id}
-                <Check size={13} class="text-emerald-600" aria-hidden="true" />
-                <span class="text-emerald-700" aria-live="polite">已复制</span>
-              {:else}
-                <Copy size={13} aria-hidden="true" />
-                <span>复制链接</span>
-              {/if}
-            </button>
+            <div class="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onclick={() => (qrProfileId = published.id)}
+                disabled={!publishedUrl}
+                class="btn btn-secondary shrink-0"
+              >
+                <QrCode size={13} aria-hidden="true" />
+                <span>二维码</span>
+              </button>
+              <button
+                type="button"
+                onclick={() => copyPublished(published)}
+                disabled={!publishedUrl}
+                class="btn btn-secondary shrink-0"
+              >
+                {#if copiedId === published.id}
+                  <Check size={13} class="text-emerald-600" aria-hidden="true" />
+                  <span class="text-emerald-700" aria-live="polite">已复制</span>
+                {:else}
+                  <Copy size={13} aria-hidden="true" />
+                  <span>复制链接</span>
+                {/if}
+              </button>
+            </div>
           </div>
         {:else}
           <p class="text-xs text-slate-500">保存后才会生成链接。</p>
@@ -550,6 +593,13 @@
     {/snippet}
   </Drawer>
 {/if}
+
+<ProfileQrModal
+  open={Boolean(qrProfile)}
+  profile={qrProfile}
+  isDirty={qrIsDirty}
+  onclose={() => (qrProfileId = null)}
+/>
 
 <dialog
   bind:this={compiledDialogEl}
