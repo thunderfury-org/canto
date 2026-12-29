@@ -1,4 +1,5 @@
-export const VALID_TABS = ['dashboard', 'sources', 'templates', 'profiles'];
+export const VALID_TABS = ['dashboard', 'sources', 'templates', 'profiles', 'gateway'];
+export const VALID_GATEWAY_SECTIONS = ['overview', 'config', 'logs'];
 export const VALID_SUBTABS = [
   'node_groups',
   'policy_groups',
@@ -8,6 +9,79 @@ export const VALID_SUBTABS = [
   'inbounds',
   'experimental',
 ];
+
+function normalizeGatewaySection(raw) {
+  return VALID_GATEWAY_SECTIONS.includes(raw) ? raw : 'overview';
+}
+
+export function resolveNavMode(capabilities) {
+  const studio = Boolean(capabilities?.studioEnabled);
+  const gateway = Boolean(capabilities?.gatewayEnabled);
+  if (!studio && gateway) return 'gateway';
+  if (studio && gateway) return 'hybrid';
+  return 'studio';
+}
+
+export function defaultTabForMode(mode) {
+  if (mode === 'gateway' || mode === 'hybrid') return 'gateway';
+  return 'dashboard';
+}
+
+export function coerceRouteForCapabilities(route, capabilities) {
+  const mode = resolveNavMode(capabilities);
+  const base = route || {
+    tab: defaultTabForMode(mode),
+    id: null,
+    subtab: null,
+    creating: false,
+    gatewaySection: 'overview',
+  };
+  if (mode === 'studio') {
+    if (base.tab === 'gateway' || !VALID_TABS.includes(base.tab)) {
+      return {
+        tab: 'dashboard',
+        id: null,
+        subtab: null,
+        creating: false,
+        gatewaySection: 'overview',
+      };
+    }
+    return { ...base, gatewaySection: 'overview' };
+  }
+  if (mode === 'gateway') {
+    if (base.tab !== 'gateway') {
+      return {
+        tab: 'gateway',
+        id: null,
+        subtab: null,
+        creating: false,
+        gatewaySection: 'overview',
+      };
+    }
+    return {
+      tab: 'gateway',
+      id: null,
+      subtab: null,
+      creating: false,
+      gatewaySection: normalizeGatewaySection(base.gatewaySection),
+    };
+  }
+  // Hybrid allows both gateway and studio tabs.
+  if (!VALID_TABS.includes(base.tab)) {
+    return {
+      tab: 'gateway',
+      id: null,
+      subtab: null,
+      creating: false,
+      gatewaySection: 'overview',
+    };
+  }
+  return {
+    ...base,
+    gatewaySection:
+      base.tab === 'gateway' ? normalizeGatewaySection(base.gatewaySection) : 'overview',
+  };
+}
 
 export function parseRoute(
   rawHash = typeof window !== 'undefined' ? window.location.hash : '',
@@ -33,13 +107,23 @@ export function parseRoute(
     const cleanPath = pathname.replace(/^\/+|\/+$/g, '');
     const firstSegment = cleanPath.split('/')[0];
     if (VALID_TABS.includes(firstSegment)) {
-      pathPart = firstSegment;
+      pathPart = cleanPath;
     }
   }
 
+  const segments = pathPart ? pathPart.split('/').filter(Boolean) : [];
+  const firstSegment = segments[0] || '';
+  const secondSegment = segments[1] || '';
+
   let tab = 'dashboard';
-  if (VALID_TABS.includes(pathPart)) {
+  let gatewaySection = 'overview';
+  if (firstSegment === 'gateway') {
+    tab = 'gateway';
+    gatewaySection = normalizeGatewaySection(secondSegment);
+  } else if (VALID_TABS.includes(pathPart)) {
     tab = pathPart;
+  } else if (VALID_TABS.includes(firstSegment)) {
+    tab = firstSegment;
   }
 
   const searchParams = new URLSearchParams(queryPart);
@@ -51,12 +135,16 @@ export function parseRoute(
     subtab = rawSubtab && VALID_SUBTABS.includes(rawSubtab) ? rawSubtab : 'node_groups';
   }
 
-  return { tab, id, subtab, creating };
+  return { tab, id, subtab, creating, gatewaySection };
 }
 
-/** @param {{ tab: string, id?: string | null, subtab?: string | null }} route */
-export function buildHash({ tab, id = null, subtab = null }) {
+/** @param {{ tab: string, id?: string | null, subtab?: string | null, gatewaySection?: string | null }} route */
+export function buildHash({ tab, id = null, subtab = null, gatewaySection = null }) {
   const targetTab = VALID_TABS.includes(tab) ? tab : 'dashboard';
+  if (targetTab === 'gateway') {
+    const section = normalizeGatewaySection(gatewaySection || subtab);
+    return section === 'overview' ? '#/gateway' : `#/gateway/${section}`;
+  }
   const params = new URLSearchParams();
 
   if (targetTab === 'templates') {
@@ -81,15 +169,21 @@ export function buildHash({ tab, id = null, subtab = null }) {
 
 export function getInitialRoute() {
   if (typeof window === 'undefined') {
-    return { tab: 'dashboard', id: null, subtab: null, creating: false };
+    return {
+      tab: 'dashboard',
+      id: null,
+      subtab: null,
+      creating: false,
+      gatewaySection: 'overview',
+    };
   }
   return parseRoute(window.location.hash, window.location.pathname);
 }
 
-/** @param {{ tab: string, id?: string | null, subtab?: string | null }} route */
-export function syncHash({ tab, id = null, subtab = null }) {
+/** @param {{ tab: string, id?: string | null, subtab?: string | null, gatewaySection?: string | null }} route */
+export function syncHash({ tab, id = null, subtab = null, gatewaySection = null }) {
   if (typeof window === 'undefined') return;
-  const targetHash = buildHash({ tab, id, subtab });
+  const targetHash = buildHash({ tab, id, subtab, gatewaySection });
   if (window.location.hash !== targetHash) {
     window.history.replaceState(null, '', targetHash);
   }
@@ -101,6 +195,7 @@ export function navigate(tab, params = {}, { replace = false } = {}) {
     tab,
     id: params.id ?? null,
     subtab: params.subtab ?? null,
+    gatewaySection: params.gatewaySection ?? null,
   });
   if (replace) {
     if (window.location.hash !== targetHash) {
@@ -135,6 +230,9 @@ export function initRouter(store) {
   }
 
   function routeParams(route) {
+    if (route.tab === 'gateway') {
+      return { id: null, subtab: null, gatewaySection: route.gatewaySection ?? 'overview' };
+    }
     if (route.tab === 'templates') return { id: route.id ?? null, subtab: route.subtab ?? null };
     if (route.tab === 'profiles' && route.creating) return { id: null, subtab: 'new' };
     if (route.tab === 'profiles') return { id: route.id ?? null, subtab: null };
@@ -143,6 +241,14 @@ export function initRouter(store) {
   }
 
   function hashFromStore() {
+    if (store.currentTab === 'gateway') {
+      return {
+        tab: 'gateway',
+        id: null,
+        subtab: null,
+        gatewaySection: store.gatewaySection ?? 'overview',
+      };
+    }
     if (store.currentTab === 'templates') {
       return { tab: 'templates', id: store.selectedTemplateId, subtab: store.templateSubTab };
     }
