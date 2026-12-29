@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
+use crate::config::GatewayConfig;
 use crate::control::protocol::{
-    CnIpRefreshTriggerResponse, GatewayStatusSnapshot, RefreshTriggerResponse,
-    SingBoxUpdateResponse,
+    CnIpRefreshTriggerResponse, GatewayActionResponse, GatewayStatusSnapshot,
+    RefreshTriggerResponse, SingBoxUpdateResponse,
 };
 #[cfg(unix)]
 use crate::control::protocol::{ControlRequest, ControlResponse};
@@ -313,9 +314,21 @@ async fn handle_connection(
             Ok(ControlRequest::Status) => ControlResponse::Status {
                 status: Box::new(handle.snapshot()),
             },
+            Ok(ControlRequest::StartGateway) => map_lifecycle_result(handle.start_gateway().await),
+            Ok(ControlRequest::StopGateway) => map_lifecycle_result(handle.stop_gateway().await),
+            Ok(ControlRequest::RestartSingBox) => {
+                map_lifecycle_result(handle.restart_sing_box().await)
+            }
+            Ok(ControlRequest::ApplyGatewayConfig { config }) => {
+                map_lifecycle_result(handle.apply_gateway_config(*config).await)
+            }
+            Ok(ControlRequest::InstallSingBox { version, force }) => {
+                map_lifecycle_result(handle.install_sing_box_standby(version, force).await)
+            }
             Ok(ControlRequest::RefreshSource { force }) => {
                 match handle.refresh_source(force).await {
                     Ok(result) => ControlResponse::RefreshResult { result },
+                    Err(CantoError::Conflict(message)) => ControlResponse::Conflict { message },
                     Err(e) => ControlResponse::Error {
                         message: e.to_string(),
                     },
@@ -323,6 +336,7 @@ async fn handle_connection(
             }
             Ok(ControlRequest::RefreshCnIp { force }) => match handle.refresh_cn_ip(force).await {
                 Ok(result) => ControlResponse::CnIpRefreshResult { result },
+                Err(CantoError::Conflict(message)) => ControlResponse::Conflict { message },
                 Err(e) => ControlResponse::Error {
                     message: e.to_string(),
                 },
@@ -349,6 +363,17 @@ async fn handle_connection(
         };
 
         write_json_line(&mut writer, &response).await?;
+    }
+}
+
+#[cfg(unix)]
+fn map_lifecycle_result(res: Result<GatewayActionResponse>) -> ControlResponse {
+    match res {
+        Ok(result) => ControlResponse::LifecycleResult { result },
+        Err(CantoError::Conflict(message)) => ControlResponse::Conflict { message },
+        Err(e) => ControlResponse::Error {
+            message: e.to_string(),
+        },
     }
 }
 
@@ -420,6 +445,7 @@ impl ControlClient {
                 .await?
             {
                 Some(ControlResponse::RefreshResult { result }) => Ok(result),
+                Some(ControlResponse::Conflict { message }) => Err(CantoError::Conflict(message)),
                 Some(ControlResponse::Error { message }) => Err(CantoError::Process(message)),
                 Some(_) => Err(CantoError::Process(
                     "Unexpected control socket response for refresh request".to_string(),
@@ -451,6 +477,7 @@ impl ControlClient {
                 .await?
             {
                 Some(ControlResponse::CnIpRefreshResult { result }) => Ok(result),
+                Some(ControlResponse::Conflict { message }) => Err(CantoError::Conflict(message)),
                 Some(ControlResponse::Error { message }) => Err(CantoError::Process(message)),
                 Some(_) => Err(CantoError::Process(
                     "Unexpected control socket response for CN IP refresh request".to_string(),
@@ -538,6 +565,77 @@ impl ControlClient {
         }
     }
 
+    pub async fn start_gateway(&self) -> Result<GatewayActionResponse> {
+        self.send_lifecycle(&ControlRequest::StartGateway, SINGBOX_UPDATE_READ_TIMEOUT)
+            .await
+    }
+
+    pub async fn stop_gateway(&self) -> Result<GatewayActionResponse> {
+        self.send_lifecycle(&ControlRequest::StopGateway, STATUS_READ_TIMEOUT)
+            .await
+    }
+
+    pub async fn restart_sing_box(&self) -> Result<GatewayActionResponse> {
+        self.send_lifecycle(&ControlRequest::RestartSingBox, REFRESH_READ_TIMEOUT)
+            .await
+    }
+
+    pub async fn apply_gateway_config(
+        &self,
+        config: GatewayConfig,
+    ) -> Result<GatewayActionResponse> {
+        self.send_lifecycle(
+            &ControlRequest::ApplyGatewayConfig {
+                config: Box::new(config),
+            },
+            SINGBOX_UPDATE_READ_TIMEOUT,
+        )
+        .await
+    }
+
+    pub async fn install_sing_box(
+        &self,
+        version: Option<String>,
+        force: bool,
+    ) -> Result<GatewayActionResponse> {
+        self.send_lifecycle(
+            &ControlRequest::InstallSingBox { version, force },
+            SINGBOX_UPDATE_READ_TIMEOUT,
+        )
+        .await
+    }
+
+    async fn send_lifecycle(
+        &self,
+        request: &ControlRequest,
+        timeout: std::time::Duration,
+    ) -> Result<GatewayActionResponse> {
+        #[cfg(unix)]
+        {
+            match self.send_request(request, timeout).await? {
+                Some(ControlResponse::LifecycleResult { result }) => Ok(result),
+                Some(ControlResponse::Conflict { message }) => Err(CantoError::Conflict(message)),
+                Some(ControlResponse::Error { message }) => Err(CantoError::Process(message)),
+                Some(_) => Err(CantoError::Process(
+                    "Unexpected control socket response for lifecycle request".to_string(),
+                )),
+                None => Err(CantoError::Process(format!(
+                    "canto gateway is not running (control socket '{}' unavailable)",
+                    self.socket_path.display()
+                ))),
+            }
+        }
+
+        #[cfg(not(unix))]
+        {
+            let _ = (request, timeout);
+            Err(CantoError::Process(
+                "Control socket lifecycle commands are only supported on Unix platforms"
+                    .to_string(),
+            ))
+        }
+    }
+
     #[cfg(unix)]
     async fn send_request(
         &self,
@@ -603,258 +701,5 @@ impl ControlClient {
 }
 
 #[cfg(test)]
-mod tests {
-    #[cfg(unix)]
-    use super::*;
-    #[cfg(unix)]
-    use crate::config::{RefreshStatus, SourceLocator, SourceLocatorKind, StartupLoadSource};
-    #[cfg(unix)]
-    use crate::control::state::{GatewayCommand, InitialCnIpStatusConfig, InitialStatusConfig};
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
-    #[cfg(unix)]
-    use tokio::sync::oneshot;
-
-    #[cfg(unix)]
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "canto_uds_{name}_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[cfg(unix)]
-    fn make_handle(
-        cn_ip: InitialCnIpStatusConfig,
-    ) -> (
-        GatewayControlHandle,
-        tokio::sync::mpsc::Receiver<GatewayCommand>,
-    ) {
-        GatewayControlHandle::new(InitialStatusConfig {
-            locator: SourceLocator::parse("https://example.com/sub").unwrap(),
-            startup_source: StartupLoadSource::Live,
-            startup_fallback_error: None,
-            source_interval: Some(std::time::Duration::from_secs(3600)),
-            cn_ip,
-            sing_box: crate::control::InitialSingBoxStatusConfig::default(),
-        })
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn test_uds_permissions_conflict_stale_cleanup_and_drop() {
-        let dir = temp_dir("lifecycle");
-        let sock = dir.join("canto.sock");
-        let (handle, mut cmd_rx) = make_handle(InitialCnIpStatusConfig {
-            enabled: true,
-            disabled_reason: None,
-            configured_sources: vec!["https://mirror.example/cn.txt".to_string()],
-            active_source_url: None,
-            cidr_count: 5,
-            updated_at_unix: Some(1_767_225_600),
-            downloaded_on_startup: true,
-            startup_note: None,
-            interval: Some(std::time::Duration::from_secs(604_800)),
-        });
-
-        let server = ControlServer::bind(sock.clone(), handle.clone())
-            .await
-            .unwrap();
-        let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-
-        let (tx, rx) = oneshot::channel();
-        let task = tokio::spawn(async move {
-            server
-                .run_with_signal(async {
-                    let _ = rx.await;
-                })
-                .await
-        });
-
-        let conflict = ensure_no_active_instance(&sock).await.unwrap_err();
-        assert!(matches!(conflict, CantoError::Conflict(_)), "{conflict}");
-
-        let client = ControlClient::new(sock.clone());
-        let status = client.status().await.unwrap();
-        assert!(status.running);
-        assert_eq!(status.source.kind, SourceLocatorKind::Url);
-        assert!(status.cn_ip.enabled);
-        assert_eq!(status.cn_ip.cidr_count, 5);
-
-        let refresh_task = {
-            let client = client.clone();
-            tokio::spawn(async move { client.refresh_source(false).await })
-        };
-        let GatewayCommand::RefreshSource { guard, .. } = cmd_rx.recv().await.unwrap() else {
-            panic!("expected RefreshSource");
-        };
-        assert!(client.status().await.unwrap().source.in_flight);
-        guard.complete(Ok(RefreshTriggerResponse {
-            status: RefreshStatus::Unchanged,
-            message: "unchanged".to_string(),
-            restarted_sing_box: false,
-            sing_box_pid: None,
-            source: "https://example.com/sub".to_string(),
-        }));
-        let res = refresh_task.await.unwrap().unwrap();
-        assert_eq!(res.status, RefreshStatus::Unchanged);
-
-        let cn_task = {
-            let client = client.clone();
-            tokio::spawn(async move { client.refresh_cn_ip(true).await })
-        };
-        let GatewayCommand::RefreshCnIp {
-            force: cn_force,
-            guard: cn_guard,
-        } = cmd_rx.recv().await.unwrap()
-        else {
-            panic!("expected RefreshCnIp");
-        };
-        assert!(cn_force);
-        assert!(client.status().await.unwrap().cn_ip.in_flight);
-        cn_guard.complete(Ok(CnIpRefreshTriggerResponse {
-            status: RefreshStatus::Applied,
-            message: "applied".to_string(),
-            updated_nft: true,
-            cidr_count: 8,
-            active_source_url: Some("https://mirror.example/cn.txt".to_string()),
-        }));
-        let cn_res = cn_task.await.unwrap().unwrap();
-        assert_eq!(cn_res.status, RefreshStatus::Applied);
-        assert_eq!(cn_res.cidr_count, 8);
-
-        let _ = tx.send(());
-        task.await.unwrap().unwrap();
-        assert!(!sock.exists());
-
-        assert!(client.status_if_running().await.unwrap().is_none());
-        let offline_err = client.refresh_cn_ip(false).await.unwrap_err().to_string();
-        assert!(offline_err.contains("update-cn-ip"), "{offline_err}");
-
-        let _stale = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-        drop(_stale);
-        assert!(sock.exists());
-        ensure_no_active_instance(&sock).await.unwrap();
-        assert!(!sock.exists());
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn test_uds_refresh_cn_ip_disabled_returns_error() {
-        let dir = temp_dir("cn_ip_disabled");
-        let sock = dir.join("canto.sock");
-        let (handle, _cmd_rx) = make_handle(InitialCnIpStatusConfig::disabled(
-            Vec::new(),
-            "network.bypass_cn is false",
-        ));
-        let server = ControlServer::bind(sock.clone(), handle).await.unwrap();
-        let (tx, rx) = oneshot::channel();
-        let task = tokio::spawn(async move {
-            server
-                .run_with_signal(async {
-                    let _ = rx.await;
-                })
-                .await
-        });
-        let client = ControlClient::new(sock);
-        let st = client.status().await.unwrap();
-        assert!(!st.cn_ip.enabled);
-        let err = client.refresh_cn_ip(false).await.unwrap_err().to_string();
-        assert!(err.contains("bypass_cn"), "{err}");
-        let _ = tx.send(());
-        task.await.unwrap().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn test_uds_sing_box_conflict_and_offline_hint() {
-        let dir = temp_dir("sb_conflict");
-        let sock = dir.join("canto.sock");
-        let (handle, mut cmd_rx) = make_handle(InitialCnIpStatusConfig::disabled(
-            Vec::new(),
-            "network.bypass_cn is false",
-        ));
-        let server = ControlServer::bind(sock.clone(), handle).await.unwrap();
-        let (tx, rx) = oneshot::channel();
-        let task = tokio::spawn(async move {
-            server
-                .run_with_signal(async {
-                    let _ = rx.await;
-                })
-                .await
-        });
-
-        let client = ControlClient::new(sock.clone());
-        assert!(is_control_socket_active(&sock).await.unwrap());
-        let st = client.status().await.unwrap();
-        assert!(!st.sing_box.in_flight);
-
-        let c1 = client.clone();
-        let t1 = tokio::spawn(async move { c1.update_sing_box(None, false).await });
-        let GatewayCommand::UpdateSingBox { guard, .. } = cmd_rx.recv().await.unwrap() else {
-            panic!("expected UpdateSingBox");
-        };
-        assert!(client.status().await.unwrap().sing_box.in_flight);
-        assert!(matches!(
-            client.update_sing_box(None, true).await,
-            Err(CantoError::Conflict(_))
-        ));
-        assert!(matches!(
-            client.rollback_sing_box().await,
-            Err(CantoError::Conflict(_))
-        ));
-
-        guard.complete(Ok(SingBoxUpdateResponse {
-            status: crate::control::SingBoxUpdateStatus::UpToDate,
-            message: "up to date".to_string(),
-            previous_version: Some("1.14.9".to_string()),
-            current_version: Some("1.14.9".to_string()),
-            target_version: Some("1.14.9".to_string()),
-            restarted_sing_box: false,
-            sing_box_pid: None,
-        }));
-        assert_eq!(
-            t1.await.unwrap().unwrap().status,
-            crate::control::SingBoxUpdateStatus::UpToDate
-        );
-
-        let _ = tx.send(());
-        task.await.unwrap().unwrap();
-        assert!(!is_control_socket_active(&sock).await.unwrap());
-        let off_up = client
-            .update_sing_box(None, false)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(off_up.contains("install"), "{off_up}");
-        let off_rb = client.rollback_sing_box().await.unwrap_err().to_string();
-        assert!(off_rb.contains("--offline"), "{off_rb}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn test_bound_control_socket_prevents_race_and_cleans_up_on_drop() {
-        let dir = temp_dir("bound_guard");
-        let sock = dir.join("canto.sock");
-
-        let bound = BoundControlSocket::bind(sock.clone()).await.unwrap();
-        assert!(sock.exists());
-        let conflict = BoundControlSocket::bind(sock.clone()).await;
-        assert!(matches!(conflict, Err(CantoError::Conflict(_))));
-        drop(bound);
-        assert!(!sock.exists());
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "uds_tests.rs"]
+mod tests;

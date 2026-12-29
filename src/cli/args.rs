@@ -93,6 +93,10 @@ pub struct RunArgs {
     /// Skip applying network routing and firewall rules (run in pure proxy mode)
     #[arg(long)]
     pub no_network: bool,
+
+    /// Force-enable the built-in Gateway Console Web UI ([web].enabled=true, [web].gateway=true)
+    #[arg(long)]
+    pub gateway_web: bool,
 }
 
 #[derive(Args, Debug)]
@@ -251,5 +255,13 @@ mod tests {
             panic!("expected Singbox::Rollback");
         };
         assert!(offline);
+
+        let run_gw =
+            Cli::try_parse_from(["canto", "run", "--gateway-web", "--no-network"]).unwrap();
+        let Commands::Run(args) = run_gw.command else {
+            panic!("expected Run");
+        };
+        assert!(args.gateway_web);
+        assert!(args.no_network);
     }
 }

@@ -143,13 +143,51 @@ async fn test_protected_api_auth_checks() {
     let body_str = String::from_utf8_lossy(&body);
     assert!(body_str.contains(r#""status":"ok""#));
 
-    // 4. Valid session cookie -> 200 OK
-    let response = app
+    // 4. Valid signed session cookie -> 200 OK; plaintext cookie rejected
+    let plaintext_resp = app
         .clone()
         .oneshot(
             Request::builder()
                 .uri("/api/status")
                 .header(header::COOKIE, "canto_admin_token=test_secret_token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(plaintext_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // POST /api/auth/verify with valid token -> 200 OK and signed Set-Cookie (no plaintext)
+    let verify_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/verify")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"token":"test_secret_token"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(verify_response.status(), StatusCode::OK);
+    let set_cookie = verify_response
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(set_cookie.starts_with("canto_admin_token=v1."));
+    assert!(!set_cookie.contains("test_secret_token"));
+    let signed_pair = set_cookie.split(';').next().unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/status")
+                .header(header::COOKIE, signed_pair)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -206,7 +244,7 @@ async fn test_protected_api_auth_checks() {
         .unwrap();
     assert!(content_type.contains("application/json"));
 
-    // 8. POST /api/auth/verify with valid token -> 200 OK and Set-Cookie
+    // 8. POST /api/auth/verify with valid token -> 200 OK and signed Set-Cookie
     let response = app
         .clone()
         .oneshot(
@@ -226,7 +264,8 @@ async fn test_protected_api_auth_checks() {
         .unwrap()
         .to_str()
         .unwrap();
-    assert!(set_cookie.contains("canto_admin_token=test_secret_token"));
+    assert!(set_cookie.starts_with("canto_admin_token=v1."));
+    assert!(!set_cookie.contains("test_secret_token"));
 }
 
 #[tokio::test]

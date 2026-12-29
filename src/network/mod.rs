@@ -12,7 +12,7 @@ pub use cnip::{
     read_cn_ip_file, read_cn_ip_meta, refresh_cn_ip, refresh_cn_ip_with_timeout,
     resolve_cn_ip_urls, update_cn_ip, validate_cn_ip_urls, write_cn_ip_file, write_cn_ip_meta,
 };
-pub use guard::NetworkGuard;
+pub use guard::{NetworkGuard, NetworkReconfigureInput, protected_web_port};
 pub use host::{
     BridgeNetfilterState, check_bridge_nf_tproxy_warning, check_fw4_syn_flood_warning,
     detect_bridge_nf_tproxy_risk, detect_fw4_syn_flood_risk, is_sysctl_enabled, parse_group_gid,

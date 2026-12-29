@@ -136,7 +136,7 @@ pub fn has_sniff_rule(config: &Value) -> bool {
 pub fn load_source(path: &Path) -> Result<Value> {
     if path.as_os_str().is_empty() {
         return Err(CantoError::Config(
-            "sing-box source is required ([singbox].source in canto.toml)".to_string(),
+            "sing-box source is required (singbox.source in work_dir/gateway.json)".to_string(),
         ));
     }
 

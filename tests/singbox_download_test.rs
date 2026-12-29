@@ -785,8 +785,10 @@ esac
         .unwrap();
     let mut settings = canto::Settings::default();
     settings.canto.work_dir = dir.clone();
-    settings.singbox.binary = dir.join("cli-sing-box");
-    settings.singbox.update = update_cfg;
+    let mut gateway = canto::GatewayConfig::default_for_work_dir(&dir);
+    gateway.singbox.binary = dir.join("cli-sing-box");
+    gateway.singbox.update = update_cfg;
+    canto::config::save_gateway_config(&dir, &gateway).unwrap();
     let conflict_err = canto::cli::handle_singbox(
         canto::cli::SingboxCommands::Install {
             version: None,

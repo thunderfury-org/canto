@@ -87,11 +87,17 @@ fn template_error_response(err: CantoError) -> Response {
 }
 
 pub async fn list_templates(State(state): State<WebState>) -> Response {
-    (StatusCode::OK, Json(state.templates.list().await)).into_response()
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
+    (StatusCode::OK, Json(studio.templates.list().await)).into_response()
 }
 
 pub async fn get_template(State(state): State<WebState>, Path(id): Path<String>) -> Response {
-    match state.templates.get(&id).await {
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
+    match studio.templates.get(&id).await {
         Some(template) => (StatusCode::OK, Json(template)).into_response(),
         None => json_error(StatusCode::NOT_FOUND, "template not found"),
     }
@@ -101,12 +107,15 @@ pub async fn create_template(
     State(state): State<WebState>,
     Json(req): Json<CreateTemplateRequest>,
 ) -> Response {
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
     let name = req.name.trim();
     if name.is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "name is required");
     }
 
-    match state
+    match studio
         .templates
         .create_checked(
             new_template_id(),
@@ -135,6 +144,9 @@ pub async fn update_template(
         return json_error(StatusCode::BAD_REQUEST, "name is required");
     }
 
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
     let patch = TemplateUpdatePatch {
         name: req.name.map(|n| n.trim().to_string()),
         description: req.description.map(|d| d.trim().to_string()),
@@ -144,7 +156,7 @@ pub async fn update_template(
         derived_updates: req.derived_updates,
     };
 
-    match state
+    match studio
         .templates
         .update_checked(&id, patch, req.base_updated_at.as_deref(), req.force)
         .await
@@ -199,13 +211,16 @@ pub async fn detach_template(
         return json_error(StatusCode::BAD_REQUEST, "name is required");
     }
 
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
     let patch = TemplateDetachPatch {
         name: req.name.map(|n| n.trim().to_string()),
         description: req.description.map(|d| d.trim().to_string()),
         overlay: req.overlay,
     };
 
-    match state
+    match studio
         .templates
         .detach_checked(&id, patch, req.base_updated_at.as_deref(), req.force)
         .await
@@ -216,13 +231,16 @@ pub async fn detach_template(
 }
 
 pub async fn delete_template(State(state): State<WebState>, Path(id): Path<String>) -> Response {
-    let derived = state.templates.find_by_base(&id).await;
-    let used_by = state.profiles.find_by_template(&id).await;
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
+    let derived = studio.templates.find_by_base(&id).await;
+    let used_by = studio.profiles.find_by_template(&id).await;
     if let Some(msg) = build_delete_template_conflict_message(&derived, &used_by) {
         return json_error(StatusCode::CONFLICT, &msg);
     }
 
-    match state.templates.delete(&id).await {
+    match studio.templates.delete(&id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => json_error(StatusCode::NOT_FOUND, "template not found"),
         Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
@@ -234,6 +252,9 @@ pub async fn preview_template(
     Path(id): Path<String>,
     Json(req): Json<PreviewTemplateRequest>,
 ) -> Response {
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
     let content = if let Some(overlay) = req.overlay {
         if let Err(err) = validate_template_overlay(&overlay) {
             return json_error(StatusCode::BAD_REQUEST, &err);
@@ -245,7 +266,7 @@ pub async fn preview_template(
             }
             trimmed
         } else {
-            let Some(stored) = state.templates.get(&id).await else {
+            let Some(stored) = studio.templates.get(&id).await else {
                 return json_error(StatusCode::NOT_FOUND, "template not found");
             };
             let Some(stored_base) = stored.base_template_id else {
@@ -256,7 +277,7 @@ pub async fn preview_template(
             };
             stored_base
         };
-        let base = state.templates.get(&base_id).await;
+        let base = studio.templates.get(&base_id).await;
         let base = match validate_single_layer_base(base.as_ref(), &base_id) {
             Ok(base) => base,
             Err(err) => return json_error(StatusCode::BAD_REQUEST, &err),
@@ -278,13 +299,13 @@ pub async fn preview_template(
         if base_id.is_empty() {
             return json_error(StatusCode::BAD_REQUEST, "baseTemplateId cannot be empty");
         }
-        let base = state.templates.get(&base_id).await;
+        let base = studio.templates.get(&base_id).await;
         match validate_single_layer_base(base.as_ref(), &base_id) {
             Ok(base) => base.content.clone(),
             Err(err) => return json_error(StatusCode::BAD_REQUEST, &err),
         }
     } else {
-        let Some(template) = state.templates.get(&id).await else {
+        let Some(template) = studio.templates.get(&id).await else {
             return json_error(StatusCode::NOT_FOUND, "template not found");
         };
         template.content
@@ -294,7 +315,11 @@ pub async fn preview_template(
     }
 
     let source_ids = unique_ids(&req.source_ids);
-    let compiled = match state.compiler.preview_template(&content, &source_ids).await {
+    let compiled = match studio
+        .compiler
+        .preview_template(&content, &source_ids)
+        .await
+    {
         Ok(compiled) => compiled,
         Err(err) => {
             let (status, msg) = compile_error_response(err);

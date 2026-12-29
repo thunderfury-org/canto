@@ -41,7 +41,7 @@ impl SourceLocator {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return Err(CantoError::Config(
-                "sing-box source is required ([singbox].source in canto.toml)".to_string(),
+                "sing-box source is required (singbox.source in work_dir/gateway.json)".to_string(),
             ));
         }
         let lower = trimmed.to_ascii_lowercase();

@@ -1,59 +1,18 @@
+# canto 引导配置（Bootstrap Config）
+# 仅包含进程工作目录与内置 Web 服务（Web Studio / 网关控制台）引导参数。
+# 网关运行参数（enabled、singbox、network、clash_api_ui_url）已独立托管于 work_dir/gateway.json，
+# 或通过 `canto run --gateway-web` 零配置文件启动并在页面初始化向导中完成配置。
+
 [canto]
 work_dir = "./run"
 
-[singbox]
-binary = "sing-box"
-source = ".data/config-with-tailscale.json"
-# source = "https://config.example/source.json"
-# source = "http://127.0.0.1:5800/sub/tok_your_profile_token"
-config_path = "./run/config.json"
-refresh_interval_secs = 86400
-# hosts_enabled = true
-# hosts_paths = ["/etc/hosts"]
-# clash_api_listen = "0.0.0.0:9090"
-
-# [singbox.update]
-# version = "1.14"             # "1.14" | "latest" | exact >= 1.14.0
-# auto_download = false        # bootstrap download only when missing at startup
-# keep_backup = false          # remove <binary>.prev after 10s healthy switch
-# target = "linux-amd64-musl"  # empty = auto-detect (-musl preferred on Linux)
-# download_mirrors = []        # ordered mirror prefixes; falls back to official URL
-# api_base_url = "https://api.github.com"
-
-[network]
-enabled = true
-lan = true
-local = true
-docker = false
-tcp = true
-udp = false
-ports = "common"
-bypass_cn = true
-mixed_port = 7890
-tproxy_port = 7893
-dns_port = 1053
-# empty = auto-detect LAN interfaces on Linux
-lan_cidrs = []
-# empty = auto-detect global IPv6 LAN prefixes and merge onto fe80::/10 + fc00::/7
-# lan_ipv6_cidrs = []
-# empty = match iifname "docker0"; set CIDRs to match custom bridges
-# docker_cidrs = []
-# bypass_marks = ["0x80000/0xff0000"]
-# Linux auto-detects dnsmasq gid; add extra GIDs if needed
-# dns_bypass_gids = []
-# cn_ip_urls = []  # empty = built-in 3-mirror fallback (only http:// / https://)
-# cn_ip_refresh_interval_secs = 604800
-# rule_priority = 1000
-# fwmark = 424081
-# routing_mark = 424080
-# bypass_cn 时读 work_dir/cn_ip.txt；没有则下载 china_ip_list.txt
-
 [web]
 enabled = false
+studio = true
+gateway = false
+wan_access = false
 listen = "0.0.0.0:5800"
-admin_token = "secret_admin_tok_canto_2026"
+admin_token = ""
 # public_url = "http://127.0.0.1:5800"
 # 外部节点源惰性自动更新默认有效期（秒，0 表示关闭，默认 3600）
 # source_refresh_ttl_secs = 3600
-# 纯服务端：network.enabled = false 且 web.enabled = true
-# 网关消费：把 [singbox].source 设为 {public_url}/sub/:token

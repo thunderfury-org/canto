@@ -3,11 +3,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
+use crate::config::gateway::GatewayConfig;
 use crate::config::overlay::{
     OverlayOptions, RuntimeNetworkHints, apply_runtime_overlay, extract_runtime_network_hints,
     load_source, write_runtime_config,
 };
-use crate::config::settings::{NetworkSettings, Settings};
+use crate::config::settings::NetworkSettings;
 use crate::config::source::{
     ConditionalFetchResult, FetchCondition, HttpFetcher, HttpValidators, InitialConfigReport,
     RefreshOutcome, RefreshReport, RefreshStatus, SourceCacheMeta, SourceFetcher, SourceLocator,
@@ -17,6 +18,13 @@ use crate::config::source::{
 use crate::config::validator::{ConfigValidator, SingBoxValidator};
 use crate::error::{CantoError, Result};
 use crate::time::now_rfc3339;
+
+pub struct StagedCandidateConfig {
+    pub raw: Value,
+    pub overlayed: Value,
+    pub hints: RuntimeNetworkHints,
+    pub validators: Option<HttpValidators>,
+}
 
 struct StagingFileGuard {
     path: PathBuf,
@@ -56,22 +64,21 @@ pub struct RuntimeConfigEngine<F = HttpFetcher, V = SingBoxValidator> {
 }
 
 impl RuntimeConfigEngine<HttpFetcher, SingBoxValidator> {
-    /// Constructs a production engine directly from Settings using default HttpFetcher
-    /// and SingBoxValidator.
-    pub fn from_settings(settings: &Settings) -> Result<Self> {
-        let locator = SourceLocator::parse(&settings.singbox.source)?;
-        let work_dir = settings.canto.work_dir.clone();
-        let runtime_path = settings.singbox.config_path.clone();
+    /// Constructs a production engine directly from managed `GatewayConfig` using default
+    /// `HttpFetcher` and `SingBoxValidator`.
+    pub fn from_gateway_config(work_dir: &Path, gateway: &GatewayConfig) -> Result<Self> {
+        let locator = SourceLocator::parse(&gateway.singbox.source)?;
+        let work_dir = work_dir.to_path_buf();
+        let runtime_path = gateway.singbox.config_path.clone();
         let cache_path = source_cache_path(&work_dir);
         let meta_path = source_cache_meta_path(&work_dir);
         let fetcher = HttpFetcher::default();
-        let binary_paths =
-            crate::singbox::resolve_binary_paths(&settings.singbox.binary, &work_dir);
+        let binary_paths = crate::singbox::resolve_binary_paths(&gateway.singbox.binary, &work_dir);
         let validator = SingBoxValidator::from_paths(binary_paths);
         Ok(Self {
             locator,
-            network: settings.network.clone(),
-            overlay_options: OverlayOptions::from_singbox(&settings.singbox),
+            network: gateway.network.clone(),
+            overlay_options: OverlayOptions::from_singbox(&gateway.singbox),
             work_dir,
             runtime_path,
             cache_path,
@@ -108,6 +115,79 @@ where
             meta_path,
             fetcher,
             validator,
+        }
+    }
+
+    pub fn with_overlay_options(mut self, options: OverlayOptions) -> Self {
+        self.overlay_options = options;
+        self
+    }
+
+    pub fn network(&self) -> &NetworkSettings {
+        &self.network
+    }
+
+    pub fn overlay_options(&self) -> &OverlayOptions {
+        &self.overlay_options
+    }
+
+    /// Fetches (or loads), overlays, and validates a candidate config in a temporary
+    /// staging file without modifying `runtime_path`, `source-cache.json`, or
+    /// `source-cache.meta.json`.
+    pub async fn stage_candidate(&self) -> Result<StagedCandidateConfig> {
+        let (raw, validators) = match &self.locator {
+            SourceLocator::File(path) => (load_source(path)?, None),
+            SourceLocator::Url(url) => match self
+                .fetcher
+                .fetch_conditional(url, &FetchCondition::default())
+                .await?
+            {
+                ConditionalFetchResult::Modified { body, validators } => {
+                    (parse_source_object(&body, url)?, Some(validators))
+                }
+                ConditionalFetchResult::NotModified(_) => {
+                    return Err(CantoError::Config(format!(
+                        "Source '{url}' unexpectedly returned HTTP 304 without conditional headers"
+                    )));
+                }
+            },
+        };
+        let overlayed = apply_runtime_overlay(raw.clone(), &self.network, &self.overlay_options)?;
+        let parent = self
+            .runtime_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(&self.work_dir);
+        fs::create_dir_all(parent)?;
+        let staging_path = parent.join(format!(
+            ".config.stage.{}.{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let staging_guard = StagingFileGuard::new(staging_path.clone());
+        write_runtime_config(&overlayed, &staging_path)
+            .map_err(|e| CantoError::Config(format!("Failed to write staging config: {e}")))?;
+        self.validator
+            .validate_config(&staging_path)
+            .map_err(|e| CantoError::Config(format!("Candidate config failed validation: {e}")))?;
+        drop(staging_guard);
+        let hints = extract_runtime_network_hints(&overlayed);
+        Ok(StagedCandidateConfig {
+            raw,
+            overlayed,
+            hints,
+            validators,
+        })
+    }
+
+    pub fn commit_candidate_cache(&self, candidate: &StagedCandidateConfig) {
+        if let SourceLocator::Url(url) = &self.locator
+            && let Some(ref validators) = candidate.validators
+        {
+            self.persist_cache_and_meta(url, &candidate.raw, validators);
         }
     }
 

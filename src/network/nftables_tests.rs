@@ -284,3 +284,46 @@ fn test_includes_cnip_return_when_cidrs_present() {
     assert!(rules.contains("9.9.9.10/32"));
     assert_eq!(rules.matches("ip daddr @cnip return").count(), 2);
 }
+
+#[test]
+fn test_web_port_protection_tcp_only_and_lan_false_safety() {
+    let assets_with_web = ResolvedNetworkAssets {
+        web_port: Some(5800),
+        hints: RuntimeNetworkHints {
+            fakeip_ipv4: Vec::new(),
+            clash_api_port: Some(9090),
+        },
+        ..ResolvedNetworkAssets::default()
+    };
+    let rules = NftablesManager::new(&NetworkSettings::default())
+        .with_assets(&assets_with_web)
+        .generate_ruleset();
+    assert!(rules.contains("tcp dport { 1053, 5800, 7890, 7893, 9090 } reject"));
+    assert!(rules.contains("udp dport { 1053, 7890, 7893, 9090 } reject"));
+
+    // When web_port is set and lan=false, still emit lan_ipv6 and allow LAN IPv4/IPv6 in input_protect.
+    let no_lan_settings = NetworkSettings {
+        lan: false,
+        local: true,
+        ..NetworkSettings::default()
+    };
+    let no_lan_rules = NftablesManager::new(&no_lan_settings)
+        .with_assets(&assets_with_web)
+        .generate_ruleset();
+    assert!(no_lan_rules.contains("set lan_ipv6"));
+    let input_protect = no_lan_rules.split("chain input_protect").nth(1).unwrap();
+    assert!(input_protect.contains("ip saddr @lan_ipv4 accept"));
+    assert!(input_protect.contains("ip6 saddr @lan_ipv6 accept"));
+    assert!(input_protect.contains("tcp dport { 1053, 5800, 7890, 7893, 9090 } reject"));
+
+    // When wan_access=true (web_port=None), web port is omitted.
+    let assets_no_web = ResolvedNetworkAssets {
+        web_port: None,
+        ..ResolvedNetworkAssets::default()
+    };
+    let wan_rules = NftablesManager::new(&NetworkSettings::default())
+        .with_assets(&assets_no_web)
+        .generate_ruleset();
+    assert!(wan_rules.contains("tcp dport { 1053, 7890, 7893 } reject"));
+    assert!(!wan_rules.contains("5800"));
+}

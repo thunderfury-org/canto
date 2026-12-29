@@ -27,6 +27,9 @@ pub enum CantoError {
     #[error("{0}")]
     Conflict(String),
 
+    #[error("{0}")]
+    Forbidden(String),
+
     #[error("Process supervisor error: {0}")]
     Process(String),
 
