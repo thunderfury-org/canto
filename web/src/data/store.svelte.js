@@ -1,5 +1,6 @@
 import defaultTemplateRaw from './defaultTemplate.json';
 import { getInitialRoute, navigate } from './router.js';
+import { gatewayStore } from './gatewayStore.svelte.js';
 import {
   AUTH_CHECKING,
   AUTH_ENTERED,
@@ -148,6 +149,9 @@ class StudioStore {
   );
 
   totalNodesCount = $derived(this.sources.reduce((sum, s) => sum + getEffectiveNodes(s).length, 0));
+  get gatewaySection() {
+    return gatewayStore.section;
+  }
 
   hasDirtyTemplates = $derived(
     this.isAuthenticated &&
@@ -184,6 +188,8 @@ class StudioStore {
 
   destinationChanges(tab, params = {}) {
     if (tab !== this.currentTab) return true;
+    if (tab === 'gateway')
+      return (params.gatewaySection || params.subtab || 'overview') !== gatewayStore.section;
     if (tab === 'templates') return (params.id || null) !== this.selectedTemplateId;
     if (tab === 'profiles') {
       const creating = params.subtab === 'new' && !params.id;
@@ -289,7 +295,10 @@ class StudioStore {
     }
     navigate(tab, params, options);
     this.currentTab = tab;
-    if (tab === 'templates') {
+    if (tab === 'gateway') {
+      gatewayStore.setSection(params.gatewaySection || params.subtab || 'overview');
+      this.creatingProfile = false;
+    } else if (tab === 'templates') {
       const nextTemplateId = params.id || null;
       if (nextTemplateId !== this.selectedTemplateId) {
         this.templateSaveError = '';
@@ -320,6 +329,7 @@ class StudioStore {
   }
 
   markUnauthenticated(message) {
+    gatewayStore.disconnectLogStream();
     this.isAuthenticated = false;
     this.authPhase = AUTH_REQUIRED;
     this.authStatusMessage = message;
@@ -343,6 +353,7 @@ class StudioStore {
   async verifyAuth(password) {
     const submitting = password !== undefined;
     try {
+      await gatewayStore.loadCapabilities();
       const res = await fetch('/api/auth/verify', {
         method: 'POST',
         credentials: 'same-origin',
@@ -351,14 +362,10 @@ class StudioStore {
       });
       if (res.ok) {
         this.isAuthenticated = true;
+        gatewayStore.coerceRoute(this);
         this.authPhase = AUTH_ENTERED;
         this.authStatusMessage = '';
-        await Promise.all([
-          this.loadSources(),
-          this.loadTemplates(),
-          this.loadProfiles(),
-          this.loadStatus(),
-        ]);
+        await gatewayStore.loadPostAuth(this);
         return true;
       }
       const message = submitting
@@ -387,6 +394,7 @@ class StudioStore {
       this.authStatusMessage = CANNOT_EXIT;
       return false;
     }
+    gatewayStore.reset();
     this.templateSession = createTemplateSession();
     this.sourceSession = createSourceSession();
     this.profileDraft = null;
@@ -794,6 +802,7 @@ class StudioStore {
         return false;
       }
       this.studioStatus = await res.json();
+      gatewayStore.syncFromStatus(this.studioStatus);
       this.statusError = '';
       return true;
     } catch (err) {
@@ -1282,3 +1291,4 @@ class StudioStore {
 }
 
 export const store = new StudioStore();
+gatewayStore.bindUnauthorizedHandler(() => store.noteUnauthorized());
