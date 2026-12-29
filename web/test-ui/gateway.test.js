@@ -260,6 +260,9 @@ describe('3-state adaptive navigation', () => {
         if (url === '/api/gateway/status') {
           return jsonResponse(status);
         }
+        if (url === '/api/gateway/config') {
+          return jsonResponse({ initialized: true, config: {} });
+        }
         return jsonResponse({ error: `unexpected ${url}` }, 404);
       }),
     );
@@ -289,9 +292,10 @@ describe('3-state adaptive navigation', () => {
     expect(store.currentTab).toBe('gateway');
     expect(window.location.hash).toBe('#/gateway');
 
-    // Placeholder config route renders cleanly
+    // Real GatewayConfigView renders cleanly
     await fireEvent.click(within(nav).getByRole('link', { name: '网关配置' }));
-    expect(await screen.findByText(/网关配置编辑器将在下一阶段接入/)).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '常用配置' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /保存并应用/ })).toBeInTheDocument();
     expect(window.location.hash).toBe('#/gateway/config');
   });
 
@@ -426,21 +430,26 @@ describe('GatewayOverviewView', () => {
 
   test('renders uninitialized, stopped, and error lifecycle states accurately without clash_api link when unset', async () => {
     mountOverview(
-      vi.fn(async () =>
-        jsonResponse(
+      vi.fn(async (url) => {
+        if (url === '/api/gateway/config') {
+          return jsonResponse({ initialized: false, config: {} });
+        }
+        return jsonResponse(
           makeGatewayStatus({
             lifecycle: 'uninitialized',
             singBoxPid: undefined,
             networkCaptureActive: false,
             clashApiUiUrl: undefined,
           }),
-        ),
-      ),
+        );
+      }),
     );
     expect(await screen.findByText('待初始化')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /前往配置/ })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '网关初始化向导' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /Step 1 · 环境预检/ })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /打开外部面板/ })).not.toBeInTheDocument();
     cleanup();
+    gatewayStore.reset();
 
     mountOverview(
       vi.fn(async () =>
@@ -456,6 +465,7 @@ describe('GatewayOverviewView', () => {
     expect(await screen.findByText('已停止')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /启动网关/ })).toBeInTheDocument();
     cleanup();
+    gatewayStore.reset();
 
     mountOverview(
       vi.fn(async () =>

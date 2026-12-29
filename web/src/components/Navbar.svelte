@@ -105,6 +105,14 @@
         >
           <SlidersHorizontal size={14} class="shrink-0" aria-hidden="true" />
           <span>网关配置</span>
+          {#if gatewayStore.hasDirtyConfig}
+            <span
+              class="h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0"
+              title="有未保存的网关配置草稿"
+              aria-hidden="true"
+            ></span>
+            <span class="sr-only">（有未保存修改）</span>
+          {/if}
         </a>
 
         <a
@@ -136,6 +144,14 @@
           >
             <Router size={14} class="shrink-0" aria-hidden="true" />
             <span>网关</span>
+            {#if gatewayStore.hasDirtyConfig}
+              <span
+                class="h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0"
+                title="有未保存的网关配置草稿"
+                aria-hidden="true"
+              ></span>
+              <span class="sr-only">（有未保存修改）</span>
+            {/if}
           </a>
         {/if}
 
@@ -288,9 +304,12 @@
       <p class="mt-2 text-xs text-slate-500 leading-relaxed">
         {leavePrompt(store.pendingKind())?.body || ''}
       </p>
-      {#if store.profileSaveError || store.templateSaveError || store.sourceSaveError}
+      {#if store.profileSaveError || store.templateSaveError || store.sourceSaveError || gatewayStore.gatewayConfigError}
         <p aria-live="polite" class="mt-3 text-xs text-rose-700">
-          {store.profileSaveError || store.templateSaveError || store.sourceSaveError}
+          {store.profileSaveError ||
+            store.templateSaveError ||
+            store.sourceSaveError ||
+            gatewayStore.gatewayConfigError}
         </p>
       {/if}
       <div class="mt-5 flex flex-wrap justify-end gap-2">

@@ -32,6 +32,7 @@ import {
   discardTemplateRemote,
   dirtyIds,
   forgetTemplate,
+  formatTemplateSaveError,
   isDirty,
   isMissing,
   isStale,
@@ -66,8 +67,9 @@ import {
   createDraft,
   emptyDraft,
   isDirty as subscriptionDirty,
+  resolveNavigationPendingKind,
+  resolvePendingKind,
   saveBlocker,
-  unsavedKind,
   viewOf,
 } from './subscriptionDraft.js';
 
@@ -166,24 +168,24 @@ class StudioStore {
   );
 
   pendingKind() {
-    if (this.leaveScope === 'navigation') {
-      return unsavedKind({ subscription: this.hasDirtySubscription });
-    }
-    return unsavedKind({
+    return resolvePendingKind(this.leaveScope, {
+      onProfiles: this.currentTab === 'profiles',
+      onGatewayConfig: this.currentTab === 'gateway' && gatewayStore.section === 'config',
       subscription: this.hasDirtySubscription,
       template: this.hasDirtyTemplates,
       source: this.hasDirtySources,
+      gateway: gatewayStore.hasDirtyConfig,
     });
   }
 
   navigationPendingKind(tab, params = {}) {
-    if (this.currentTab !== 'profiles' || !this.hasDirtySubscription) {
-      return 'none';
-    }
-    if (!this.destinationChanges(tab, params)) {
-      return 'none';
-    }
-    return unsavedKind({ subscription: true });
+    return resolveNavigationPendingKind({
+      destinationChanged: this.destinationChanges(tab, params),
+      onProfiles: this.currentTab === 'profiles',
+      onGatewayConfig: this.currentTab === 'gateway' && gatewayStore.section === 'config',
+      subscription: this.hasDirtySubscription,
+      gateway: gatewayStore.hasDirtyConfig,
+    });
   }
 
   destinationChanges(tab, params = {}) {
@@ -201,6 +203,13 @@ class StudioStore {
     return false;
   }
 
+  clearLeaveErrors() {
+    this.profileSaveError = '';
+    this.templateSaveError = '';
+    this.sourceSaveError = '';
+    gatewayStore.gatewayConfigError = '';
+  }
+
   askLeave(action, { scope = 'logout' } = {}) {
     this.leaveScope = scope;
     if (this.pendingKind() === 'none') {
@@ -208,9 +217,7 @@ class StudioStore {
       action();
       return;
     }
-    this.profileSaveError = '';
-    this.templateSaveError = '';
-    this.sourceSaveError = '';
+    this.clearLeaveErrors();
     this.leaveAction = action;
     this.leaveOpen = true;
   }
@@ -219,21 +226,18 @@ class StudioStore {
     this.leaveOpen = false;
     this.leaveAction = null;
     this.leaveScope = 'logout';
-    this.profileSaveError = '';
-    this.templateSaveError = '';
-    this.sourceSaveError = '';
+    this.clearLeaveErrors();
   }
 
   async confirmLeaveSave() {
     let ok = true;
-    const includeSessionDrafts = this.leaveScope !== 'navigation';
-    if (includeSessionDrafts && this.hasDirtyTemplates) {
-      ok = await this.saveAllDrafts();
+    const isLogout = this.leaveScope !== 'navigation';
+    if (isLogout && this.hasDirtyTemplates) ok = await this.saveAllDrafts();
+    if (ok && isLogout && this.hasDirtySources) ok = await this.saveAllSourceDrafts();
+    if (ok && (isLogout || this.currentTab === 'gateway') && gatewayStore.hasDirtyConfig) {
+      ok = (await gatewayStore.saveGatewayConfig()).ok;
     }
-    if (ok && includeSessionDrafts && this.hasDirtySources) {
-      ok = await this.saveAllSourceDrafts();
-    }
-    if (ok && this.hasDirtySubscription) {
+    if (ok && (isLogout || this.currentTab === 'profiles') && this.hasDirtySubscription) {
       const blocker = saveBlocker(this.profileDraft);
       if (blocker) {
         this.profileSaveError = blocker;
@@ -271,12 +275,16 @@ class StudioStore {
   }
 
   confirmLeaveDiscard() {
-    if (this.leaveScope !== 'navigation') {
+    const isLogout = this.leaveScope !== 'navigation';
+    if (isLogout) {
       this.discardAllDrafts();
       this.discardAllSourceDrafts();
     }
-    this.profileDraft = null;
-    this.creatingProfile = false;
+    if (isLogout || this.currentTab === 'gateway') gatewayStore.discardGatewayConfig();
+    if (isLogout || this.currentTab === 'profiles') {
+      this.profileDraft = null;
+      this.creatingProfile = false;
+    }
     const action = this.leaveAction;
     this.cancelLeave();
     action?.();
@@ -503,19 +511,6 @@ class StudioStore {
     });
   }
 
-  saveFailureMessage(result) {
-    if (result?.status === 409) {
-      return '模板已在其他地方保存。可以放弃，或强制保存。';
-    }
-    if (result?.status === 404) {
-      return '模板已不在服务器上。可以克隆新建，或放弃。';
-    }
-    if (result?.status === 0) {
-      return '保存模板失败: ' + (result.error?.message || result.error || '网络错误');
-    }
-    return '保存模板失败: ' + (result?.errorMessage || `HTTP ${result?.status || ''}`);
-  }
-
   sourceSaveFailureMessage(result) {
     if (result?.status === 404) {
       return '节点源已不在服务器上。可以放弃草稿返回列表。';
@@ -555,7 +550,7 @@ class StudioStore {
       this.draftEpoch += 1;
       return true;
     }
-    this.templateSaveError = this.saveFailureMessage(result);
+    this.templateSaveError = formatTemplateSaveError(result);
     this.draftEpoch += 1;
     return false;
   }
@@ -572,7 +567,7 @@ class StudioStore {
     this.draftEpoch += 1;
     if (!result.ok) {
       const failed = result.results.find((item) => !item.ok);
-      this.templateSaveError = this.saveFailureMessage(failed);
+      this.templateSaveError = formatTemplateSaveError(failed);
       return false;
     }
     this.templateSaveError = '';
@@ -751,7 +746,7 @@ class StudioStore {
       return true;
     }
     if (result.status === 401) this.noteUnauthorized();
-    this.templateSaveError = this.saveFailureMessage(result);
+    this.templateSaveError = formatTemplateSaveError(result);
     this.draftEpoch += 1;
     return false;
   }

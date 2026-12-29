@@ -469,6 +469,16 @@ source_refresh_ttl_secs = 900
 }
 
 #[test]
+fn test_openwrt_bootstrap_example_parses() {
+    let openwrt_cfg =
+        Settings::from_file(std::path::Path::new("deploy/openwrt/canto.toml.example")).unwrap();
+    assert!(openwrt_cfg.web.enabled);
+    assert!(!openwrt_cfg.web.studio);
+    assert!(openwrt_cfg.web.gateway);
+    assert!(!openwrt_cfg.web.wan_access);
+}
+
+#[test]
 fn test_cn_ip_urls_default_and_validation() {
     let default_cfg = crate::config::GatewayConfig::default();
     assert!(default_cfg.network.cn_ip_urls.is_empty());

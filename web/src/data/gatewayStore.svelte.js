@@ -1,5 +1,11 @@
 import { getInitialRoute, resolveNavMode, coerceRouteForCapabilities } from './router.js';
 import {
+  configToDraft,
+  draftToApiConfig,
+  isGatewayDraftDirty,
+  validateGatewayDraft,
+} from './gatewayConfigDraft.js';
+import {
   appendGatewayLog,
   buildLogStreamUrl,
   filterGatewayLogs,
@@ -45,6 +51,16 @@ class GatewayStore {
   singBoxChecking = $state(false);
   actionBusy = $state(null);
   actionError = $state('');
+  setupError = $state('');
+  gatewayConfigDraft = $state(null);
+  gatewayConfigSaved = $state(null);
+  gatewayConfigInitialized = $state(false);
+  gatewayConfigLoading = $state(false);
+  gatewayConfigSaving = $state(false);
+  gatewayConfigError = $state('');
+  gatewayConfigWarnings = $state([]);
+  wizardActive = $state(false);
+  wizardDismissed = $state(false);
   logs = $state([]);
   logStreamStatus = $state('disconnected');
   logSourceFilter = $state('all');
@@ -54,6 +70,7 @@ class GatewayStore {
   _onUnauthorized = null;
 
   navMode = $derived(resolveNavMode(this.capabilities));
+  hasDirtyConfig = $derived(isGatewayDraftDirty(this.gatewayConfigDraft, this.gatewayConfigSaved));
   filteredLogs = $derived(
     filterGatewayLogs(this.logs, {
       source: this.logSourceFilter,
@@ -67,6 +84,16 @@ class GatewayStore {
 
   setSection(nextSection) {
     this.section = ['overview', 'config', 'logs'].includes(nextSection) ? nextSection : 'overview';
+  }
+
+  openWizard() {
+    this.wizardActive = true;
+    this.wizardDismissed = false;
+  }
+
+  closeWizard() {
+    this.wizardActive = false;
+    this.wizardDismissed = true;
   }
 
   syncFromStatus(statusPayload) {
@@ -276,6 +303,219 @@ class GatewayStore {
     return this.runAction('singbox-rollback', '/api/gateway/singbox/rollback');
   }
 
+  async setupInitialPassword(password) {
+    this.setupError = '';
+    try {
+      const res = await fetch('/api/auth/setup', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password }),
+      });
+      if (res.ok) {
+        this.capabilities = { ...this.capabilities, setupRequired: false };
+        const data = await res.json().catch(() => null);
+        return { ok: true, status: res.status, error: '', data };
+      }
+      const data = await res.json().catch(() => null);
+      const detail = data?.error || data?.message || '';
+      if (res.status === 403) {
+        const error =
+          '当前访问来源不在私网范围内，无法完成首次设密。请通过本机（loopback）或局域网（RFC1918 IPv4 / ULA / 链路本地 IPv6）地址访问后重试。';
+        this.setupError = error;
+        return { ok: false, status: 403, error, detail, data: null };
+      }
+      if (res.status === 409) {
+        await this.loadCapabilities();
+        const error = detail || '管理员密码已设置，请直接登录';
+        this.setupError = error;
+        return { ok: false, status: 409, error, data: null };
+      }
+      const error =
+        detail || (res.status === 400 ? '密码格式不符合要求（至少 8 位）' : `HTTP ${res.status}`);
+      this.setupError = error;
+      return { ok: false, status: res.status, error, data: null };
+    } catch (err) {
+      const error = '连不上 canto: ' + (err?.message || err);
+      this.setupError = error;
+      return { ok: false, status: 0, error, data: null };
+    }
+  }
+
+  async changeAdminPassword(currentPassword, newPassword) {
+    try {
+      const res = await fetch('/api/auth/password', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        return { ok: true, status: res.status, error: '', data };
+      }
+      const error = await this.readError(res);
+      return { ok: false, status: res.status, error, data: null };
+    } catch (err) {
+      return { ok: false, status: 0, error: '修改密码失败: ' + (err?.message || err), data: null };
+    }
+  }
+
+  async loadGatewayConfig({ preserveDirty = true } = {}) {
+    this.gatewayConfigLoading = true;
+    try {
+      const res = await fetch('/api/gateway/config', {
+        credentials: 'same-origin',
+      });
+      if (!res.ok) {
+        const error = await this.readError(res);
+        this.gatewayConfigError = error;
+        return { ok: false, status: res.status, error, data: null };
+      }
+      const data = await res.json();
+      const savedDraft = configToDraft(data?.config);
+      const wasDirty = this.hasDirtyConfig;
+      this.gatewayConfigInitialized = Boolean(data?.initialized);
+      this.gatewayConfigSaved = savedDraft;
+      if (!preserveDirty || !this.gatewayConfigDraft || !wasDirty) {
+        this.gatewayConfigDraft = configToDraft(data?.config);
+      }
+      this.gatewayConfigError = '';
+      return { ok: true, status: res.status, error: '', data };
+    } catch (err) {
+      const error = '无法加载网关配置: ' + (err?.message || err);
+      this.gatewayConfigError = error;
+      return { ok: false, status: 0, error, data: null };
+    } finally {
+      this.gatewayConfigLoading = false;
+    }
+  }
+
+  discardGatewayConfig() {
+    if (this.gatewayConfigSaved) {
+      this.gatewayConfigDraft = configToDraft(draftToApiConfig(this.gatewayConfigSaved));
+    }
+    this.gatewayConfigError = '';
+  }
+
+  async saveGatewayConfig(draftOverride = null, { requireSource = false } = {}) {
+    const targetDraft = draftOverride ?? this.gatewayConfigDraft;
+    if (!targetDraft) {
+      const error = '网关配置草稿尚未加载';
+      this.gatewayConfigError = error;
+      return { ok: false, status: 0, error, data: null, rolledBack: false };
+    }
+    const validationErrors = validateGatewayDraft(targetDraft, { requireSource });
+    const firstError = Object.values(validationErrors)[0];
+    if (firstError) {
+      this.gatewayConfigError = firstError;
+      return {
+        ok: false,
+        status: 400,
+        error: firstError,
+        validationErrors,
+        data: null,
+        rolledBack: false,
+      };
+    }
+
+    this.gatewayConfigSaving = true;
+    this.gatewayConfigError = '';
+    try {
+      const res = await fetch('/api/gateway/config', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(draftToApiConfig(targetDraft)),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        if (res.status === 401) {
+          this._onUnauthorized?.();
+        }
+        const error =
+          data?.error ||
+          data?.message ||
+          (res.status === 409 ? '网关正忙，请稍后重试' : `HTTP ${res.status}`);
+        if (data?.rolledBack && data?.config) {
+          this.gatewayConfigSaved = configToDraft(data.config);
+        }
+        this.gatewayConfigError = error;
+        return {
+          ok: false,
+          status: res.status,
+          error,
+          data,
+          rolledBack: Boolean(data?.rolledBack),
+        };
+      }
+      const nextConfig = data?.config ?? draftToApiConfig(targetDraft);
+      this.gatewayConfigSaved = configToDraft(nextConfig);
+      this.gatewayConfigDraft = configToDraft(nextConfig);
+      this.gatewayConfigInitialized = true;
+      this.gatewayConfigWarnings = Array.isArray(data?.warnings) ? data.warnings : [];
+      this.gatewayConfigError = '';
+      return { ok: true, status: res.status, error: '', data, rolledBack: false };
+    } catch (err) {
+      const error = '保存网关配置失败: ' + (err?.message || err);
+      this.gatewayConfigError = error;
+      return { ok: false, status: 0, error, data: null, rolledBack: false };
+    } finally {
+      this.gatewayConfigSaving = false;
+      await this.loadGatewayStatus();
+    }
+  }
+
+  async testGatewaySource(payload) {
+    try {
+      const res = await fetch('/api/gateway/config/test-source', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        if (res.status === 401) this._onUnauthorized?.();
+        const error = data?.error || data?.message || `HTTP ${res.status}`;
+        return { ok: false, status: res.status, error, data };
+      }
+      return { ok: Boolean(data?.ok ?? true), status: res.status, error: '', data };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 0,
+        error: '测试源地址失败: ' + (err?.message || err),
+        data: null,
+      };
+    }
+  }
+
+  async previewGatewayNft(payload) {
+    try {
+      const res = await fetch('/api/gateway/config/preview-nft', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        if (res.status === 401) this._onUnauthorized?.();
+        const error = data?.error || data?.message || `HTTP ${res.status}`;
+        return { ok: false, status: res.status, error, data: null };
+      }
+      return { ok: true, status: res.status, error: '', data };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 0,
+        error: '预览 nftables 规则失败: ' + (err?.message || err),
+        data: null,
+      };
+    }
+  }
+
   /** @param {{ source?: string, level?: string }} [filters] */
   setLogFilters({ source, level } = {}) {
     if (source !== undefined) this.logSourceFilter = source;
@@ -339,6 +579,16 @@ class GatewayStore {
     this.singBoxChecking = false;
     this.actionBusy = null;
     this.actionError = '';
+    this.setupError = '';
+    this.gatewayConfigDraft = null;
+    this.gatewayConfigSaved = null;
+    this.gatewayConfigInitialized = false;
+    this.gatewayConfigLoading = false;
+    this.gatewayConfigSaving = false;
+    this.gatewayConfigError = '';
+    this.gatewayConfigWarnings = [];
+    this.wizardActive = false;
+    this.wizardDismissed = false;
     this.logs = [];
     this.logSourceFilter = 'all';
     this.logLevelFilter = 'all';
