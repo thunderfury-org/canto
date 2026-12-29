@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
+use tokio::sync::watch;
 
 use crate::config::WebSettings;
-use crate::control::GatewayControlHandle;
+use crate::control::{GatewayControlHandle, LogRingBuffer};
 use crate::web::auth_store::AuthStore;
 use crate::web::studio::model::now_rfc3339;
 use crate::web::studio::{
@@ -80,6 +81,8 @@ pub struct WebState {
     pub auth: Arc<AuthStore>,
     pub studio: Option<StudioServices>,
     pub gateway: Option<GatewayControlHandle>,
+    pub log_buffer: Arc<LogRingBuffer>,
+    pub shutdown_rx: watch::Receiver<bool>,
     pub started_at: Instant,
     pub started_at_rfc3339: String,
 }
@@ -109,15 +112,32 @@ impl WebState {
     ) -> Self {
         let auth = Arc::new(AuthStore::load(work_dir.clone(), &settings));
         let studio = settings.studio.then(|| StudioServices::load(&work_dir));
+        let log_buffer = gateway
+            .as_ref()
+            .map(GatewayControlHandle::log_buffer)
+            .unwrap_or_else(|| Arc::new(LogRingBuffer::default()));
+        let (_tx, shutdown_rx) = watch::channel(false);
         Self {
             settings: Arc::new(settings),
             work_dir,
             auth,
             studio,
             gateway,
+            log_buffer,
+            shutdown_rx,
             started_at: Instant::now(),
             started_at_rfc3339: now_rfc3339(),
         }
+    }
+
+    pub fn with_log_buffer(mut self, log_buffer: Arc<LogRingBuffer>) -> Self {
+        self.log_buffer = log_buffer;
+        self
+    }
+
+    pub fn with_shutdown_rx(mut self, shutdown_rx: watch::Receiver<bool>) -> Self {
+        self.shutdown_rx = shutdown_rx;
+        self
     }
 
     pub fn studio(&self) -> Option<&StudioServices> {

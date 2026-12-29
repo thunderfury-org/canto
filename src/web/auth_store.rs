@@ -181,14 +181,13 @@ impl AuthStore {
                 "Initial password setup is restricted to private network clients (got {ip})"
             )));
         }
-        let normalized = validate_new_password(password)?;
-
         let mut state = lock_unpoisoned(&self.state);
         if state.source != PasswordSource::Unset {
             return Err(CantoError::Conflict(
                 "Admin password is already configured".to_string(),
             ));
         }
+        let normalized = validate_new_password(password)?;
 
         let next = persist_new_auth_file(&self.work_dir, &normalized)?;
         *state = next;

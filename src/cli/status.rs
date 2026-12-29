@@ -1,9 +1,9 @@
 use tracing::{error, info, warn};
 
-use crate::cli::commands::{read_runtime_hints, read_runtime_json};
+use crate::cli::commands::read_runtime_json;
 use crate::cli::{log_live_sing_box_status, log_offline_sing_box_status};
 use crate::config::{
-    GatewayConfig, PortsFilter, RuntimeConfigEngine, Settings, has_sniff_rule, load_gateway_config,
+    GatewayConfig, PortsFilter, RuntimeConfigEngine, Settings, WebSettings, load_gateway_config,
     read_source_cache_meta, require_gateway_config, source_cache_meta_path,
 };
 use crate::control::{
@@ -12,9 +12,8 @@ use crate::control::{
 };
 use crate::error::Result;
 use crate::network::{
-    check_bridge_nf_tproxy_warning, check_fw4_syn_flood_warning, cn_ip_meta_path, cn_ip_path,
-    read_cn_ip_file, read_cn_ip_meta, resolve_dns_bypass_gids, resolve_lan_cidrs,
-    resolve_lan_ipv6_cidrs,
+    GatewayDiagnosticsInput, cn_ip_meta_path, cn_ip_path, collect_gateway_diagnostics,
+    read_cn_ip_file, read_cn_ip_meta,
 };
 use crate::singbox::probe_version_label;
 use crate::supervisor::ProcessSupervisor;
@@ -44,17 +43,12 @@ pub async fn handle_status(settings: Settings) -> Result<()> {
 
     let client = ControlClient::new(control_socket_path(&settings.canto.work_dir));
     let mut live_status_shown = false;
+    let mut live_capture_active = None;
     match client.status_if_running().await {
         Ok(Some(snapshot)) => {
+            live_capture_active = Some(snapshot.network_capture_active);
             log_live_gateway_status(&snapshot);
             live_status_shown = true;
-            if let Some(config) = read_runtime_json(&gateway.singbox.config_path)
-                && !has_sniff_rule(&config)
-            {
-                warn!(
-                    "sing-box runtime config route.rules has no action=\"sniff\" rule; domain routing and FakeIP reversal may be incomplete"
-                );
-            }
         }
         Ok(None) => {
             info!("gateway: Not running");
@@ -94,7 +88,13 @@ pub async fn handle_status(settings: Settings) -> Result<()> {
         log_offline_sing_box_status(&settings.canto.work_dir, &gateway);
     }
 
-    log_gateway_diagnostics(&settings.canto.work_dir, &gateway, &supervisor);
+    log_gateway_diagnostics(
+        &settings.canto.work_dir,
+        &gateway,
+        &settings.web,
+        &supervisor,
+        live_capture_active.unwrap_or(gateway.network.enabled),
+    );
     Ok(())
 }
 
@@ -124,23 +124,38 @@ fn log_web_status(settings: &Settings) {
 fn log_gateway_diagnostics(
     work_dir: &std::path::Path,
     gateway: &GatewayConfig,
+    web_settings: &WebSettings,
     supervisor: &ProcessSupervisor,
+    network_capture_active: bool,
 ) {
-    if gateway.singbox.config_path.exists() {
+    let runtime_json = if gateway.singbox.config_path.exists() {
         info!(
             "runtime config: Found ({})",
             gateway.singbox.config_path.display()
         );
-        if let Some(hints) = read_runtime_hints(&gateway.singbox.config_path) {
-            info!("fakeip_ipv4: {:?}", hints.fakeip_ipv4);
-            info!("clash_api_port: {:?}", hints.clash_api_port);
-        }
+        let parsed = read_runtime_json(&gateway.singbox.config_path);
         let _ = supervisor.check_config(None);
+        parsed
     } else {
         info!(
             "runtime config: Not generated yet ({})",
             gateway.singbox.config_path.display()
         );
+        None
+    };
+
+    let diag = collect_gateway_diagnostics(GatewayDiagnosticsInput {
+        config: gateway,
+        web_settings,
+        runtime_json: runtime_json.as_ref(),
+        network_capture_active,
+    });
+
+    if runtime_json.is_some() {
+        info!("fakeip_ipv4: {:?}", diag.fakeip_ipv4);
+        info!("clash_api_port: {:?}", diag.clash_api_port);
+        info!("clash_api_protected: {}", diag.clash_api_protected);
+        info!("web_port_protected: {}", diag.web_port_protected);
     }
 
     info!(
@@ -172,39 +187,35 @@ fn log_gateway_diagnostics(
     info!("bypass_marks: {:?}", gateway.network.bypass_marks);
     info!(
         "proxy scope: lan={}, local={}, docker={}, docker_cidrs={:?}",
-        gateway.network.lan,
-        gateway.network.local,
-        gateway.network.docker,
+        diag.capture_intent.lan,
+        diag.capture_intent.local,
+        diag.capture_intent.docker,
         gateway.network.docker_cidrs
     );
-    let ports_str = match &gateway.network.ports {
+    let ports_str = match &diag.capture_intent.ports {
         PortsFilter::Common => "common".to_string(),
         PortsFilter::All => "all".to_string(),
         PortsFilter::Custom(ports) => format!("{ports:?}"),
     };
     info!(
         "proxy traffic: tcp={}, udp={}, ports={}",
-        gateway.network.tcp, gateway.network.udp, ports_str
+        diag.capture_intent.tcp, diag.capture_intent.udp, ports_str
     );
-    match resolve_lan_cidrs(&gateway.network.lan_cidrs) {
-        Ok(cidrs) => info!("LAN CIDRs: {}", cidrs.join(", ")),
-        Err(e) => error!("LAN CIDRs: {e}"),
-    }
-    match resolve_lan_ipv6_cidrs(&gateway.network.lan_ipv6_cidrs) {
-        Ok(cidrs) => info!("LAN IPv6 CIDRs: {}", cidrs.join(", ")),
-        Err(e) => error!("LAN IPv6 CIDRs: {e}"),
-    }
     info!(
-        "dns_bypass_gids: {:?}",
-        resolve_dns_bypass_gids(&gateway.network.dns_bypass_gids)
+        "tools: nft_available={}, ip_available={}",
+        diag.nft_available, diag.ip_available
     );
-    if let Some(warning) = check_fw4_syn_flood_warning(gateway.network.fwmark) {
-        warn!("{warning}");
+    info!("LAN CIDRs: {}", diag.lan_ipv4_cidrs.join(", "));
+    info!("LAN IPv6 CIDRs: {}", diag.lan_ipv6_cidrs.join(", "));
+    info!("dns_bypass_gids: {:?}", diag.dns_bypass_gids);
+    if let Some(warning) = diag.missing_sniff_warning {
+        warn!("{}", warning.message);
     }
-    if let Some(warning) =
-        check_bridge_nf_tproxy_warning(gateway.network.lan, gateway.network.docker)
-    {
-        warn!("{warning}");
+    if let Some(warning) = diag.fw4_syn_flood_warning {
+        warn!("{}", warning.message);
+    }
+    if let Some(warning) = diag.br_netfilter_warning {
+        warn!("{}", warning.message);
     }
     if gateway.network.bypass_cn {
         let path = cn_ip_path(work_dir);
@@ -343,6 +354,8 @@ fn log_cached_source_meta(work_dir: &std::path::Path) {
         );
     }
 }
+
+use crate::config::has_sniff_rule;
 
 async fn probe_offline_source(work_dir: &std::path::Path, gateway: &GatewayConfig) {
     match RuntimeConfigEngine::from_gateway_config(work_dir, gateway) {

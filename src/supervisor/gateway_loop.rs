@@ -401,7 +401,8 @@ impl GatewayRuntime {
             config.singbox.config_path.clone(),
             self.opts.work_dir.clone(),
         )
-        .with_health_window(self.opts.binary_switch_health_window);
+        .with_health_window(self.opts.binary_switch_health_window)
+        .with_log_buffer(self.handle.log_buffer());
         let probe = supervisor.verify_binary()?;
         let installed_ver = Some(probe_version_label(&probe));
 
@@ -690,6 +691,8 @@ impl GatewayRuntime {
                         let pid = next_child.id();
                         state.child = next_child;
                         self.handle.set_sing_box_pid(pid);
+                        self.handle
+                            .log_event("info", "sing-box restarted (nftables preserved)");
                         guard.complete(Ok(self.action_response(
                             "sing-box restarted (nftables preserved)".to_string(),
                             true,

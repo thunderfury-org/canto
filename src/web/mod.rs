@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod auth_store;
+pub mod gateway;
 pub mod router;
 pub mod server;
 pub mod state;

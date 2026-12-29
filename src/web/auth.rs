@@ -1,11 +1,13 @@
 use axum::Json;
 use axum::body::{Body, Bytes};
-use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 
+use crate::error::CantoError;
 use crate::web::auth_store::{COOKIE_MAX_AGE_SECS, constant_time_eq};
 use crate::web::state::WebState;
 
@@ -24,6 +26,36 @@ pub struct VerifyAuthResponse {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CapabilitiesResponse {
+    pub studio_enabled: bool,
+    pub gateway_enabled: bool,
+    pub setup_required: bool,
+    pub password_env_locked: bool,
+    pub wan_access: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapInfo {
+    pub work_dir: String,
+    pub listen: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupPasswordRequest {
+    pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StatusResponse {
     pub status: &'static str,
     pub version: &'static str,
@@ -35,6 +67,7 @@ pub struct StatusResponse {
     pub setup_required: bool,
     pub password_env_locked: bool,
     pub wan_access: bool,
+    pub bootstrap: BootstrapInfo,
 }
 
 pub fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
@@ -103,6 +136,18 @@ pub async fn require_admin_auth(
     next.run(request).await
 }
 
+pub async fn handle_capabilities(State(state): State<WebState>) -> Response {
+    let auth_caps = state.auth.capabilities();
+    let resp = CapabilitiesResponse {
+        studio_enabled: state.settings.studio,
+        gateway_enabled: state.settings.gateway,
+        setup_required: auth_caps.setup_required,
+        password_env_locked: auth_caps.password_env_locked,
+        wan_access: state.settings.wan_access,
+    };
+    (StatusCode::OK, Json(resp)).into_response()
+}
+
 pub async fn handle_status(State(state): State<WebState>) -> Response {
     let auth_caps = state.auth.capabilities();
     let resp = StatusResponse {
@@ -116,6 +161,10 @@ pub async fn handle_status(State(state): State<WebState>) -> Response {
         setup_required: auth_caps.setup_required,
         password_env_locked: auth_caps.password_env_locked,
         wan_access: state.settings.wan_access,
+        bootstrap: BootstrapInfo {
+            work_dir: state.work_dir.display().to_string(),
+            listen: state.settings.listen.clone(),
+        },
     };
     let json = serde_json::to_string(&resp).unwrap_or_default();
     Response::builder()
@@ -123,6 +172,69 @@ pub async fn handle_status(State(state): State<WebState>) -> Response {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(json))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+pub async fn handle_setup_password(
+    State(state): State<WebState>,
+    extensions: Extensions,
+    Json(req): Json<SetupPasswordRequest>,
+) -> Response {
+    let peer_ip = extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| addr.ip());
+    match state.auth.setup_initial_password(peer_ip, &req.password) {
+        Ok(signed_cookie) => session_cookie_ok_response(
+            signed_cookie,
+            "Initial admin password configured".to_string(),
+        ),
+        Err(err) => auth_error_response(err),
+    }
+}
+
+pub async fn handle_change_password(
+    State(state): State<WebState>,
+    Json(req): Json<ChangePasswordRequest>,
+) -> Response {
+    match state
+        .auth
+        .change_password(&req.current_password, &req.new_password)
+    {
+        Ok(signed_cookie) => {
+            session_cookie_ok_response(signed_cookie, "Admin password updated".to_string())
+        }
+        Err(err) => auth_error_response(err),
+    }
+}
+
+fn session_cookie_ok_response(signed_cookie: String, message: String) -> Response {
+    let mut response = (
+        StatusCode::OK,
+        Json(VerifyAuthResponse {
+            authenticated: true,
+            message,
+        }),
+    )
+        .into_response();
+    if let Some(header_val) = build_session_cookie_header(&signed_cookie) {
+        response
+            .headers_mut()
+            .insert(header::SET_COOKIE, header_val);
+    }
+    response
+}
+
+fn auth_error_response(err: CantoError) -> Response {
+    let status = match err {
+        CantoError::Forbidden(_) => StatusCode::FORBIDDEN,
+        CantoError::Conflict(_) => StatusCode::CONFLICT,
+        CantoError::InvalidInput(_) | CantoError::Config(_) => StatusCode::BAD_REQUEST,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (
+        status,
+        Json(serde_json::json!({ "error": err.to_string() })),
+    )
+        .into_response()
 }
 
 pub fn submitted_password(body: &[u8]) -> Option<String> {

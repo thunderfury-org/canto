@@ -85,9 +85,28 @@ fn line_accepts_fwmark(line: &str, fwmark: u32) -> bool {
     false
 }
 
-/// Inspects OpenWrt `table inet fw4` `chain input` and returns an actionable warning
-/// if `syn_flood` runs before accepting canto's `fwmark`.
-pub fn check_fw4_syn_flood_warning(fwmark: u32) -> Option<String> {
+use crate::network::diagnostics::DiagnosticWarning;
+
+/// Builds the structured warning and copyable fix command for an OpenWrt `fw4`
+/// `syn_flood` rule ordering conflict.
+pub fn build_fw4_syn_flood_warning(fwmark: u32) -> DiagnosticWarning {
+    DiagnosticWarning {
+        message: format!(
+            "OpenWrt fw4 chain input runs 'jump syn_flood' before accepting canto fwmark {fwmark:#010x}; \
+             install /usr/share/nftables.d/chain-pre/input/90-canto.nft (see docs/openwrt-gateway.md) \
+             to avoid SYN rate limiting under high concurrency"
+        ),
+        fix_command: Some(format!(
+            "mkdir -p /usr/share/nftables.d/chain-pre/input && \
+             printf 'meta mark {fwmark:#010x} accept comment \"!canto: bypass fw4 syn_flood for tproxy traffic\";\\n' \
+             > /usr/share/nftables.d/chain-pre/input/90-canto.nft && fw4 reload"
+        )),
+    }
+}
+
+/// Inspects OpenWrt `table inet fw4` `chain input` and returns a structured warning
+/// with a copyable fix command if `syn_flood` runs before accepting canto's `fwmark`.
+pub fn check_fw4_syn_flood_diagnostic(fwmark: u32) -> Option<DiagnosticWarning> {
     #[cfg(target_os = "linux")]
     {
         let output = std::process::Command::new("nft")
@@ -99,11 +118,7 @@ pub fn check_fw4_syn_flood_warning(fwmark: u32) -> Option<String> {
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
         if detect_fw4_syn_flood_risk(&stdout, fwmark) {
-            return Some(format!(
-                "OpenWrt fw4 chain input runs 'jump syn_flood' before accepting canto fwmark {fwmark:#010x}; \
-                 install /usr/share/nftables.d/chain-pre/input/90-canto.nft (see docs/openwrt-gateway.md) \
-                 to avoid SYN rate limiting under high concurrency"
-            ));
+            return Some(build_fw4_syn_flood_warning(fwmark));
         }
         None
     }
@@ -113,6 +128,12 @@ pub fn check_fw4_syn_flood_warning(fwmark: u32) -> Option<String> {
         let _ = fwmark;
         None
     }
+}
+
+/// Inspects OpenWrt `table inet fw4` `chain input` and returns an actionable warning
+/// if `syn_flood` runs before accepting canto's `fwmark`.
+pub fn check_fw4_syn_flood_warning(fwmark: u32) -> Option<String> {
+    check_fw4_syn_flood_diagnostic(fwmark).map(|w| w.message)
 }
 
 /// Bridge interface state relevant to `br_netfilter` + `tproxy` compatibility.
@@ -159,9 +180,43 @@ pub fn detect_bridge_nf_tproxy_risk(
     affected
 }
 
+/// Builds the structured warning and copyable fix command for a `br_netfilter` +
+/// `tproxy` conflict.
+pub fn build_bridge_nf_tproxy_warning(
+    affected: &[String],
+    global_enabled: bool,
+) -> DiagnosticWarning {
+    let bridge_list = affected.join(", ");
+    let cause = if global_enabled {
+        "net.bridge.bridge-nf-call-iptables is enabled (on OpenWrt, dockerd installs /etc/sysctl.d/12-br-netfilter-ip.conf)"
+    } else {
+        "per-bridge bridge/nf_call_iptables is enabled"
+    };
+    let fix_command = if global_enabled {
+        "printf 'net.bridge.bridge-nf-call-iptables = 0\\nnet.bridge.bridge-nf-call-ip6tables = 0\\n' >> /etc/sysctl.conf && sysctl -p".to_string()
+    } else {
+        affected
+            .iter()
+            .map(|bridge| format!("ip link set {bridge} type bridge nf_call_iptables 0"))
+            .collect::<Vec<_>>()
+            .join(" && ")
+    };
+    DiagnosticWarning {
+        message: format!(
+            "br_netfilter conflict detected on bridge(s) [{bridge_list}]: {cause}. \
+             This causes tproxy to run at L2 before ip_rcv_core() calls skb_orphan(), \
+             dropping skb->sk and breaking bridged tproxy traffic (often causing timeouts and \
+             OutNoRoutes/ListenDrops spikes). Set net.bridge.bridge-nf-call-iptables=0 (and \
+             bridge-nf-call-ip6tables=0) or disable per-bridge nf_call_iptables (see docs/openwrt-gateway.md)"
+        ),
+        fix_command: Some(fix_command),
+    }
+}
+
 /// Inspects `br_netfilter` sysctl and per-bridge `nf_call_iptables` flags on Linux,
-/// returning an actionable warning when bridged `tproxy` traffic risks `skb_orphan()`.
-pub fn check_bridge_nf_tproxy_warning(lan: bool, docker: bool) -> Option<String> {
+/// returning a structured warning with a copyable fix command when bridged `tproxy`
+/// traffic risks `skb_orphan()`.
+pub fn check_bridge_nf_tproxy_diagnostic(lan: bool, docker: bool) -> Option<DiagnosticWarning> {
     if !lan && !docker {
         return None;
     }
@@ -176,25 +231,19 @@ pub fn check_bridge_nf_tproxy_warning(lan: bool, docker: bool) -> Option<String>
         if affected.is_empty() {
             return None;
         }
-        let bridge_list = affected.join(", ");
-        let cause = if global_enabled {
-            "net.bridge.bridge-nf-call-iptables is enabled (on OpenWrt, dockerd installs /etc/sysctl.d/12-br-netfilter-ip.conf)"
-        } else {
-            "per-bridge bridge/nf_call_iptables is enabled"
-        };
-        Some(format!(
-            "br_netfilter conflict detected on bridge(s) [{bridge_list}]: {cause}. \
-             This causes tproxy to run at L2 before ip_rcv_core() calls skb_orphan(), \
-             dropping skb->sk and breaking bridged tproxy traffic (often causing timeouts and \
-             OutNoRoutes/ListenDrops spikes). Set net.bridge.bridge-nf-call-iptables=0 (and \
-             bridge-nf-call-ip6tables=0) or disable per-bridge nf_call_iptables (see docs/openwrt-gateway.md)"
-        ))
+        Some(build_bridge_nf_tproxy_warning(&affected, global_enabled))
     }
 
     #[cfg(not(target_os = "linux"))]
     {
         None
     }
+}
+
+/// Inspects `br_netfilter` sysctl and per-bridge `nf_call_iptables` flags on Linux,
+/// returning an actionable warning when bridged `tproxy` traffic risks `skb_orphan()`.
+pub fn check_bridge_nf_tproxy_warning(lan: bool, docker: bool) -> Option<String> {
+    check_bridge_nf_tproxy_diagnostic(lan, docker).map(|w| w.message)
 }
 
 #[cfg(target_os = "linux")]

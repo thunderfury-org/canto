@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -10,8 +11,8 @@ use tracing::{error, info, warn};
 
 use crate::config::validator::ConfigValidator;
 use crate::control::{
-    CnIpInflightGuard, GatewayCommand, PendingRefreshReply, PendingSingBoxSwitch,
-    SingBoxInflightGuard, SourceInflightGuard,
+    CnIpInflightGuard, GatewayCommand, LogRingBuffer, LogSource, PendingRefreshReply,
+    PendingSingBoxSwitch, SingBoxInflightGuard, SourceInflightGuard,
 };
 use crate::error::{CantoError, Result};
 use crate::singbox::{
@@ -57,6 +58,7 @@ pub struct ProcessSupervisor {
     config_path: PathBuf,
     work_dir: PathBuf,
     health_window: Duration,
+    log_buffer: Option<Arc<LogRingBuffer>>,
 }
 
 impl ProcessSupervisor {
@@ -67,7 +69,13 @@ impl ProcessSupervisor {
             config_path,
             work_dir,
             health_window: DEFAULT_HEALTH_WINDOW,
+            log_buffer: None,
         }
+    }
+
+    pub fn with_log_buffer(mut self, log_buffer: Arc<LogRingBuffer>) -> Self {
+        self.log_buffer = Some(log_buffer);
+        self
     }
 
     pub fn with_health_window(mut self, window: Duration) -> Self {
@@ -345,19 +353,27 @@ impl ProcessSupervisor {
         let stderr = child.stderr.take();
 
         if let Some(stdout) = stdout {
+            let log_buffer = self.log_buffer.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stdout).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
                     info!(target: "sing_box", "{line}");
+                    if let Some(ref buf) = log_buffer {
+                        buf.push(LogSource::SingBox, "info", line);
+                    }
                 }
             });
         }
 
         if let Some(stderr) = stderr {
+            let log_buffer = self.log_buffer.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
                     warn!(target: "sing_box", "{line}");
+                    if let Some(ref buf) = log_buffer {
+                        buf.push(LogSource::SingBox, "warn", line);
+                    }
                 }
             });
         }

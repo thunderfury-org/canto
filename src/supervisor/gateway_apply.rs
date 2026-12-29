@@ -138,6 +138,7 @@ impl GatewayRuntime {
                         outcome.binary_path.display()
                     )
                 };
+                self.handle.log_event("info", msg.clone());
                 guard.complete(Ok(self.action_response(msg, false, None)));
             }
             Err(err) => guard.complete(Err(err)),
@@ -337,7 +338,8 @@ impl GatewayRuntime {
             next.singbox.config_path.clone(),
             self.opts.work_dir.clone(),
         )
-        .with_health_window(self.opts.binary_switch_health_window);
+        .with_health_window(self.opts.binary_switch_health_window)
+        .with_log_buffer(self.handle.log_buffer());
 
         ProcessSupervisor::terminate_child(&mut state.child).await;
         self.handle.set_sing_box_pid(None);

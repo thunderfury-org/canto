@@ -185,6 +185,7 @@ dependencies = [
  "clap",
  "dirs",
  "flate2",
+ "futures-core",
  "getrandom 0.4.3",
  "mime_guess",
  "regex",
