@@ -206,3 +206,35 @@ export function isExternalHttpUrl(raw) {
     return false;
   }
 }
+
+const KNOWN_REASON_LABELS = {
+  'gateway is not running': '网关未运行（待机态）',
+  'network capture disabled (--no-network)': '已通过 --no-network 禁用流量捕获',
+  'network.enabled is false': '流量捕获未启用（仅代理）',
+  'network.bypass_cn is false': '未启用大陆 IP 绕过',
+  'CN IP bypass is disabled': '大陆 IP 绕过未启用',
+};
+
+export function formatGatewayReason(reason) {
+  const text = String(reason ?? '').trim();
+  if (!text) return '';
+  return KNOWN_REASON_LABELS[text] || text;
+}
+
+export function validateWizardSourceStep(draft) {
+  if (!String(draft?.singbox?.source ?? '').trim()) {
+    return { source: '请先填写源地址（本地路径或 HTTP(S) URL）' };
+  }
+  return {};
+}
+
+export function summarizeWizardCaptureIntent(network) {
+  const net = network || {};
+  if (!net.enabled) return '关闭（仅代理，未启用捕获）';
+  const scopes = [net.lan ? 'LAN' : '', net.local ? '本机' : '', net.docker ? 'Docker' : ''].filter(
+    Boolean,
+  );
+  const protos = [net.tcp ? 'TCP' : '', net.udp ? 'UDP' : ''].filter(Boolean);
+  const bypass = net.bypassCn ? '绕过大陆 IP' : '不绕过大陆 IP';
+  return `启用（${scopes.join('/')} · ${protos.join('/')} · ${bypass}）`;
+}

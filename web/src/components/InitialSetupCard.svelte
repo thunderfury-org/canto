@@ -25,6 +25,8 @@
       password = '';
       confirmPassword = '';
       await store.verifyAuth();
+    } else if (res.status === 409 && res.error) {
+      store.authStatusMessage = res.error;
     }
     submitting = false;
   }

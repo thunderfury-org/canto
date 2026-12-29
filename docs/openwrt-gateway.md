@@ -50,7 +50,7 @@ fw4 reload
 
 ## 3. Web-first 首次设密与五步初始化向导
 
-从局域网设备打开浏览器访问 `http://<路由器 LAN IP>:5800`：
+从局域网设备打开浏览器访问 `http://<网关 LAN IP>:5800`：
 
 1. **私网首次设密**：首次访问自动进入「初始化管理员密码」界面（长度至少 8 位，以加盐哈希写入 `/etc/canto/run/auth.json`，权限 `0600`）。该接口仅放行 loopback、RFC1918 IPv4 与 ULA / 链路本地 IPv6，公网请求会被拒绝（`403`）。
 2. **五步页面初始化向导**（`uninitialized` 态自动呈现，后续也可在概览页随时点击「初始化向导」重新核验）：
@@ -76,7 +76,7 @@ nft list table inet shellcrash 2>/dev/null && echo "WARNING: shellcrash table st
 ip rule show
 ```
 
-如在向导高级配置中修改过 `fwmark`，同步修改 `/usr/share/nftables.d/chain-pre/input/90-canto.nft` 中的十六进制标记值并执行 `fw4 reload`。
+如在「网关配置 -> 高级配置」中修改过 `fwmark`，同步修改 `/usr/share/nftables.d/chain-pre/input/90-canto.nft` 中的十六进制标记值并执行 `fw4 reload`。
 
 ## 5. 验收检查与 CLI 运维
 

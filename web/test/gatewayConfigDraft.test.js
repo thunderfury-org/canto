@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  buildGatewayConfigConfirmOptions,
   classifyGatewayConfigChange,
   configToDraft,
   createDefaultGatewayDraft,
@@ -8,6 +9,7 @@ import {
   isGatewayDraftDirty,
   isSingBoxVersionSupported,
   normalizeDiagnosticWarnings,
+  parseListenPort,
   resolveStudioSubscriptionUrl,
   validateGatewayDraft,
   validatePasswordPair,
@@ -286,4 +288,38 @@ test('normalizeDiagnosticWarnings handles objects, fixCommand, strings, and empt
       { message: '纯文本告警', fixCommand: '' },
     ],
   );
+});
+
+test('parseListenPort and validateGatewayDraft validate clashApiListen and integer refresh intervals', () => {
+  assert.equal(parseListenPort('0.0.0.0:9090'), 9090);
+  assert.equal(parseListenPort('[::]:9091'), 9091);
+  assert.equal(parseListenPort(':9092'), 9092);
+  assert.equal(parseListenPort('0.0.0.0:0'), null);
+  assert.equal(parseListenPort('not-valid'), null);
+  assert.equal(parseListenPort('::1:9090'), null);
+
+  const bad = createDefaultGatewayDraft();
+  bad.singbox.clashApiListen = 'invalid-listen';
+  bad.singbox.refreshIntervalSecs = 12.5;
+  bad.network.cnIpRefreshIntervalSecs = -1;
+  const errs = validateGatewayDraft(bad);
+  assert.ok(errs.clashApiListen);
+  assert.ok(errs.refreshIntervalSecs);
+  assert.ok(errs.cnIpRefreshIntervalSecs);
+
+  const tier2Opts = buildGatewayConfigConfirmOptions({
+    affectsSourceOrRuntime: true,
+    affectsNetwork: false,
+    summaryItems: ['源地址变更'],
+  });
+  assert.equal(tier2Opts.tone, 'danger');
+  assert.match(tier2Opts.title, /重启 sing-box/);
+
+  const tier1Opts = buildGatewayConfigConfirmOptions({
+    affectsSourceOrRuntime: false,
+    affectsNetwork: true,
+    summaryItems: ['劫持范围变更'],
+  });
+  assert.equal(tier1Opts.tone, 'warning');
+  assert.match(tier1Opts.title, /更新网络规则/);
 });

@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures_core::Stream;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::convert::Infallible;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 use crate::config::{
     GatewayConfig, HttpFetcher, OverlayOptions, RuntimeConfigEngine, RuntimeNetworkHints,
     SingBoxValidator, SourceLocator, extract_runtime_network_hints, has_sniff_rule,
-    load_gateway_config,
+    load_gateway_config, read_runtime_json,
 };
 use crate::control::{
     ConfigChangeTier, GatewayControlHandle, LogFilter, LogSource, StandbyInstallOverrides,
@@ -39,7 +39,8 @@ use crate::web::gateway::dto::{
     ApplyGatewayConfigResponse, GatewayActionDto, GatewayConfigDto, GatewayConfigResponse,
     GatewayHttpStatusResponse, LogsQuery, LogsResponse, OptionalForceRequest, PreviewNftRequest,
     PreviewNftResponse, RefreshCnIpDto, RefreshSourceDto, SingBoxCheckDto, SingBoxCheckRequest,
-    SingBoxUpdateDto, SingBoxUpdateRequest, TestSourceRequest, TestSourceResponse,
+    SingBoxInstallRequest, SingBoxUpdateDto, SingBoxUpdateRequest, TestSourceRequest,
+    TestSourceResponse,
 };
 use crate::web::state::WebState;
 
@@ -112,6 +113,7 @@ async fn get_config(State(state): State<WebState>) -> Response {
             Json(GatewayConfigResponse {
                 initialized: true,
                 config: cfg.into(),
+                load_error: None,
             }),
         )
             .into_response(),
@@ -120,10 +122,19 @@ async fn get_config(State(state): State<WebState>) -> Response {
             Json(GatewayConfigResponse {
                 initialized: false,
                 config: GatewayConfig::default_for_work_dir(&state.work_dir).into(),
+                load_error: None,
             }),
         )
             .into_response(),
-        Err(err) => canto_error_response(err),
+        Err(err) => (
+            StatusCode::OK,
+            Json(GatewayConfigResponse {
+                initialized: false,
+                config: GatewayConfig::default_for_work_dir(&state.work_dir).into(),
+                load_error: Some(err.to_string()),
+            }),
+        )
+            .into_response(),
     }
 }
 
@@ -423,7 +434,7 @@ async fn singbox_install(State(state): State<WebState>, body: Bytes) -> Response
             "gateway control handle unavailable",
         );
     };
-    let req: SingBoxUpdateRequest = match parse_optional_json(&body) {
+    let req: SingBoxInstallRequest = match parse_optional_json(&body) {
         Ok(r) => r,
         Err(err) => return canto_error_response(err),
     };
@@ -591,11 +602,6 @@ fn parse_optional_json<T: DeserializeOwned + Default>(body: &[u8]) -> Result<T> 
     }
     serde_json::from_slice(trimmed)
         .map_err(|err| CantoError::InvalidInput(format!("invalid JSON body: {err}")))
-}
-
-fn read_runtime_json(path: &Path) -> Option<Value> {
-    let text = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
 }
 
 async fn collect_apply_warnings(

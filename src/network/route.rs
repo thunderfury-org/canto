@@ -50,7 +50,9 @@ pub(crate) fn setup_policy_routing(fwmark: u32, priority: u32) -> Result<()> {
         info!(
             "Configuring policy routing: fwmark {mark_hex} pref {suppress_pref} main suppress_prefixlength 0, pref {pref} -> table {table}"
         );
-        let _ = teardown_policy_routing(fwmark);
+        // Remove any prior rules for this specific fwmark without flushing table 167,
+        // so live traffic on an old fwmark keeps routing during atomic reconfigure.
+        remove_policy_rules(fwmark);
 
         run_ip_command(&[
             "rule",
@@ -68,14 +70,14 @@ pub(crate) fn setup_policy_routing(fwmark: u32, priority: u32) -> Result<()> {
         if let Err(e) = run_ip_command(&[
             "rule", "add", "fwmark", &mark_hex, "pref", &pref, "table", &table,
         ]) {
-            let _ = teardown_policy_routing(fwmark);
+            remove_policy_rules(fwmark);
             return Err(e);
         }
 
         if let Err(e) = run_ip_command(&[
-            "route", "add", "local", "default", "dev", "lo", "table", &table,
+            "route", "replace", "local", "default", "dev", "lo", "table", &table,
         ]) {
-            let _ = teardown_policy_routing(fwmark);
+            remove_policy_rules(fwmark);
             return Err(e);
         }
 
@@ -92,18 +94,15 @@ pub(crate) fn setup_policy_routing(fwmark: u32, priority: u32) -> Result<()> {
     }
 }
 
-pub(crate) fn teardown_policy_routing(fwmark: u32) -> Result<()> {
+/// Removes only the `ip rule` entries matching `fwmark`, leaving `table 167` intact.
+/// Used during online `fwmark` transitions and rollbacks so active traffic is not blackholed.
+pub(crate) fn remove_policy_rules(fwmark: u32) {
     let mark_hex = format!("{fwmark:#x}");
     let table = ROUTING_TABLE_ID.to_string();
 
     #[cfg(target_os = "linux")]
     {
-        tracing::debug!("Removing policy routing rules for table {table}");
-
-        let _ = std::process::Command::new("ip")
-            .args(["route", "flush", "table", &table])
-            .output();
-
+        tracing::debug!("Removing policy routing rules for fwmark {mark_hex}");
         delete_ip_rules(&[
             "rule",
             "del",
@@ -115,6 +114,28 @@ pub(crate) fn teardown_policy_routing(fwmark: u32) -> Result<()> {
             "0",
         ]);
         delete_ip_rules(&["rule", "del", "fwmark", &mark_hex, "table", &table]);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        tracing::debug!(
+            "Skipping policy rule removal (mark {mark_hex}, table {table}) on non-Linux OS"
+        );
+    }
+}
+
+pub(crate) fn teardown_policy_routing(fwmark: u32) -> Result<()> {
+    let table = ROUTING_TABLE_ID.to_string();
+
+    #[cfg(target_os = "linux")]
+    {
+        tracing::debug!("Removing policy routing rules and flushing table {table}");
+
+        let _ = std::process::Command::new("ip")
+            .args(["route", "flush", "table", &table])
+            .output();
+
+        remove_policy_rules(fwmark);
 
         Ok(())
     }
@@ -122,7 +143,7 @@ pub(crate) fn teardown_policy_routing(fwmark: u32) -> Result<()> {
     #[cfg(not(target_os = "linux"))]
     {
         tracing::debug!(
-            "Skipping policy routing teardown (mark {mark_hex}, table {table}) on non-Linux OS"
+            "Skipping policy routing teardown (mark {fwmark:#x}, table {table}) on non-Linux OS"
         );
         Ok(())
     }

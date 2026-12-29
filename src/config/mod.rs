@@ -13,7 +13,7 @@ pub use gateway::{
 };
 pub use overlay::{
     OverlayOptions, RuntimeNetworkHints, apply_runtime_overlay, extract_runtime_network_hints,
-    has_sniff_rule, load_source, parse_listen_port, write_runtime_config,
+    has_sniff_rule, load_source, parse_listen_port, read_runtime_json, write_runtime_config,
 };
 pub use runtime::{RuntimeConfigEngine, StagedCandidateConfig};
 pub use settings::{

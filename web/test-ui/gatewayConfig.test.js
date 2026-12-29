@@ -631,7 +631,7 @@ describe('GatewayConfigView layered editor, security, and bootstrap info', () =>
     await fireEvent.input(screen.getByLabelText(/源地址/), {
       target: { value: 'https://studio.example.com/sub/bad' },
     });
-    await fireEvent.click(screen.getByRole('button', { name: /保存并应用/ }));
+    await fireEvent.click(await screen.findByRole('button', { name: /保存并应用/ }));
     const rtHeading = await screen.findByRole('heading', {
       name: /确认保存并应用（将重启 sing-box）/,
     });
@@ -704,5 +704,60 @@ describe('GatewayConfigView layered editor, security, and bootstrap info', () =>
     expect(screen.getByLabelText('确认新密码')).toBeDisabled();
     expect(screen.getByRole('button', { name: '更新管理员密码' })).toBeDisabled();
     expect(screen.getByText(/true（允许公网访问）/)).toBeInTheDocument();
+  });
+
+  test('renders editable recovery form when gateway.json loadError is returned', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url) => {
+        if (url === '/api/auth/capabilities') {
+          return jsonResponse({
+            studioEnabled: false,
+            gatewayEnabled: true,
+            setupRequired: false,
+            passwordEnvLocked: false,
+            wanAccess: false,
+          });
+        }
+        if (url === '/api/auth/verify') {
+          return jsonResponse({ authenticated: true, message: 'ok' });
+        }
+        if (url === '/api/status') {
+          return jsonResponse({
+            status: 'ok',
+            studioEnabled: false,
+            gatewayEnabled: true,
+            setupRequired: false,
+            passwordEnvLocked: false,
+            wanAccess: false,
+            bootstrap: { workDir: '/data', listen: '127.0.0.1:5800' },
+          });
+        }
+        if (url === '/api/gateway/status') {
+          return jsonResponse(
+            makeGatewayStatus({ lifecycle: 'error', lastError: 'corrupt gateway.json' }),
+          );
+        }
+        if (url === '/api/gateway/config') {
+          return jsonResponse({
+            initialized: false,
+            config: makeApiConfig(),
+            loadError: 'Failed to parse gateway config: expected value',
+          });
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    window.location.hash = '#/gateway/config';
+    store.currentTab = 'gateway';
+    gatewayStore.section = 'config';
+    render(App);
+
+    expect(
+      await screen.findByText(/当前 gateway\.json 损坏或无法解析（已加载默认恢复表单）/),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText(/源地址/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /保存配置/ })).not.toBeDisabled();
   });
 });

@@ -631,6 +631,89 @@ describe('GatewayOverviewView', () => {
     await fireEvent.click(refreshButtons[0]);
     expect(await screen.findByText(/源配置刷新已在执行中/)).toBeInTheDocument();
   });
+
+  test('treats HTTP 200 failed/rolled_back ops results as errors, disables CN IP refresh when disabled, and displays singBox lastReason', async () => {
+    let updateOutcome = 'rolled_back';
+    await mountOverview(
+      vi.fn(async (url) => {
+        if (url === '/api/gateway/status') {
+          return jsonResponse(
+            makeGatewayStatus({
+              cnIp: {
+                enabled: false,
+                cidrCount: 0,
+                configuredSources: [],
+                activeSourceUrl: null,
+                refreshIntervalSecs: 0,
+                inFlight: false,
+                lastOutcome: null,
+                lastReason: 'network.bypass_cn is false',
+                consecutiveFailures: 0,
+                scheduleMode: 'disabled',
+              },
+              singBox: {
+                binaryPath: '/opt/canto/bin/sing-box',
+                managed: true,
+                installedVersion: '1.14.1',
+                versionSpec: '1.14',
+                assetTarget: 'linux-amd64-musl',
+                keepBackup: true,
+                hasBackup: true,
+                backupVersion: '1.14.0',
+                inFlight: false,
+                lastOperation: 'update',
+                lastTargetVersion: '1.14.2',
+                lastOutcome: 'rolled_back',
+                lastReason: 'health window failed: exit code 1',
+              },
+            }),
+          );
+        }
+        if (url === '/api/gateway/refresh/source') {
+          return jsonResponse({
+            status: 'failed',
+            message: 'upstream 503',
+            restartedSingBox: false,
+            source: 'https://example.com/sub',
+          });
+        }
+        if (url === '/api/gateway/singbox/update') {
+          return jsonResponse({
+            status: updateOutcome,
+            message: 'new binary crashed, rolled back to 1.14.1',
+            restartedSingBox: true,
+          });
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    // Displays Chinese-translated CN IP reason and singBox lastReason
+    expect(await screen.findByText(/未启用大陆 IP 绕过/)).toBeInTheDocument();
+    expect(screen.getByText(/health window failed: exit code 1/)).toBeInTheDocument();
+
+    // CN IP refresh buttons are disabled when !cnIp.enabled even in running state
+    const refreshButtons = screen.getAllByRole('button', { name: '立即刷新' });
+    const forceButtons = screen.getAllByRole('button', { name: '强制刷新' });
+    expect(refreshButtons[1]).toBeDisabled();
+    expect(forceButtons[1]).toBeDisabled();
+
+    // HTTP 200 status="failed" sets actionError instead of false success
+    await fireEvent.click(refreshButtons[0]);
+    expect(await screen.findByText('upstream 503')).toBeInTheDocument();
+    expect(gatewayStore.actionError).toBe('upstream 503');
+
+    // HTTP 200 status="rolled_back" on singbox/update preserves targetVersionInput and records error
+    const versionInput = screen.getByLabelText('目标 sing-box 版本');
+    await fireEvent.input(versionInput, { target: { value: '1.14.2' } });
+    await fireEvent.click(screen.getByRole('button', { name: /更新二进制/ }));
+    await fireEvent.click(screen.getByRole('button', { name: '确认更新' }));
+    expect(
+      await screen.findByText(/new binary crashed, rolled back to 1\.14\.1/),
+    ).toBeInTheDocument();
+    expect(versionInput).toHaveValue('1.14.2');
+    expect(gatewayStore.actionError).toContain('rolled back');
+  });
 });
 
 describe('GatewayLogsView SSE streaming', () => {
@@ -671,16 +754,25 @@ describe('GatewayLogsView SSE streaming', () => {
 
     // Reconnecting indicator
     es.emitError(false);
-    expect(await screen.findByText('重连中')).toBeInTheDocument();
+    expect(await screen.findByText('重连中…')).toBeInTheDocument();
 
-    // Filter by source
+    // Filter by source clears stale buffer and reconnects SSE for fresh replay
     await fireEvent.click(screen.getByRole('button', { name: 'sing_box' }));
     await waitFor(() => {
+      expect(es.closed).toBe(true);
+      expect(FakeEventSource.instances.at(-1).url).toBe('/api/gateway/logs/stream?source=sing_box');
       expect(screen.queryByText('gateway ready')).not.toBeInTheDocument();
-      expect(screen.getByText('dial timeout')).toBeInTheDocument();
     });
-    expect(es.closed).toBe(true);
-    expect(FakeEventSource.instances.at(-1).url).toBe('/api/gateway/logs/stream?source=sing_box');
+    const filteredEs = FakeEventSource.instances.at(-1);
+    filteredEs.emitOpen();
+    filteredEs.emitMessage({
+      seq: 2,
+      timestamp: '2026-12-29T01:00:01Z',
+      source: 'sing_box',
+      level: 'error',
+      message: 'dial timeout',
+    });
+    expect(await screen.findByText('dial timeout')).toBeInTheDocument();
 
     // Filter by level
     await fireEvent.change(screen.getByLabelText('日志级别'), { target: { value: 'error' } });
@@ -689,6 +781,16 @@ describe('GatewayLogsView SSE streaming', () => {
         '/api/gateway/logs/stream?source=sing_box&level=error',
       );
     });
+    const levelEs = FakeEventSource.instances.at(-1);
+    levelEs.emitOpen();
+    levelEs.emitMessage({
+      seq: 2,
+      timestamp: '2026-12-29T01:00:01Z',
+      source: 'sing_box',
+      level: 'error',
+      message: 'dial timeout',
+    });
+    expect(await screen.findByText('dial timeout')).toBeInTheDocument();
 
     // Pause / resume auto-scroll
     const pauseBtn = screen.getByRole('button', { name: /暂停滚动/ });

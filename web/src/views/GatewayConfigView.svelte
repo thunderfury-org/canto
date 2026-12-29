@@ -1,9 +1,9 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { store } from '../data/store.svelte.js';
   import { gatewayStore } from '../data/gatewayStore.svelte.js';
   import {
-    classifyGatewayConfigChange,
+    ADVANCED_GATEWAY_FIELD_IDS,
     normalizeDiagnosticWarnings,
     validateGatewayDraft,
   } from '../data/gatewayConfigDraft.js';
@@ -24,6 +24,7 @@
   let fieldErrors = $state({});
   let testHints = $state(null);
   let lastRolledBack = $state(false);
+  let sourceResetEpoch = $state(0);
 
   let draft = $derived(gatewayStore.gatewayConfigDraft);
   let lifecycle = $derived(gatewayStore.gatewayStatus?.lifecycle || 'uninitialized');
@@ -51,7 +52,35 @@
     if (!confirmed) return;
     fieldErrors = {};
     lastRolledBack = false;
+    testHints = null;
+    sourceResetEpoch += 1;
     gatewayStore.discardGatewayConfig();
+  }
+
+  const COMMON_FIELD_IDS = {
+    source: 'gw-source-input',
+    refreshIntervalSecs: 'gw-source-refresh',
+    customPorts: 'gw-custom-ports',
+    cnIpUrls: 'gw-cnip-urls',
+    cnIpRefreshIntervalSecs: 'gw-cnip-interval',
+    clashApiListen: 'gw-clash-listen',
+    clashApiUiUrl: 'gw-clash-ui-url',
+    apiBaseUrl: 'gw-upd-api-base',
+    downloadMirrors: 'gw-upd-mirrors',
+  };
+
+  async function focusFirstInvalidField(errs) {
+    const keys = Object.keys(errs);
+    const hasAdvancedError = keys.some((k) => k in ADVANCED_GATEWAY_FIELD_IDS);
+    if (hasAdvancedError && !advancedOpen) {
+      advancedOpen = true;
+      await tick();
+    }
+    const firstKey = keys[0];
+    const targetId = COMMON_FIELD_IDS[firstKey] || ADVANCED_GATEWAY_FIELD_IDS[firstKey];
+    if (targetId && typeof document !== 'undefined') {
+      document.getElementById(targetId)?.focus();
+    }
   }
 
   async function handleSave() {
@@ -62,32 +91,16 @@
     const firstErr = Object.values(errs)[0];
     if (firstErr) {
       gatewayStore.gatewayConfigError = firstErr;
+      await focusFirstInvalidField(errs);
       return;
     }
 
-    if (isRunning) {
-      const impact = classifyGatewayConfigChange(gatewayStore.gatewayConfigSaved, draft);
-      if (impact.requiresConfirm) {
-        const confirmed = await store.confirm({
-          title: impact.affectsSourceOrRuntime
-            ? '确认保存并应用（将重启 sing-box）'
-            : '确认更新网络规则',
-          message: impact.affectsSourceOrRuntime
-            ? '保存后将先预检并切换配置，随后重启 sing-box 子进程。健康观察失败会自动回滚。'
-            : '保存后将原子更新策略路由与 table inet canto，不会重启 sing-box。',
-          tone: impact.affectsSourceOrRuntime ? 'danger' : 'warning',
-          confirmText: '保存并应用',
-          cancelText: '取消',
-          impacts: {
-            title: '即将生效的变更',
-            items: impact.summaryItems,
-          },
-        });
-        if (!confirmed) return;
-      }
-    }
-
-    const res = await gatewayStore.saveGatewayConfig(draft, { requireSource: isRunning });
+    const res = await gatewayStore.saveGatewayConfigWithConfirm(
+      (opts) => store.confirm(opts),
+      draft,
+      { requireSource: isRunning },
+    );
+    if (res.cancelled) return;
     if (!res.ok) {
       lastRolledBack = Boolean(res.rolledBack);
       store.notify(
@@ -160,6 +173,17 @@
           <div class="font-semibold">已自动回滚至变更前配置</div>
           <div class="break-words">{gatewayStore.gatewayConfigError}</div>
         </div>
+      {:else if gatewayStore.gatewayConfigLoadError}
+        <AlertCircle size={15} class="text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
+        <div class="space-y-0.5 min-w-0">
+          <div class="font-semibold">当前 gateway.json 损坏或无法解析（已加载默认恢复表单）</div>
+          <div class="break-words leading-relaxed">{gatewayStore.gatewayConfigError}</div>
+          <div class="text-[11px] text-rose-600">
+            请修正下方字段并点击「保存配置」以覆写修复 <span class="font-mono"
+              >work_dir/gateway.json</span
+            >。
+          </div>
+        </div>
       {:else}
         <AlertCircle size={15} class="text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
         <span class="break-words leading-relaxed">{gatewayStore.gatewayConfigError}</span>
@@ -190,6 +214,7 @@
         <GatewaySourceField
           bind:draft={gatewayStore.gatewayConfigDraft}
           errors={fieldErrors}
+          resetEpoch={sourceResetEpoch}
           onTestResult={(res) => (testHints = res)}
         />
 
@@ -198,20 +223,36 @@
             <span class="text-xs font-medium text-slate-700">源配置刷新周期（秒）</span>
             <input
               id="gw-source-refresh"
+              name="refreshIntervalSecs"
               type="number"
               min="0"
+              step="1"
               bind:value={gatewayStore.gatewayConfigDraft.singbox.refreshIntervalSecs}
               class="field w-full rounded px-3 py-2 text-xs font-mono tabular-nums text-slate-900"
             />
+            {#if fieldErrors.refreshIntervalSecs}
+              <span class="block text-xs text-rose-700">{fieldErrors.refreshIntervalSecs}</span>
+            {/if}
             <span class="block text-[11px] text-slate-500">URL 源生效，设为 0 关闭周期刷新。</span>
           </label>
         </div>
 
-        <div class="pt-1 border-t border-slate-100">
+        <div class="pt-1 border-t border-slate-100 space-y-3">
+          {#if !gatewayStore.gatewayConfigDraft.network.enabled}
+            <div
+              class="rounded-md border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2"
+            >
+              <AlertTriangle size={14} class="text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                当前为<strong>仅代理（未启用捕获）</strong>，不会安装
+                <span class="font-mono">table inet canto</span> 与策略路由；如需透明代理请勾选下方流量捕获开关。
+              </span>
+            </div>
+          {/if}
           <GatewayCaptureIntentFields
             bind:draft={gatewayStore.gatewayConfigDraft}
             errors={fieldErrors}
-            showNetworkEnableToggle={false}
+            showNetworkEnableToggle={true}
             showCnIpRefreshInterval={true}
             {testHints}
           />
@@ -225,7 +266,10 @@
               <span class="text-xs font-medium text-slate-700">版本频道</span>
               <input
                 id="gw-upd-version"
+                name="updateVersion"
                 type="text"
+                autocomplete="off"
+                spellcheck="false"
                 bind:value={gatewayStore.gatewayConfigDraft.singbox.update.version}
                 placeholder="1.14 / latest / 1.14.9"
                 class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
@@ -236,7 +280,10 @@
               <span class="text-xs font-medium text-slate-700">API 基础地址（可选）</span>
               <input
                 id="gw-upd-api-base"
+                name="apiBaseUrl"
                 type="text"
+                autocomplete="off"
+                spellcheck="false"
                 bind:value={gatewayStore.gatewayConfigDraft.singbox.update.apiBaseUrl}
                 placeholder="https://api.github.com"
                 class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
@@ -251,7 +298,9 @@
             <span class="text-xs font-medium text-slate-700">下载镜像前缀（每行一个）</span>
             <textarea
               id="gw-upd-mirrors"
+              name="downloadMirrors"
               rows="2"
+              spellcheck="false"
               bind:value={gatewayStore.gatewayConfigDraft.singbox.update.downloadMirrorsText}
               placeholder="https://ghproxy.example.com"
               class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
@@ -292,55 +341,40 @@
       aria-label="高级配置"
       class="bg-white border border-slate-200 rounded-lg overflow-hidden"
     >
-      <button
-        type="button"
-        onclick={() => (advancedOpen = !advancedOpen)}
-        aria-expanded={advancedOpen}
-        class="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-slate-50 transition-colors"
-      >
-        <div>
-          <h2 class="text-sm font-semibold text-slate-900">高级配置</h2>
-          <p class="text-xs text-slate-500 mt-0.5">
-            仅代理开关、监听端口、CIDR、路由标记、绕过规则与路径。
-          </p>
-        </div>
-        {#if advancedOpen}
-          <ChevronDown size={16} class="text-slate-500 shrink-0" aria-hidden="true" />
-        {:else}
-          <ChevronRight size={16} class="text-slate-500 shrink-0" aria-hidden="true" />
-        {/if}
-      </button>
+      <h2>
+        <button
+          type="button"
+          onclick={() => (advancedOpen = !advancedOpen)}
+          aria-expanded={advancedOpen}
+          aria-controls="gw-advanced-panel"
+          class="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-slate-50 transition-colors"
+        >
+          <span>
+            <span class="block text-sm font-semibold text-slate-900">高级配置</span>
+            <span class="block text-xs font-normal text-slate-500 mt-0.5">
+              监听端口、CIDR、路由标记、绕过规则与路径。
+            </span>
+          </span>
+          {#if advancedOpen}
+            <ChevronDown size={16} class="text-slate-500 shrink-0" aria-hidden="true" />
+          {:else}
+            <ChevronRight size={16} class="text-slate-500 shrink-0" aria-hidden="true" />
+          {/if}
+        </button>
+      </h2>
 
       {#if advancedOpen}
-        <div class="px-5 pb-5 pt-4 border-t border-slate-200 space-y-5">
-          <label
-            class="flex items-start gap-2.5 rounded-md border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-800 cursor-pointer"
-          >
-            <input
-              type="checkbox"
-              bind:checked={gatewayStore.gatewayConfigDraft.network.enabled}
-              class="mt-0.5 rounded border-slate-300 text-brand-600"
-            />
-            <span class="space-y-0.5">
-              <span class="block font-medium text-slate-900"
-                >启用网络流量捕获（<span class="font-mono">network.enabled</span>）</span
-              >
-              <span class="block text-[11px] text-slate-500">
-                关闭即切换为仅代理（未启用捕获），撤销 <span class="font-mono"
-                  >table inet canto</span
-                > 与策略路由。
-              </span>
-            </span>
-          </label>
-
+        <div id="gw-advanced-panel" class="px-5 pb-5 pt-4 border-t border-slate-200 space-y-5">
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <label for="gw-mixed-port" class="block space-y-1">
               <span class="text-xs font-medium text-slate-700">mixed_port</span>
               <input
                 id="gw-mixed-port"
+                name="mixedPort"
                 type="number"
                 min="1"
                 max="65535"
+                step="1"
                 bind:value={gatewayStore.gatewayConfigDraft.network.mixedPort}
                 class="field w-full rounded px-3 py-2 text-xs font-mono tabular-nums text-slate-900"
               />
@@ -352,9 +386,11 @@
               <span class="text-xs font-medium text-slate-700">tproxy_port</span>
               <input
                 id="gw-tproxy-port"
+                name="tproxyPort"
                 type="number"
                 min="1"
                 max="65535"
+                step="1"
                 bind:value={gatewayStore.gatewayConfigDraft.network.tproxyPort}
                 class="field w-full rounded px-3 py-2 text-xs font-mono tabular-nums text-slate-900"
               />
@@ -366,9 +402,11 @@
               <span class="text-xs font-medium text-slate-700">dns_port</span>
               <input
                 id="gw-dns-port"
+                name="dnsPort"
                 type="number"
                 min="1"
                 max="65535"
+                step="1"
                 bind:value={gatewayStore.gatewayConfigDraft.network.dnsPort}
                 class="field w-full rounded px-3 py-2 text-xs font-mono tabular-nums text-slate-900"
               />
@@ -383,7 +421,9 @@
               <span class="text-xs font-medium text-slate-700">lan_cidrs（每行一个）</span>
               <textarea
                 id="gw-lan-cidrs"
+                name="lanCidrs"
                 rows="2"
+                spellcheck="false"
                 bind:value={gatewayStore.gatewayConfigDraft.network.lanCidrsText}
                 placeholder="留空自动探测"
                 class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
@@ -396,7 +436,9 @@
               <span class="text-xs font-medium text-slate-700">lan_ipv6_cidrs（每行一个）</span>
               <textarea
                 id="gw-lan-ipv6-cidrs"
+                name="lanIpv6Cidrs"
                 rows="2"
+                spellcheck="false"
                 bind:value={gatewayStore.gatewayConfigDraft.network.lanIpv6CidrsText}
                 placeholder="留空自动探测"
                 class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
@@ -409,7 +451,9 @@
               <span class="text-xs font-medium text-slate-700">docker_cidrs（每行一个）</span>
               <textarea
                 id="gw-docker-cidrs"
+                name="dockerCidrs"
                 rows="2"
+                spellcheck="false"
                 bind:value={gatewayStore.gatewayConfigDraft.network.dockerCidrsText}
                 placeholder="留空匹配 docker0"
                 class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
@@ -425,7 +469,10 @@
               <span class="text-xs font-medium text-slate-700">fwmark</span>
               <input
                 id="gw-fwmark"
+                name="fwmark"
                 type="text"
+                autocomplete="off"
+                spellcheck="false"
                 bind:value={gatewayStore.gatewayConfigDraft.network.fwmark}
                 class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
               />
@@ -437,7 +484,10 @@
               <span class="text-xs font-medium text-slate-700">routing_mark</span>
               <input
                 id="gw-routing-mark"
+                name="routingMark"
                 type="text"
+                autocomplete="off"
+                spellcheck="false"
                 bind:value={gatewayStore.gatewayConfigDraft.network.routingMark}
                 class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
               />
@@ -449,9 +499,11 @@
               <span class="text-xs font-medium text-slate-700">rule_priority</span>
               <input
                 id="gw-rule-priority"
+                name="rulePriority"
                 type="number"
                 min="2"
                 max="32765"
+                step="1"
                 bind:value={gatewayStore.gatewayConfigDraft.network.rulePriority}
                 class="field w-full rounded px-3 py-2 text-xs font-mono tabular-nums text-slate-900"
               />
@@ -468,7 +520,9 @@
               >
               <textarea
                 id="gw-bypass-marks"
+                name="bypassMarks"
                 rows="2"
+                spellcheck="false"
                 bind:value={gatewayStore.gatewayConfigDraft.network.bypassMarksText}
                 class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
               ></textarea>
@@ -482,7 +536,10 @@
               >
               <input
                 id="gw-dns-gids"
+                name="dnsBypassGids"
                 type="text"
+                autocomplete="off"
+                spellcheck="false"
                 bind:value={gatewayStore.gatewayConfigDraft.network.dnsBypassGidsText}
                 placeholder="453"
                 class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
@@ -498,7 +555,9 @@
               <span class="text-xs font-medium text-slate-700">hosts_paths（每行一个）</span>
               <textarea
                 id="gw-hosts-paths"
+                name="hostsPaths"
                 rows="2"
+                spellcheck="false"
                 bind:value={gatewayStore.gatewayConfigDraft.singbox.hostsPathsText}
                 class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
               ></textarea>
@@ -509,7 +568,10 @@
               >
               <input
                 id="gw-upd-target"
+                name="updateTarget"
                 type="text"
+                autocomplete="off"
+                spellcheck="false"
                 bind:value={gatewayStore.gatewayConfigDraft.singbox.update.target}
                 placeholder="留空自动探测（如 linux-amd64-musl）"
                 class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
@@ -522,7 +584,10 @@
               <span class="text-xs font-medium text-slate-700">binary（sing-box 二进制路径）</span>
               <input
                 id="gw-binary"
+                name="binary"
                 type="text"
+                autocomplete="off"
+                spellcheck="false"
                 bind:value={gatewayStore.gatewayConfigDraft.singbox.binary}
                 class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
               />
@@ -534,7 +599,10 @@
               <span class="text-xs font-medium text-slate-700">config_path（运行时输出路径）</span>
               <input
                 id="gw-config-path"
+                name="configPath"
                 type="text"
+                autocomplete="off"
+                spellcheck="false"
                 bind:value={gatewayStore.gatewayConfigDraft.singbox.configPath}
                 class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
               />

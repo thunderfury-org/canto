@@ -8,6 +8,7 @@ import {
   formatLogsForCopy,
   buildLogStreamUrl,
   getLogLevelBadgeClass,
+  getLogStreamBadge,
 } from '../src/data/gatewayLogs.js';
 
 test('appendGatewayLog dedupes by seq and caps ring buffer at 500 entries', () => {
@@ -141,4 +142,12 @@ test('getLogLevelBadgeClass assigns clear tones per log level', () => {
   assert.match(getLogLevelBadgeClass('warn'), /amber/);
   assert.match(getLogLevelBadgeClass('debug'), /slate/);
   assert.match(getLogLevelBadgeClass('info'), /brand/);
+});
+
+test('getLogStreamBadge maps all SSE connection states with ellipses for active transitions', () => {
+  assert.equal(getLogStreamBadge('connected').label, '已连接');
+  assert.equal(getLogStreamBadge('connecting').label, '连接中…');
+  assert.equal(getLogStreamBadge('reconnecting').label, '重连中…');
+  assert.equal(getLogStreamBadge('error').label, '连接异常');
+  assert.equal(getLogStreamBadge('disconnected').label, '已断开');
 });

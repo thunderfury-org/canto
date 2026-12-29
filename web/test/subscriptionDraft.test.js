@@ -7,6 +7,8 @@ import {
   isDirty,
   leavePrompt,
   preselect,
+  resolveNavigationPendingKind,
+  resolvePendingKind,
   saveBlocker,
   unsavedKind,
 } from '../src/data/subscriptionDraft.js';
@@ -112,4 +114,58 @@ test('ProfileView delegates drawer to Drawer and Drawer guards leave modal Escap
   );
   assert.match(profileSource, /<Drawer/);
   assert.match(drawerSource, /handleCancel[\s\S]*?store\.leaveOpen/);
+});
+
+test('resolvePendingKind and resolveNavigationPendingKind separate logout and navigation scopes', () => {
+  assert.equal(
+    resolveNavigationPendingKind({
+      destinationChanged: false,
+      onProfiles: true,
+      subscription: true,
+    }),
+    'none',
+  );
+  assert.equal(
+    resolveNavigationPendingKind({
+      destinationChanged: true,
+      onProfiles: true,
+      subscription: true,
+    }),
+    'subscription',
+  );
+  assert.equal(
+    resolveNavigationPendingKind({
+      destinationChanged: true,
+      onGatewayConfig: true,
+      gateway: true,
+    }),
+    'gateway',
+  );
+  assert.equal(
+    resolveNavigationPendingKind({
+      destinationChanged: true,
+      onProfiles: false,
+      onGatewayConfig: false,
+      subscription: true,
+      gateway: true,
+    }),
+    'none',
+  );
+
+  assert.equal(
+    resolvePendingKind('navigation', {
+      onGatewayConfig: true,
+      gateway: true,
+      template: true,
+    }),
+    'gateway',
+  );
+  assert.equal(
+    resolvePendingKind('logout', {
+      onGatewayConfig: false,
+      gateway: true,
+      template: true,
+    }),
+    'template+gateway',
+  );
 });

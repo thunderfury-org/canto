@@ -5,18 +5,29 @@
     draftToApiConfig,
     normalizeDiagnosticWarnings,
     resolveStudioSubscriptionUrl,
+    validateGatewayDraft,
   } from '../data/gatewayConfigDraft.js';
   import DiagnosticWarningsList from './DiagnosticWarningsList.svelte';
   import AlertCircle from 'lucide-svelte/icons/alert-circle';
   import CheckCircle2 from 'lucide-svelte/icons/check-circle-2';
   import FlaskConical from 'lucide-svelte/icons/flask-conical';
 
-  let { draft = $bindable(), errors = {}, onTestResult = null } = $props();
+  let { draft = $bindable(), errors = {}, onTestResult = null, resetEpoch = 0 } = $props();
 
   let selectedProfileId = $state('');
   let testing = $state(false);
   let testError = $state('');
   let testResult = $state(null);
+  let lastResetEpoch = 0;
+
+  $effect(() => {
+    if (resetEpoch !== lastResetEpoch) {
+      lastResetEpoch = resetEpoch;
+      selectedProfileId = '';
+      testError = '';
+      testResult = null;
+    }
+  });
 
   let isHybrid = $derived(Boolean(gatewayStore.capabilities.studioEnabled));
   let profiles = $derived(Array.isArray(store.profiles) ? store.profiles : []);
@@ -49,6 +60,32 @@
       testResult = null;
       onTestResult?.(null);
       return;
+    }
+    const errs = validateGatewayDraft(draft, { requireSource: true });
+    const testKeys = [
+      'source',
+      'binary',
+      'clashApiListen',
+      'mixedPort',
+      'tproxyPort',
+      'dnsPort',
+      'rulePriority',
+      'fwmark',
+      'routingMark',
+      'customPorts',
+      'lanCidrs',
+      'lanIpv6Cidrs',
+      'dockerCidrs',
+      'bypassMarks',
+      'dnsBypassGids',
+    ];
+    for (const key of testKeys) {
+      if (errs[key]) {
+        testError = errs[key];
+        testResult = null;
+        onTestResult?.(null);
+        return;
+      }
     }
     testing = true;
     testError = '';
@@ -104,7 +141,10 @@
     <div class="flex flex-col sm:flex-row gap-2">
       <input
         id="gw-source-input"
+        name="source"
         type="text"
+        autocomplete="off"
+        spellcheck="false"
         bind:value={draft.singbox.source}
         oninput={() => {
           testError = '';

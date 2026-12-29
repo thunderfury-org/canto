@@ -83,6 +83,87 @@ export function coerceRouteForCapabilities(route, capabilities) {
   };
 }
 
+export function snapshotRouteFromStore(store) {
+  const tab = store.currentTab;
+  if (tab === 'gateway') {
+    return {
+      tab: 'gateway',
+      id: null,
+      subtab: null,
+      creating: false,
+      gatewaySection: store.gatewaySection ?? 'overview',
+    };
+  }
+  if (tab === 'templates') {
+    return {
+      tab: 'templates',
+      id: store.selectedTemplateId ?? null,
+      subtab: store.templateSubTab ?? null,
+      creating: false,
+      gatewaySection: 'overview',
+    };
+  }
+  if (tab === 'profiles') {
+    const creating = Boolean(store.creatingProfile);
+    return {
+      tab: 'profiles',
+      id: creating ? null : (store.selectedProfileId ?? null),
+      subtab: creating ? 'new' : null,
+      creating,
+      gatewaySection: 'overview',
+    };
+  }
+  if (tab === 'sources') {
+    return {
+      tab: 'sources',
+      id: store.selectedSourceId ?? null,
+      subtab: null,
+      creating: false,
+      gatewaySection: 'overview',
+    };
+  }
+  return { tab, id: null, subtab: null, creating: false, gatewaySection: 'overview' };
+}
+
+export function isRouteDestinationChanged(current, tab, params = {}) {
+  if (tab !== current.tab) return true;
+  if (tab === 'gateway')
+    return (params.gatewaySection || params.subtab || 'overview') !== current.gatewaySection;
+  if (tab === 'templates') return (params.id || null) !== current.id;
+  if (tab === 'profiles') {
+    const creating = params.subtab === 'new' && !params.id;
+    return creating !== current.creating || (params.id || null) !== current.id;
+  }
+  if (tab === 'sources') return (params.id || null) !== current.id;
+  return false;
+}
+
+export function coerceNavigationTarget(tab, params = {}, capabilities = null) {
+  if (!capabilities) return { tab, params };
+  const raw = {
+    tab,
+    id: params.id ?? null,
+    subtab: params.subtab ?? null,
+    creating: tab === 'profiles' && params.subtab === 'new' && !params.id,
+    gatewaySection: params.gatewaySection || params.subtab || 'overview',
+  };
+  const coerced = coerceRouteForCapabilities(raw, capabilities);
+  if (
+    coerced.tab === raw.tab &&
+    (coerced.tab !== 'gateway' || coerced.gatewaySection === raw.gatewaySection)
+  ) {
+    return { tab, params };
+  }
+  return {
+    tab: coerced.tab,
+    params: {
+      id: coerced.id ?? null,
+      subtab: coerced.subtab ?? null,
+      gatewaySection: coerced.gatewaySection ?? 'overview',
+    },
+  };
+}
+
 export function parseRoute(
   rawHash = typeof window !== 'undefined' ? window.location.hash : '',
   pathname = typeof window !== 'undefined' ? window.location.pathname : '',
@@ -212,21 +293,31 @@ export function initRouter(store) {
   if (typeof window === 'undefined') return () => {};
 
   function handleHashChange() {
-    const route = parseRoute();
+    const rawRoute = parseRoute();
+    const caps = typeof store.getCapabilities === 'function' ? store.getCapabilities() : null;
+    const route = caps ? coerceRouteForCapabilities(rawRoute, caps) : rawRoute;
+    const coercedChanged =
+      route.tab !== rawRoute.tab ||
+      (route.tab === 'gateway' && route.gatewaySection !== rawRoute.gatewaySection);
     const next = buildHash({ tab: route.tab, ...routeParams(route) });
-    if (buildHash(hashFromStore()) === next) return;
+    if (buildHash(hashFromStore()) === next) {
+      if (coercedChanged) syncHash(hashFromStore());
+      return;
+    }
     const blockingKind =
       typeof store.navigationPendingKind === 'function'
         ? store.navigationPendingKind(route.tab, routeParams(route))
         : store.pendingKind();
     if (blockingKind !== 'none') {
       syncHash(hashFromStore());
-      store.askLeave(() => store.navigate(route.tab, routeParams(route), { force: true }), {
-        scope: 'navigation',
-      });
+      store.askLeave(
+        () =>
+          store.navigate(route.tab, routeParams(route), { force: true, replace: coercedChanged }),
+        { scope: 'navigation' },
+      );
       return;
     }
-    store.navigate(route.tab, routeParams(route), { force: true });
+    store.navigate(route.tab, routeParams(route), { force: true, replace: coercedChanged });
   }
 
   function routeParams(route) {
@@ -241,27 +332,7 @@ export function initRouter(store) {
   }
 
   function hashFromStore() {
-    if (store.currentTab === 'gateway') {
-      return {
-        tab: 'gateway',
-        id: null,
-        subtab: null,
-        gatewaySection: store.gatewaySection ?? 'overview',
-      };
-    }
-    if (store.currentTab === 'templates') {
-      return { tab: 'templates', id: store.selectedTemplateId, subtab: store.templateSubTab };
-    }
-    if (store.currentTab === 'profiles' && store.creatingProfile) {
-      return { tab: 'profiles', id: null, subtab: 'new' };
-    }
-    if (store.currentTab === 'profiles') {
-      return { tab: 'profiles', id: store.selectedProfileId, subtab: null };
-    }
-    if (store.currentTab === 'sources') {
-      return { tab: 'sources', id: store.selectedSourceId, subtab: null };
-    }
-    return { tab: store.currentTab, id: null, subtab: null };
+    return snapshotRouteFromStore(store);
   }
 
   const initial = parseRoute();

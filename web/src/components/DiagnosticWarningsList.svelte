@@ -9,8 +9,8 @@
 
   let copiedKey = $state('');
 
-  function keyOf(warning) {
-    return `${warning?.key || ''}:${warning?.message || ''}:${warning?.fixCommand || ''}`;
+  function keyOf(warning, idx) {
+    return `${idx}:${warning?.key || ''}:${warning?.message || ''}:${warning?.fixCommand || ''}`;
   }
 
   async function copyCommand(command, key) {
@@ -29,8 +29,8 @@
 
 {#if warnings?.length > 0}
   <div class="space-y-2">
-    {#each warnings as warning (keyOf(warning))}
-      {@const key = keyOf(warning)}
+    {#each warnings as warning, idx (keyOf(warning, idx))}
+      {@const key = keyOf(warning, idx)}
       <div class="rounded-md border border-amber-200 bg-amber-50/70 p-3 space-y-2 text-xs">
         <div class="flex items-start gap-2">
           <AlertTriangle size={14} class="text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />

@@ -1,5 +1,7 @@
 import { getInitialRoute, resolveNavMode, coerceRouteForCapabilities } from './router.js';
 import {
+  buildGatewayConfigConfirmOptions,
+  classifyGatewayConfigChange,
   configToDraft,
   draftToApiConfig,
   isGatewayDraftDirty,
@@ -58,6 +60,7 @@ class GatewayStore {
   gatewayConfigLoading = $state(false);
   gatewayConfigSaving = $state(false);
   gatewayConfigError = $state('');
+  gatewayConfigLoadError = $state('');
   gatewayConfigWarnings = $state([]);
   wizardActive = $state(false);
   wizardDismissed = $state(false);
@@ -68,6 +71,8 @@ class GatewayStore {
   logPaused = $state(false);
   _eventSource = null;
   _onUnauthorized = null;
+  _statusSeq = 0;
+  _appliedStatusSeq = 0;
 
   navMode = $derived(resolveNavMode(this.capabilities));
   hasDirtyConfig = $derived(isGatewayDraftDirty(this.gatewayConfigDraft, this.gatewayConfigSaved));
@@ -99,19 +104,28 @@ class GatewayStore {
   syncFromStatus(statusPayload) {
     if (!statusPayload || typeof statusPayload !== 'object') return;
     this.capabilities = mergeCapabilities(this.capabilities, statusPayload);
+    if (
+      typeof statusPayload.studioEnabled === 'boolean' ||
+      typeof statusPayload.gatewayEnabled === 'boolean'
+    ) {
+      this.capabilitiesLoaded = true;
+    }
     if (statusPayload.bootstrap && typeof statusPayload.bootstrap === 'object') {
       this.bootstrapInfo = statusPayload.bootstrap;
     }
   }
 
   async readError(res) {
+    const rawText = await res.text().catch(() => '');
     let data = null;
-    try {
-      data = await res.json();
-    } catch {
-      data = null;
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = null;
+      }
     }
-    const message = data?.error || data?.message;
+    const message = data?.error || data?.message || rawText.trim();
     if (res.status === 401) {
       this._onUnauthorized?.();
     }
@@ -138,25 +152,16 @@ class GatewayStore {
   }
 
   coerceRoute(studioStore) {
-    const current = {
-      tab: studioStore.currentTab,
-      id:
-        studioStore.currentTab === 'templates'
-          ? studioStore.selectedTemplateId
-          : studioStore.currentTab === 'sources'
-            ? studioStore.selectedSourceId
-            : studioStore.currentTab === 'profiles'
-              ? studioStore.selectedProfileId
-              : null,
-      subtab:
-        studioStore.currentTab === 'templates'
-          ? studioStore.templateSubTab
-          : studioStore.creatingProfile
-            ? 'new'
-            : null,
-      creating: Boolean(studioStore.creatingProfile),
-      gatewaySection: this.section,
-    };
+    const current =
+      typeof studioStore.currentRoute === 'function'
+        ? studioStore.currentRoute()
+        : {
+            tab: studioStore.currentTab,
+            id: null,
+            subtab: null,
+            creating: false,
+            gatewaySection: this.section,
+          };
     const next = coerceRouteForCapabilities(current, this.capabilities);
     const changed =
       next.tab !== current.tab ||
@@ -192,27 +197,39 @@ class GatewayStore {
   }
 
   async loadGatewayStatus() {
+    const seq = ++this._statusSeq;
     this.gatewayStatusLoading = true;
     try {
       const res = await fetch('/api/gateway/status', {
         credentials: 'same-origin',
       });
       if (!res.ok) {
-        this.gatewayStatusError = await this.readError(res);
+        const error = await this.readError(res);
+        if (seq >= this._appliedStatusSeq) {
+          this.gatewayStatusError = error;
+        }
         return false;
       }
-      this.gatewayStatus = await res.json();
-      this.gatewayStatusError = '';
+      const data = await res.json();
+      if (seq >= this._appliedStatusSeq) {
+        this._appliedStatusSeq = seq;
+        this.gatewayStatus = data;
+        this.gatewayStatusError = '';
+      }
       return true;
     } catch (err) {
-      this.gatewayStatusError = '无法获取网关状态: ' + (err?.message || err);
+      if (seq >= this._appliedStatusSeq) {
+        this.gatewayStatusError = '无法获取网关状态: ' + (err?.message || err);
+      }
       return false;
     } finally {
-      this.gatewayStatusLoading = false;
+      if (seq === this._statusSeq) {
+        this.gatewayStatusLoading = false;
+      }
     }
   }
 
-  async runAction(busyKey, url, body = undefined) {
+  async runAction(busyKey, url, body = undefined, { failureStatuses = [] } = {}) {
     this.actionBusy = busyKey;
     this.actionError = '';
     try {
@@ -232,14 +249,19 @@ class GatewayStore {
         return { ok: false, status: res.status, error, data: null };
       }
       const data = await res.json().catch(() => null);
+      if (data && failureStatuses.includes(data.status)) {
+        const error = data.message || `操作未成功（${data.status}）`;
+        this.actionError = error;
+        return { ok: false, status: res.status, error, data };
+      }
       return { ok: true, status: res.status, error: '', data };
     } catch (err) {
       const error = '请求失败: ' + (err?.message || err);
       this.actionError = error;
       return { ok: false, status: 0, error, data: null };
     } finally {
-      this.actionBusy = null;
       await this.loadGatewayStatus();
+      this.actionBusy = null;
     }
   }
 
@@ -256,11 +278,21 @@ class GatewayStore {
   }
 
   refreshGatewaySource(force = false) {
-    return this.runAction('source', '/api/gateway/refresh/source', { force: Boolean(force) });
+    return this.runAction(
+      'source',
+      '/api/gateway/refresh/source',
+      { force: Boolean(force) },
+      { failureStatuses: ['failed'] },
+    );
   }
 
   refreshGatewayCnIp(force = false) {
-    return this.runAction('cn-ip', '/api/gateway/refresh/cn-ip', { force: Boolean(force) });
+    return this.runAction(
+      'cn-ip',
+      '/api/gateway/refresh/cn-ip',
+      { force: Boolean(force) },
+      { failureStatuses: ['failed'] },
+    );
   }
 
   /** @param {string | { version?: string, binary?: string, apiBaseUrl?: string, target?: string }} [input] */
@@ -329,11 +361,14 @@ class GatewayStore {
       if (targetTrim) payload.target = targetTrim;
     }
     const url = standby ? '/api/gateway/singbox/install' : '/api/gateway/singbox/update';
-    return this.runAction('singbox-update', url, payload);
+    const failureStatuses = standby ? [] : ['failed', 'rolled_back'];
+    return this.runAction('singbox-update', url, payload, { failureStatuses });
   }
 
   rollbackSingBox() {
-    return this.runAction('singbox-rollback', '/api/gateway/singbox/rollback');
+    return this.runAction('singbox-rollback', '/api/gateway/singbox/rollback', undefined, {
+      failureStatuses: ['failed'],
+    });
   }
 
   async setupInitialPassword(password) {
@@ -360,7 +395,7 @@ class GatewayStore {
       }
       if (res.status === 409) {
         await this.loadCapabilities();
-        const error = detail || '管理员密码已设置，请直接登录';
+        const error = detail || '管理员密码已设置，请直接进入';
         this.setupError = error;
         return { ok: false, status: 409, error, data: null };
       }
@@ -413,8 +448,10 @@ class GatewayStore {
       if (!preserveDirty || !this.gatewayConfigDraft || !wasDirty) {
         this.gatewayConfigDraft = configToDraft(data?.config);
       }
-      this.gatewayConfigError = '';
-      return { ok: true, status: res.status, error: '', data };
+      const loadError = String(data?.loadError ?? '').trim();
+      this.gatewayConfigLoadError = loadError;
+      this.gatewayConfigError = loadError;
+      return { ok: true, status: res.status, error: loadError, data };
     } catch (err) {
       const error = '无法加载网关配置: ' + (err?.message || err);
       this.gatewayConfigError = error;
@@ -428,7 +465,51 @@ class GatewayStore {
     if (this.gatewayConfigSaved) {
       this.gatewayConfigDraft = configToDraft(draftToApiConfig(this.gatewayConfigSaved));
     }
-    this.gatewayConfigError = '';
+    this.gatewayConfigError = this.gatewayConfigLoadError || '';
+    this.gatewayConfigWarnings = [];
+  }
+
+  /**
+   * @param {(opts: Record<string, any>) => Promise<boolean>} confirmFn
+   * @param {any} [draftOverride]
+   * @param {{ requireSource?: boolean }} [opts]
+   */
+  async saveGatewayConfigWithConfirm(confirmFn, draftOverride = null, opts = {}) {
+    const targetDraft = draftOverride ?? this.gatewayConfigDraft;
+    const isRunning = this.gatewayStatus?.lifecycle === 'running';
+    const needSource = opts.requireSource ?? isRunning;
+    const validationErrors = validateGatewayDraft(targetDraft, { requireSource: needSource });
+    const firstError = Object.values(validationErrors)[0];
+    if (firstError) {
+      this.gatewayConfigError = firstError;
+      return {
+        ok: false,
+        cancelled: false,
+        status: 400,
+        error: firstError,
+        validationErrors,
+        data: null,
+        rolledBack: false,
+      };
+    }
+    if (isRunning && typeof confirmFn === 'function') {
+      const impact = classifyGatewayConfigChange(this.gatewayConfigSaved, targetDraft);
+      if (impact.requiresConfirm) {
+        const confirmed = await confirmFn(buildGatewayConfigConfirmOptions(impact));
+        if (!confirmed) {
+          return {
+            ok: false,
+            cancelled: true,
+            status: 0,
+            error: '',
+            validationErrors: {},
+            data: null,
+            rolledBack: false,
+          };
+        }
+      }
+    }
+    return this.saveGatewayConfig(targetDraft, { requireSource: needSource });
   }
 
   async saveGatewayConfig(draftOverride = null, { requireSource = false } = {}) {
@@ -461,7 +542,15 @@ class GatewayStore {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(draftToApiConfig(targetDraft)),
       });
-      const data = await res.json().catch(() => null);
+      const rawText = await res.text().catch(() => '');
+      let data = null;
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = null;
+        }
+      }
       if (!res.ok) {
         if (res.status === 401) {
           this._onUnauthorized?.();
@@ -469,6 +558,7 @@ class GatewayStore {
         const error =
           data?.error ||
           data?.message ||
+          rawText.trim() ||
           (res.status === 409 ? '网关正忙，请稍后重试' : `HTTP ${res.status}`);
         if (data?.rolledBack && data?.config) {
           this.gatewayConfigSaved = configToDraft(data.config);
@@ -486,6 +576,7 @@ class GatewayStore {
       this.gatewayConfigSaved = configToDraft(nextConfig);
       this.gatewayConfigDraft = configToDraft(nextConfig);
       this.gatewayConfigInitialized = true;
+      this.gatewayConfigLoadError = '';
       this.gatewayConfigWarnings = Array.isArray(data?.warnings) ? data.warnings : [];
       this.gatewayConfigError = '';
       return { ok: true, status: res.status, error: '', data, rolledBack: false };
@@ -494,8 +585,8 @@ class GatewayStore {
       this.gatewayConfigError = error;
       return { ok: false, status: 0, error, data: null, rolledBack: false };
     } finally {
-      this.gatewayConfigSaving = false;
       await this.loadGatewayStatus();
+      this.gatewayConfigSaving = false;
     }
   }
 
@@ -507,12 +598,11 @@ class GatewayStore {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json().catch(() => null);
       if (!res.ok) {
-        if (res.status === 401) this._onUnauthorized?.();
-        const error = data?.error || data?.message || `HTTP ${res.status}`;
-        return { ok: false, status: res.status, error, data };
+        const error = await this.readError(res);
+        return { ok: false, status: res.status, error, data: null };
       }
+      const data = await res.json().catch(() => null);
       return { ok: Boolean(data?.ok ?? true), status: res.status, error: '', data };
     } catch (err) {
       return {
@@ -532,12 +622,11 @@ class GatewayStore {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json().catch(() => null);
       if (!res.ok) {
-        if (res.status === 401) this._onUnauthorized?.();
-        const error = data?.error || data?.message || `HTTP ${res.status}`;
+        const error = await this.readError(res);
         return { ok: false, status: res.status, error, data: null };
       }
+      const data = await res.json().catch(() => null);
       return { ok: true, status: res.status, error: '', data };
     } catch (err) {
       return {
@@ -551,8 +640,14 @@ class GatewayStore {
 
   /** @param {{ source?: string, level?: string }} [filters] */
   setLogFilters({ source, level } = {}) {
+    const changed =
+      (source !== undefined && source !== this.logSourceFilter) ||
+      (level !== undefined && level !== this.logLevelFilter);
     if (source !== undefined) this.logSourceFilter = source;
     if (level !== undefined) this.logLevelFilter = level;
+    if (changed) {
+      this.logs = [];
+    }
     if (this._eventSource) {
       this.connectLogStream();
     }
@@ -619,6 +714,7 @@ class GatewayStore {
     this.gatewayConfigLoading = false;
     this.gatewayConfigSaving = false;
     this.gatewayConfigError = '';
+    this.gatewayConfigLoadError = '';
     this.gatewayConfigWarnings = [];
     this.wizardActive = false;
     this.wizardDismissed = false;
@@ -626,6 +722,7 @@ class GatewayStore {
     this.logSourceFilter = 'all';
     this.logLevelFilter = 'all';
     this.logPaused = false;
+    this._appliedStatusSeq = this._statusSeq;
   }
 }
 

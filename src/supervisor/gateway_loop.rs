@@ -271,7 +271,11 @@ impl GatewayRuntime {
             GatewayCommand::StopGateway { guard } => {
                 if let Some(mut cfg) = self.active_config.clone() {
                     cfg.enabled = false;
-                    let _ = save_gateway_config(&self.opts.work_dir, &cfg);
+                    if let Err(err) = save_gateway_config(&self.opts.work_dir, &cfg) {
+                        guard.complete(Err(err));
+                        return RuntimePhase::Standby;
+                    }
+                    self.publish_standby_observability(Some(&cfg));
                     self.active_config = Some(cfg);
                     self.handle
                         .set_lifecycle_state(GatewayLifecycleState::Stopped, None, false);
@@ -464,6 +468,7 @@ impl GatewayRuntime {
             source_interval,
             initial_report.load_source,
             initial_report.fallback_error,
+            true,
         );
         self.handle.reconfigure_cn_ip_observability(cn_ip_cfg);
         self.handle.replace_sing_box_observability(sing_box_cfg);
@@ -669,9 +674,15 @@ impl GatewayRuntime {
                 cleanup_running_tasks(&mut state).await;
                 drop(state.network_guard);
                 state.config.enabled = false;
-                let _ = save_gateway_config(&self.opts.work_dir, &state.config);
-                self.active_config = Some(state.config);
                 self.handle.set_sing_box_pid(None);
+                self.publish_standby_observability(Some(&state.config));
+                if let Err(err) = save_gateway_config(&self.opts.work_dir, &state.config) {
+                    self.active_config = Some(state.config);
+                    self.enter_error_state(err.to_string());
+                    guard.complete(Err(err));
+                    return RuntimePhase::Standby;
+                }
+                self.active_config = Some(state.config);
                 self.handle
                     .set_lifecycle_state(GatewayLifecycleState::Stopped, None, false);
                 guard.complete(Ok(self.action_response(

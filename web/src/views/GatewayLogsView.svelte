@@ -3,11 +3,16 @@
   import { store } from '../data/store.svelte.js';
   import { gatewayStore } from '../data/gatewayStore.svelte.js';
   import { formatGatewayTimestamp } from '../data/gatewayView.js';
-  import { formatLogsForCopy, getLogLevelBadgeClass } from '../data/gatewayLogs.js';
+  import {
+    formatLogsForCopy,
+    getLogLevelBadgeClass,
+    getLogStreamBadge,
+  } from '../data/gatewayLogs.js';
   import { copyTextToClipboard } from '../data/clipboard.js';
   import Copy from 'lucide-svelte/icons/copy';
   import Pause from 'lucide-svelte/icons/pause';
   import Play from 'lucide-svelte/icons/play';
+  import RefreshCw from 'lucide-svelte/icons/refresh-cw';
   import Trash2 from 'lucide-svelte/icons/trash-2';
   import ScrollText from 'lucide-svelte/icons/scroll-text';
 
@@ -27,40 +32,10 @@
     { value: 'error', label: 'ERROR' },
   ];
 
-  let streamBadge = $derived.by(() => {
-    switch (gatewayStore.logStreamStatus) {
-      case 'connected':
-        return {
-          label: '已连接',
-          badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-          dotClass: 'bg-emerald-500',
-        };
-      case 'connecting':
-        return {
-          label: '连接中',
-          badgeClass: 'bg-brand-50 text-brand-700 border-brand-200',
-          dotClass: 'bg-brand-500',
-        };
-      case 'reconnecting':
-        return {
-          label: '重连中',
-          badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
-          dotClass: 'bg-amber-500',
-        };
-      case 'error':
-        return {
-          label: '连接异常',
-          badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
-          dotClass: 'bg-rose-500',
-        };
-      default:
-        return {
-          label: '已断开',
-          badgeClass: 'bg-slate-100 text-slate-600 border-slate-200',
-          dotClass: 'bg-slate-400',
-        };
-    }
-  });
+  let streamBadge = $derived(getLogStreamBadge(gatewayStore.logStreamStatus));
+  let canReconnect = $derived(
+    gatewayStore.logStreamStatus === 'error' || gatewayStore.logStreamStatus === 'disconnected',
+  );
 
   let visibleLogs = $derived(gatewayStore.filteredLogs);
 
@@ -98,11 +73,22 @@
     <div class="flex items-center gap-2.5">
       <h1 class="text-lg font-semibold text-slate-900 tracking-tight">实时日志</h1>
       <span
+        aria-live="polite"
         class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium {streamBadge.badgeClass}"
       >
         <span class="h-1.5 w-1.5 rounded-full {streamBadge.dotClass}" aria-hidden="true"></span>
         <span>{streamBadge.label}</span>
       </span>
+      {#if canReconnect}
+        <button
+          type="button"
+          onclick={() => gatewayStore.connectLogStream()}
+          class="btn btn-secondary"
+        >
+          <RefreshCw size={12} aria-hidden="true" />
+          <span>重新连接</span>
+        </button>
+      {/if}
     </div>
     <span class="text-xs text-slate-500 font-mono tabular-nums">
       当前显示 {visibleLogs.length} 条（内存上限 500 条）
@@ -122,6 +108,7 @@
         {#each SOURCE_OPTIONS as opt (opt.key)}
           <button
             type="button"
+            aria-pressed={gatewayStore.logSourceFilter === opt.key}
             onclick={() => gatewayStore.setLogFilters({ source: opt.key })}
             class="px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer {gatewayStore.logSourceFilter ===
             opt.key

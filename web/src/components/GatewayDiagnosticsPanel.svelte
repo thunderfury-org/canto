@@ -1,21 +1,15 @@
 <script>
-  import { store } from '../data/store.svelte.js';
-  import { copyTextToClipboard } from '../data/clipboard.js';
   import {
     buildCaptureIntentChips,
     buildDiagnosticWarnings,
     isExternalHttpUrl,
   } from '../data/gatewayView.js';
-  import AlertTriangle from 'lucide-svelte/icons/alert-triangle';
-  import Check from 'lucide-svelte/icons/check';
-  import Copy from 'lucide-svelte/icons/copy';
+  import DiagnosticWarningsList from './DiagnosticWarningsList.svelte';
   import ExternalLink from 'lucide-svelte/icons/external-link';
   import ShieldCheck from 'lucide-svelte/icons/shield-check';
   import Wrench from 'lucide-svelte/icons/wrench';
 
   let { diagnostics = null, clashApiUiUrl = '' } = $props();
-
-  let copiedKey = $state(null);
 
   let warnings = $derived(buildDiagnosticWarnings(diagnostics));
   let intentChips = $derived(buildCaptureIntentChips(diagnostics?.captureIntent));
@@ -26,19 +20,6 @@
     if (tone === 'brand') return 'bg-brand-50 text-brand-700 border-brand-200';
     if (tone === 'amber') return 'bg-amber-50 text-amber-800 border-amber-200';
     return 'bg-slate-100 text-slate-700 border-slate-200';
-  }
-
-  async function copyCommand(command, key) {
-    const ok = await copyTextToClipboard(command);
-    if (ok) {
-      copiedKey = key;
-      store.notify('已复制修复命令');
-      setTimeout(() => {
-        if (copiedKey === key) copiedKey = null;
-      }, 2000);
-    } else {
-      store.notify('复制失败，请手动复制', 'error');
-    }
   }
 </script>
 
@@ -82,41 +63,7 @@
     {#if warnings.length > 0}
       <div class="space-y-2.5">
         <div class="text-xs font-medium text-slate-700">诊断告警 ({warnings.length})</div>
-        {#each warnings as warning (warning.key)}
-          <div class="rounded-md border border-amber-200 bg-amber-50/70 p-3.5 space-y-2">
-            <div class="flex items-start gap-2">
-              <AlertTriangle size={15} class="text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
-              <div class="min-w-0 flex-1">
-                <div class="text-xs font-semibold text-amber-900">{warning.title}</div>
-                <p class="text-xs text-amber-800 mt-0.5 leading-relaxed break-words">
-                  {warning.message}
-                </p>
-              </div>
-            </div>
-            {#if warning.fixCommand}
-              <div
-                class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded border border-amber-200 bg-white px-3 py-2"
-              >
-                <code class="text-[11px] font-mono text-slate-800 break-all"
-                  >{warning.fixCommand}</code
-                >
-                <button
-                  type="button"
-                  onclick={() => copyCommand(warning.fixCommand, warning.key)}
-                  class="btn btn-secondary shrink-0"
-                >
-                  {#if copiedKey === warning.key}
-                    <Check size={12} class="text-emerald-600" aria-hidden="true" />
-                    <span class="text-emerald-700">已复制</span>
-                  {:else}
-                    <Copy size={12} class="text-slate-500" aria-hidden="true" />
-                    <span>复制修复命令</span>
-                  {/if}
-                </button>
-              </div>
-            {/if}
-          </div>
-        {/each}
+        <DiagnosticWarningsList {warnings} copyLabel="复制修复命令" />
       </div>
     {:else}
       <div

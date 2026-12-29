@@ -12,6 +12,7 @@ import {
   discardAllTemplatesLocal,
   discardLocal,
   discardTemplateRemote,
+  formatTemplateSaveError,
   isDirty,
   isMissing,
   isStale,
@@ -848,4 +849,20 @@ test('commitTemplateSave reads x-derived-updated-at header without list refetch 
   assert.equal(fallbackFailed.ok, true);
   assert.equal(fallbackFailed.session.byId.tpl_child.baseUpdatedAt, '2026-01-02T00:00:00Z');
   assert.equal(isStale(fallbackFailed.session, 'tpl_child'), true);
+});
+
+test('formatTemplateSaveError formats 409, 404, network error, and HTTP fallback messages', () => {
+  assert.match(formatTemplateSaveError({ status: 409 }), /已在其他地方保存/);
+  assert.match(formatTemplateSaveError({ status: 404 }), /已不在服务器上/);
+  assert.equal(
+    formatTemplateSaveError({ status: 0, error: new Error('ECONNRESET') }),
+    '保存模板失败: ECONNRESET',
+  );
+  assert.equal(formatTemplateSaveError({ status: 0, error: '离线' }), '保存模板失败: 离线');
+  assert.equal(formatTemplateSaveError({ status: 0 }), '保存模板失败: 网络错误');
+  assert.equal(
+    formatTemplateSaveError({ status: 500, errorMessage: '磁盘只读' }),
+    '保存模板失败: 磁盘只读',
+  );
+  assert.equal(formatTemplateSaveError({ status: 502 }), '保存模板失败: HTTP 502');
 });

@@ -359,9 +359,16 @@ impl<'a> NftablesManager<'a> {
 
     fn build_input_protect(&self, docker_match: &str) -> String {
         let mut lines = vec!["        iif \"lo\" accept".to_string()];
-        if self.settings.lan || self.has_web_port() {
+        if self.settings.lan {
             lines.push("        ip saddr @lan_ipv4 accept".to_string());
             lines.push("        ip6 saddr @lan_ipv6 accept".to_string());
+        } else if let Some(web_port) = self.assets.and_then(|a| a.web_port) {
+            lines.push(format!(
+                "        ip saddr @lan_ipv4 tcp dport {web_port} accept"
+            ));
+            lines.push(format!(
+                "        ip6 saddr @lan_ipv6 tcp dport {web_port} accept"
+            ));
         }
         if self.settings.docker {
             lines.push(format!("        {docker_match} accept"));

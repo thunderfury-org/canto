@@ -421,6 +421,8 @@ impl From<GatewayConfigDto> for GatewayConfig {
 pub struct GatewayConfigResponse {
     pub initialized: bool,
     pub config: GatewayConfigDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -602,13 +604,20 @@ impl From<SingBoxCheckReport> for SingBoxCheckDto {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct SingBoxUpdateRequest {
+pub struct SingBoxInstallRequest {
     pub version: Option<String>,
     pub force: bool,
     pub binary: Option<PathBuf>,
     pub download_mirrors: Option<Vec<String>>,
     pub api_base_url: Option<String>,
     pub target: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SingBoxUpdateRequest {
+    pub version: Option<String>,
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

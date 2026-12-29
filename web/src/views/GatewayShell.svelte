@@ -28,7 +28,9 @@
         {@const Icon = item.icon}
         <a
           href={item.href}
+          aria-current={activeSection === item.key ? 'page' : undefined}
           onclick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
             e.preventDefault();
             store.navigate('gateway', { gatewaySection: item.key });
           }}

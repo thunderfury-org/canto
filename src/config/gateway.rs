@@ -3,7 +3,8 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use crate::config::settings::{NetworkSettings, SingBoxSettings};
+use crate::config::overlay::parse_listen_port;
+use crate::config::settings::{NetworkSettings, SingBoxSettings, validate_http_url};
 use crate::config::source::SourceLocator;
 use crate::error::{CantoError, Result};
 
@@ -50,9 +51,15 @@ impl GatewayConfig {
             ));
         }
         self.singbox.update.validate()?;
+        if let Some(ref listen) = self.singbox.clash_api_listen {
+            let trimmed = listen.trim();
+            if !trimmed.is_empty() {
+                parse_listen_port(trimmed)?;
+            }
+        }
         self.network.validate()?;
         if let Some(ref url) = self.clash_api_ui_url {
-            validate_clash_api_ui_url(url)?;
+            validate_http_url(url, "clash_api_ui_url", true)?;
         }
         Ok(())
     }
@@ -62,28 +69,6 @@ impl GatewayConfig {
         SourceLocator::parse(&self.singbox.source)?;
         Ok(())
     }
-}
-
-fn validate_clash_api_ui_url(raw: &str) -> Result<()> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(CantoError::Config(
-            "clash_api_ui_url must not be empty when specified".to_string(),
-        ));
-    }
-    if trimmed.chars().any(char::is_whitespace) {
-        return Err(CantoError::Config(format!(
-            "invalid clash_api_ui_url (contains whitespace): '{trimmed}'"
-        )));
-    }
-    let parsed = reqwest::Url::parse(trimmed)
-        .map_err(|e| CantoError::Config(format!("invalid clash_api_ui_url '{trimmed}': {e}")))?;
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return Err(CantoError::Config(format!(
-            "clash_api_ui_url must use http:// or https:// with a host: '{trimmed}'"
-        )));
-    }
-    Ok(())
 }
 
 pub fn load_gateway_config(work_dir: &Path) -> Result<Option<GatewayConfig>> {
@@ -202,6 +187,10 @@ mod tests {
         assert!(cfg.validate_structure().is_err());
 
         cfg.clash_api_ui_url = Some("https://dash.example.com/ui?host=1#proxies".to_string());
+        cfg.singbox.clash_api_listen = Some("not-a-listen-addr".to_string());
+        assert!(cfg.validate_structure().is_err());
+
+        cfg.singbox.clash_api_listen = Some("0.0.0.0:9090".to_string());
         cfg.singbox.source = "/tmp/source.json".to_string();
         cfg.validate_for_start().unwrap();
 

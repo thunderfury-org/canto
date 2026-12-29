@@ -2,6 +2,7 @@
   import { store } from '../data/store.svelte.js';
   import { gatewayStore } from '../data/gatewayStore.svelte.js';
   import {
+    formatGatewayReason,
     formatGatewayTimestamp,
     formatRefreshOutcome,
     formatRefreshTrigger,
@@ -15,6 +16,7 @@
   import Package from 'lucide-svelte/icons/package';
   import RefreshCw from 'lucide-svelte/icons/refresh-cw';
   import RotateCcw from 'lucide-svelte/icons/rotate-ccw';
+  import RotateCw from 'lucide-svelte/icons/rotate-cw';
   import Search from 'lucide-svelte/icons/search';
   import Download from 'lucide-svelte/icons/download';
 
@@ -32,8 +34,23 @@
   let isRunning = $derived(status?.lifecycle === 'running');
   let isStandby = $derived(!isRunning);
   let isStandbyInstall = $derived(isStandby);
+  let isBinaryUpdating = $derived(
+    gatewayStore.actionBusy === 'singbox-update' || Boolean(singBox.inFlight),
+  );
+  let isBinaryRollingBack = $derived(gatewayStore.actionBusy === 'singbox-rollback');
   let installActionLabel = $derived(
-    !singBox.installedVersion ? '安装二进制' : isStandby ? '待机安装/更新' : '更新二进制',
+    isBinaryUpdating
+      ? isStandbyInstall
+        ? '安装中…'
+        : '更新中…'
+      : !singBox.installedVersion
+        ? '安装二进制'
+        : isStandby
+          ? '待机安装/更新'
+          : '更新二进制',
+  );
+  let cnIpRefreshDisabledTitle = $derived(
+    !isRunning ? '需在网关运行态刷新' : !cnIp.enabled ? '未启用大陆 IP 绕过' : undefined,
   );
 
   async function refreshSource(force) {
@@ -120,7 +137,7 @@
   <!-- Source Config Card -->
   <section
     aria-label="源配置运维"
-    class="bg-white border border-slate-200 rounded-lg p-5 flex flex-col gap-4"
+    class="min-w-0 bg-white border border-slate-200 rounded-lg p-5 flex flex-col gap-4"
   >
     <div class="flex items-center justify-between gap-2">
       <div class="flex items-center gap-2 min-w-0">
@@ -186,7 +203,9 @@
         </dd>
       </div>
       {#if source.lastReason}
-        <div class="text-[11px] text-slate-500 break-words">说明：{source.lastReason}</div>
+        <div class="text-[11px] text-slate-500 break-words">
+          说明：{formatGatewayReason(source.lastReason)}
+        </div>
       {/if}
       <div class="flex justify-between gap-2">
         <dt class="text-slate-500">下次计划</dt>
@@ -218,6 +237,11 @@
         title={isRunning ? undefined : '需在网关运行态刷新'}
         class="btn btn-secondary"
       >
+        <RotateCw
+          size={12}
+          class={gatewayStore.actionBusy === 'source' || source.inFlight ? 'animate-spin' : ''}
+          aria-hidden="true"
+        />
         <span>强制刷新</span>
       </button>
     </div>
@@ -226,7 +250,7 @@
   <!-- CN IP Card -->
   <section
     aria-label="大陆 IP 列表运维"
-    class="bg-white border border-slate-200 rounded-lg p-5 flex flex-col gap-4"
+    class="min-w-0 bg-white border border-slate-200 rounded-lg p-5 flex flex-col gap-4"
   >
     <div class="flex items-center justify-between gap-2">
       <div class="flex items-center gap-2 min-w-0">
@@ -285,7 +309,9 @@
         </dd>
       </div>
       {#if cnIp.lastReason}
-        <div class="text-[11px] text-slate-500 break-words">说明：{cnIp.lastReason}</div>
+        <div class="text-[11px] text-slate-500 break-words">
+          说明：{formatGatewayReason(cnIp.lastReason)}
+        </div>
       {/if}
       <div class="flex justify-between gap-2">
         <dt class="text-slate-500">下次计划</dt>
@@ -299,8 +325,8 @@
       <button
         type="button"
         onclick={() => refreshCnIp(false)}
-        disabled={!isRunning || isBusy || cnIp.inFlight}
-        title={isRunning ? undefined : '需在网关运行态刷新'}
+        disabled={!isRunning || !cnIp.enabled || isBusy || cnIp.inFlight}
+        title={cnIpRefreshDisabledTitle}
         class="btn btn-secondary flex-1"
       >
         <RefreshCw
@@ -313,10 +339,15 @@
       <button
         type="button"
         onclick={() => refreshCnIp(true)}
-        disabled={!isRunning || isBusy || cnIp.inFlight}
-        title={isRunning ? undefined : '需在网关运行态刷新'}
+        disabled={!isRunning || !cnIp.enabled || isBusy || cnIp.inFlight}
+        title={cnIpRefreshDisabledTitle}
         class="btn btn-secondary"
       >
+        <RotateCw
+          size={12}
+          class={gatewayStore.actionBusy === 'cn-ip' || cnIp.inFlight ? 'animate-spin' : ''}
+          aria-hidden="true"
+        />
         <span>强制刷新</span>
       </button>
     </div>
@@ -325,7 +356,7 @@
   <!-- sing-box Binary Card -->
   <section
     aria-label="sing-box 二进制运维"
-    class="bg-white border border-slate-200 rounded-lg p-5 flex flex-col gap-4"
+    class="min-w-0 bg-white border border-slate-200 rounded-lg p-5 flex flex-col gap-4"
   >
     <div class="flex items-center justify-between gap-2">
       <div class="flex items-center gap-2 min-w-0">
@@ -384,6 +415,11 @@
           </span>
         </dd>
       </div>
+      {#if singBox.lastReason}
+        <div class="text-[11px] text-slate-500 break-words">
+          说明：{formatGatewayReason(singBox.lastReason)}
+        </div>
+      {/if}
     </dl>
 
     {#if gatewayStore.singBoxCheckResult}
@@ -406,6 +442,9 @@
       <div class="flex items-center gap-2">
         <input
           type="text"
+          name="targetVersion"
+          autocomplete="off"
+          spellcheck="false"
           bind:value={targetVersionInput}
           placeholder="可选目标版本（如 1.14.9）"
           aria-label="目标 sing-box 版本"
@@ -429,7 +468,11 @@
           disabled={isBusy || singBox.inFlight}
           class="btn btn-secondary flex-1"
         >
-          <Download size={12} aria-hidden="true" />
+          {#if isBinaryUpdating}
+            <RotateCw size={12} class="animate-spin" aria-hidden="true" />
+          {:else}
+            <Download size={12} aria-hidden="true" />
+          {/if}
           <span>{installActionLabel}</span>
         </button>
         <button
@@ -439,8 +482,12 @@
           title={isRunning ? undefined : '需在网关运行态执行回滚'}
           class="btn btn-secondary btn-warning"
         >
-          <RotateCcw size={12} aria-hidden="true" />
-          <span>回滚</span>
+          <RotateCcw
+            size={12}
+            class={isBinaryRollingBack ? 'animate-spin' : ''}
+            aria-hidden="true"
+          />
+          <span>{isBinaryRollingBack ? '回滚中…' : '回滚'}</span>
         </button>
       </div>
     </div>

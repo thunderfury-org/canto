@@ -74,6 +74,30 @@ export function parseMarkU32(raw) {
   return null;
 }
 
+export function parseListenPort(addr) {
+  const trimmed = String(addr ?? '').trim();
+  if (!trimmed) return null;
+  let portStr = '';
+  if (trimmed.startsWith('[')) {
+    const idx = trimmed.indexOf(']:');
+    if (idx === -1) return null;
+    const host = trimmed.slice(1, idx);
+    if (!host) return null;
+    portStr = trimmed.slice(idx + 2);
+  } else if (trimmed.startsWith(':')) {
+    portStr = trimmed.slice(1);
+  } else {
+    const idx = trimmed.lastIndexOf(':');
+    if (idx <= 0) return null;
+    const host = trimmed.slice(0, idx);
+    if (host.includes(':') || /\s/.test(host)) return null;
+    portStr = trimmed.slice(idx + 1);
+  }
+  if (!/^\d+$/.test(portStr)) return null;
+  const port = Number(portStr);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
+
 function splitLines(text) {
   return String(text ?? '')
     .split(/\r?\n/)
@@ -370,6 +394,17 @@ function validatePort(value, label) {
   return '';
 }
 
+function validateNonNegativeInt(value, label) {
+  if (value === '' || value === null || value === undefined) {
+    return `${label}需为非负整数`;
+  }
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < 0) {
+    return `${label}需为非负整数`;
+  }
+  return '';
+}
+
 export function validateGatewayDraft(draft, { requireSource = false } = {}) {
   /** @type {Record<string, string>} */
   const errors = {};
@@ -381,6 +416,16 @@ export function validateGatewayDraft(draft, { requireSource = false } = {}) {
   if (!String(sb.configPath ?? '').trim()) errors.configPath = '请填写运行时配置输出路径';
   if (requireSource && !String(sb.source ?? '').trim()) {
     errors.source = '请填写源地址（本地路径或 HTTP(S) URL）';
+  }
+
+  const srcRefreshErr = validateNonNegativeInt(sb.refreshIntervalSecs, '源配置刷新周期');
+  if (srcRefreshErr) errors.refreshIntervalSecs = srcRefreshErr;
+  const cnRefreshErr = validateNonNegativeInt(net.cnIpRefreshIntervalSecs, '大陆 IP 刷新周期');
+  if (cnRefreshErr) errors.cnIpRefreshIntervalSecs = cnRefreshErr;
+
+  const clashListen = String(sb.clashApiListen ?? '').trim();
+  if (clashListen && parseListenPort(clashListen) === null) {
+    errors.clashApiListen = 'clash_api 监听地址无效（示例：0.0.0.0:9090 或 [::]:9090）';
   }
 
   const uiUrl = String(draft?.clashApiUiUrl ?? '').trim();
@@ -579,6 +624,38 @@ export function classifyGatewayConfigChange(saved, draft) {
     summaryItems,
   };
 }
+
+export function buildGatewayConfigConfirmOptions(impact) {
+  return {
+    title: impact.affectsSourceOrRuntime ? '确认保存并应用（将重启 sing-box）' : '确认更新网络规则',
+    message: impact.affectsSourceOrRuntime
+      ? '保存后将先预检并切换配置，随后重启 sing-box 子进程。健康观察失败会自动回滚。'
+      : '保存后将原子更新策略路由与 table inet canto，不会重启 sing-box。',
+    tone: impact.affectsSourceOrRuntime ? 'danger' : 'warning',
+    confirmText: '保存并应用',
+    cancelText: '取消',
+    impacts: {
+      title: '即将生效的变更',
+      items: impact.summaryItems,
+    },
+  };
+}
+
+export const ADVANCED_GATEWAY_FIELD_IDS = {
+  mixedPort: 'gw-mixed-port',
+  tproxyPort: 'gw-tproxy-port',
+  dnsPort: 'gw-dns-port',
+  lanCidrs: 'gw-lan-cidrs',
+  lanIpv6Cidrs: 'gw-lan-ipv6-cidrs',
+  dockerCidrs: 'gw-docker-cidrs',
+  fwmark: 'gw-fwmark',
+  routingMark: 'gw-routing-mark',
+  rulePriority: 'gw-rule-priority',
+  bypassMarks: 'gw-bypass-marks',
+  dnsBypassGids: 'gw-dns-gids',
+  binary: 'gw-binary',
+  configPath: 'gw-config-path',
+};
 
 export function validatePasswordPair(password, confirmPassword) {
   const pwd = String(password ?? '').trim();

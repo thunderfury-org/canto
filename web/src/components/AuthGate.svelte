@@ -14,7 +14,9 @@
   let subtitle = $derived(
     gatewayStore.capabilities.gatewayEnabled && !gatewayStore.capabilities.studioEnabled
       ? '进入后管理网关运行态、网关配置与实时日志'
-      : '进入后管理配置模板、节点源和订阅',
+      : gatewayStore.capabilities.gatewayEnabled && gatewayStore.capabilities.studioEnabled
+        ? '进入后管理网关控制台、配置模板、节点源和订阅'
+        : '进入后管理配置模板、节点源和订阅',
   );
 
   async function enter(event) {

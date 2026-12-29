@@ -4,14 +4,17 @@ use tracing::{error, info, warn};
 use crate::config::source::SourceFetcher;
 use crate::config::{NetworkSettings, RuntimeNetworkHints, WebSettings, parse_listen_port};
 use crate::error::{CantoError, Result};
-use crate::network::cnip::{LoadedCnIp, cn_ip_path, load_cn_ip, read_cn_ip_file};
+use crate::network::cnip::{
+    LoadedCnIp, cn_ip_content_hash, cn_ip_path, load_cn_ip, read_cn_ip_file,
+};
 use crate::network::host::{
     check_bridge_nf_tproxy_warning, check_fw4_syn_flood_warning, prepare_kernel_tproxy,
     resolve_dns_bypass_gids,
 };
 use crate::network::lan::{resolve_lan_cidrs, resolve_lan_ipv6_cidrs};
 use crate::network::nftables::{NftablesManager, ResolvedNetworkAssets};
-use crate::network::route::{setup_policy_routing, teardown_policy_routing};
+use crate::network::route::{remove_policy_rules, setup_policy_routing, teardown_policy_routing};
+use crate::time::now_unix_secs;
 
 pub const SING_BOX_TABLE: &str = "sing-box";
 
@@ -163,7 +166,7 @@ impl NetworkGuard {
             .apply()
         {
             if fwmark_changed {
-                let _ = teardown_policy_routing(input.settings.fwmark);
+                remove_policy_rules(input.settings.fwmark);
             } else if priority_changed {
                 let _ = setup_policy_routing(old_fwmark, old_priority);
             }
@@ -171,12 +174,14 @@ impl NetworkGuard {
         }
 
         if fwmark_changed {
-            let _ = teardown_policy_routing(old_fwmark);
+            remove_policy_rules(old_fwmark);
         }
 
         self.settings = input.settings;
         self.assets = next_assets;
-        if let Some(loaded) = loaded_cnip {
+        if !self.settings.bypass_cn {
+            self.initial_cnip = None;
+        } else if let Some(loaded) = loaded_cnip {
             self.initial_cnip = Some(loaded);
         }
         info!("Reconfigured transparent proxy network rules");
@@ -217,6 +222,27 @@ impl NetworkGuard {
             .with_assets(&next_assets)
             .apply()?;
         self.assets = next_assets;
+        let content_hash = cn_ip_content_hash(&self.assets.cnip);
+        let now = now_unix_secs();
+        match self.initial_cnip.as_mut() {
+            Some(loaded) => {
+                loaded.cidrs = self.assets.cnip.clone();
+                loaded.content_hash = content_hash;
+                loaded.updated_at_unix = Some(now);
+                loaded.downloaded_on_startup = false;
+                loaded.startup_note = None;
+            }
+            None => {
+                self.initial_cnip = Some(LoadedCnIp {
+                    cidrs: self.assets.cnip.clone(),
+                    content_hash,
+                    active_source_url: None,
+                    updated_at_unix: Some(now),
+                    downloaded_on_startup: false,
+                    startup_note: None,
+                });
+            }
+        }
         info!(
             "Refreshed nftables rules with {} updated CN CIDRs",
             self.assets.cnip.len()

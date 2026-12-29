@@ -6,6 +6,9 @@ import {
   resolveNavMode,
   defaultTabForMode,
   coerceRouteForCapabilities,
+  coerceNavigationTarget,
+  snapshotRouteFromStore,
+  isRouteDestinationChanged,
   VALID_TABS,
   VALID_GATEWAY_SECTIONS,
   VALID_SUBTABS,
@@ -211,4 +214,28 @@ test('resolveNavMode, defaultTabForMode, and coerceRouteForCapabilities enforce 
     ).tab,
     'templates',
   );
+});
+
+test('coerceNavigationTarget, snapshotRouteFromStore, and isRouteDestinationChanged guard runtime routing', () => {
+  const gatewayCaps = { studioEnabled: false, gatewayEnabled: true };
+  const studioCaps = { studioEnabled: true, gatewayEnabled: false };
+
+  assert.deepEqual(coerceNavigationTarget('dashboard', {}, gatewayCaps), {
+    tab: 'gateway',
+    params: { id: null, subtab: null, gatewaySection: 'overview' },
+  });
+  assert.deepEqual(coerceNavigationTarget('gateway', { gatewaySection: 'logs' }, studioCaps), {
+    tab: 'dashboard',
+    params: { id: null, subtab: null, gatewaySection: 'overview' },
+  });
+  assert.deepEqual(coerceNavigationTarget('gateway', { gatewaySection: 'logs' }, null), {
+    tab: 'gateway',
+    params: { gatewaySection: 'logs' },
+  });
+
+  const gwSnap = snapshotRouteFromStore({ currentTab: 'gateway', gatewaySection: 'config' });
+  assert.equal(gwSnap.gatewaySection, 'config');
+  assert.equal(isRouteDestinationChanged(gwSnap, 'gateway', { gatewaySection: 'config' }), false);
+  assert.equal(isRouteDestinationChanged(gwSnap, 'gateway', { gatewaySection: 'logs' }), true);
+  assert.equal(isRouteDestinationChanged(gwSnap, 'dashboard', {}), true);
 });

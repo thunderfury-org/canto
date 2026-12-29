@@ -647,9 +647,32 @@ async fn test_gateway_status_reports_corrupt_gateway_json_as_last_error() {
     ));
 
     let (code, body) = read_json(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/gateway/status")
+                    .header(header::AUTHORIZATION, "Bearer secret123")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(body["lifecycle"], "error");
+    assert!(
+        body["lastError"]
+            .as_str()
+            .unwrap()
+            .contains("gateway config")
+    );
+
+    // GET /api/gateway/config returns editable fallback config + loadError so Web can recover.
+    let (code, cfg_body) = read_json(
         app.oneshot(
             Request::builder()
-                .uri("/api/gateway/status")
+                .uri("/api/gateway/config")
                 .header(header::AUTHORIZATION, "Bearer secret123")
                 .body(Body::empty())
                 .unwrap(),
@@ -659,9 +682,10 @@ async fn test_gateway_status_reports_corrupt_gateway_json_as_last_error() {
     )
     .await;
     assert_eq!(code, StatusCode::OK);
-    assert_eq!(body["lifecycle"], "error");
+    assert_eq!(cfg_body["initialized"], false);
+    assert!(cfg_body["config"]["network"].is_object());
     assert!(
-        body["lastError"]
+        cfg_body["loadError"]
             .as_str()
             .unwrap()
             .contains("gateway config")

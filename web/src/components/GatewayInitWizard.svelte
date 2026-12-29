@@ -9,7 +9,11 @@
     isSingBoxVersionSupported,
     validateGatewayDraft,
   } from '../data/gatewayConfigDraft.js';
-  import { buildDiagnosticWarnings } from '../data/gatewayView.js';
+  import {
+    buildDiagnosticWarnings,
+    summarizeWizardCaptureIntent,
+    validateWizardSourceStep,
+  } from '../data/gatewayView.js';
   import DiagnosticWarningsList from './DiagnosticWarningsList.svelte';
   import GatewaySourceField from './GatewaySourceField.svelte';
   import GatewayCaptureIntentFields from './GatewayCaptureIntentFields.svelte';
@@ -31,6 +35,7 @@
 
   let step = $state(1);
   let loading = $state(true);
+  let loadError = $state('');
   let wizardDraft = $state(createDefaultGatewayDraft());
   let stepErrors = $state({});
   let lastTestResult = $state(null);
@@ -46,7 +51,9 @@
   let isBusy = $derived(Boolean(gatewayStore.actionBusy));
   let isRunning = $derived(lifecycle === 'running');
 
-  onMount(async () => {
+  async function loadInitialWizardConfig() {
+    loading = true;
+    loadError = '';
     const res = await gatewayStore.loadGatewayConfig({ preserveDirty: false });
     if (res.ok && res.data?.config) {
       const next = configToDraft(res.data.config);
@@ -54,12 +61,22 @@
         next.network.enabled = true;
       }
       wizardDraft = next;
-    } else if (!gatewayStore.gatewayConfigInitialized) {
+    } else if (
+      lifecycle === 'running' ||
+      lifecycle === 'stopped' ||
+      gatewayStore.gatewayConfigInitialized
+    ) {
+      loadError = res.error || '无法加载当前网关配置，为防止误覆盖现网配置请先重试加载。';
+    } else {
       const next = createDefaultGatewayDraft();
       next.network.enabled = true;
       wizardDraft = next;
     }
     loading = false;
+  }
+
+  onMount(() => {
+    void loadInitialWizardConfig();
   });
 
   async function handleCheckSingBox() {
@@ -102,9 +119,12 @@
   function nextStep() {
     stepErrors = {};
     startError = '';
-    if (step === 3 && !String(wizardDraft.singbox.source ?? '').trim()) {
-      stepErrors = { source: '请先填写源地址（本地路径或 HTTP(S) URL）' };
-      return;
+    if (step === 3) {
+      const errs = validateWizardSourceStep(wizardDraft);
+      if (Object.keys(errs).length > 0) {
+        stepErrors = errs;
+        return;
+      }
     }
     if (step === 4) {
       const errs = validateGatewayDraft(wizardDraft, { requireSource: false });
@@ -125,6 +145,7 @@
   }
 
   async function handleSaveAndStart() {
+    if (loadError) return;
     stepErrors = {};
     startError = '';
     const errs = validateGatewayDraft(wizardDraft, { requireSource: true });
@@ -135,7 +156,15 @@
     }
 
     launchPhase = '正在保存 work_dir/gateway.json…';
-    const saveRes = await gatewayStore.saveGatewayConfig(wizardDraft, { requireSource: true });
+    const saveRes = await gatewayStore.saveGatewayConfigWithConfirm(
+      (opts) => store.confirm(opts),
+      wizardDraft,
+      { requireSource: true },
+    );
+    if (saveRes.cancelled) {
+      launchPhase = '';
+      return;
+    }
     if (!saveRes.ok) {
       launchPhase = '';
       startError = saveRes.error || '保存网关配置失败';
@@ -190,6 +219,7 @@
       <li class="shrink-0">
         <button
           type="button"
+          aria-current={step === item.id ? 'step' : undefined}
           onclick={() => {
             stepErrors = {};
             startError = '';
@@ -221,6 +251,20 @@
   <div class="p-5 space-y-5">
     {#if loading}
       <p class="text-xs text-slate-500">正在加载当前网关配置…</p>
+    {:else if loadError}
+      <div
+        role="alert"
+        class="rounded-md border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs text-rose-700 space-y-2.5"
+      >
+        <div class="flex items-start gap-2">
+          <AlertCircle size={15} class="text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
+          <span class="break-words leading-relaxed">{loadError}</span>
+        </div>
+        <button type="button" onclick={loadInitialWizardConfig} class="btn btn-secondary">
+          <RefreshCw size={12} aria-hidden="true" />
+          <span>重试加载配置</span>
+        </button>
+      </div>
     {:else if step === 1}
       <div class="space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -336,7 +380,10 @@
             <span class="text-xs font-medium text-slate-700">二进制路径</span>
             <input
               id="wiz-sb-binary"
+              name="binary"
               type="text"
+              autocomplete="off"
+              spellcheck="false"
               bind:value={wizardDraft.singbox.binary}
               class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
             />
@@ -345,7 +392,10 @@
             <span class="text-xs font-medium text-slate-700">版本频道</span>
             <input
               id="wiz-sb-version"
+              name="updateVersion"
               type="text"
+              autocomplete="off"
+              spellcheck="false"
               bind:value={wizardDraft.singbox.update.version}
               placeholder="1.14 / latest / 1.14.9"
               class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
@@ -355,7 +405,10 @@
             <span class="text-xs font-medium text-slate-700">GitHub API 反代（可选）</span>
             <input
               id="wiz-sb-api-base"
+              name="apiBaseUrl"
               type="text"
+              autocomplete="off"
+              spellcheck="false"
               bind:value={wizardDraft.singbox.update.apiBaseUrl}
               placeholder="https://api.github.com"
               class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
@@ -365,7 +418,9 @@
             <span class="text-xs font-medium text-slate-700">下载镜像前缀（每行一个，可选）</span>
             <textarea
               id="wiz-sb-mirrors"
+              name="downloadMirrors"
               rows="2"
+              spellcheck="false"
               bind:value={wizardDraft.singbox.update.downloadMirrorsText}
               placeholder="https://ghproxy.example.com"
               class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
@@ -469,27 +524,25 @@
           class="rounded-md border border-slate-200 bg-slate-50/70 divide-y divide-slate-200 text-xs"
         >
           <div class="flex items-center justify-between gap-3 px-3.5 py-2.5">
-            <dt class="text-slate-500">sing-box 二进制</dt>
+            <dt class="text-slate-500 shrink-0">sing-box 二进制</dt>
             <dd class="font-mono text-slate-900 break-all text-right">
               {wizardDraft.singbox.binary}
             </dd>
           </div>
           <div class="flex items-center justify-between gap-3 px-3.5 py-2.5">
-            <dt class="text-slate-500">源地址</dt>
+            <dt class="text-slate-500 shrink-0">源地址</dt>
             <dd class="font-mono text-slate-900 break-all text-right">
               {wizardDraft.singbox.source || '未填写'}
             </dd>
           </div>
           <div class="flex items-center justify-between gap-3 px-3.5 py-2.5">
-            <dt class="text-slate-500">流量捕获</dt>
+            <dt class="text-slate-500 shrink-0">流量捕获</dt>
             <dd class="text-slate-900 text-right">
-              {wizardDraft.network.enabled
-                ? `启用（${[wizardDraft.network.lan ? 'LAN' : '', wizardDraft.network.local ? '本机' : '', wizardDraft.network.docker ? 'Docker' : ''].filter(Boolean).join('/')} · ${[wizardDraft.network.tcp ? 'TCP' : '', wizardDraft.network.udp ? 'UDP' : ''].filter(Boolean).join('/')} · ${wizardDraft.network.bypassCn ? '绕过大陆 IP' : '不绕过大陆 IP'}）`
-                : '关闭（仅代理，未启用捕获）'}
+              {summarizeWizardCaptureIntent(wizardDraft.network)}
             </dd>
           </div>
           <div class="flex items-center justify-between gap-3 px-3.5 py-2.5">
-            <dt class="text-slate-500">hosts 覆盖</dt>
+            <dt class="text-slate-500 shrink-0">hosts 覆盖</dt>
             <dd class="text-slate-900">{wizardDraft.singbox.hostsEnabled ? '启用' : '关闭'}</dd>
           </div>
         </dl>
@@ -548,14 +601,19 @@
     </button>
 
     {#if step < STEPS.length}
-      <button type="button" onclick={nextStep} disabled={loading} class="btn btn-primary">
+      <button
+        type="button"
+        onclick={nextStep}
+        disabled={loading || Boolean(loadError)}
+        class="btn btn-primary"
+      >
         下一步
       </button>
     {:else}
       <button
         type="button"
         onclick={handleSaveAndStart}
-        disabled={loading || isBusy || gatewayStore.gatewayConfigSaving}
+        disabled={loading || Boolean(loadError) || isBusy || gatewayStore.gatewayConfigSaving}
         class="btn btn-primary"
       >
         <Play size={13} aria-hidden="true" />

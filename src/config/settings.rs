@@ -310,11 +310,18 @@ impl SingBoxUpdateSettings {
 }
 
 fn validate_http_base_url(raw: &str, field: &str) -> Result<String> {
+    let validated = validate_http_url(raw, field, false)?;
+    Ok(validated.trim_end_matches('/').to_string())
+}
+
+pub(crate) fn validate_http_url(
+    raw: &str,
+    field: &str,
+    allow_query_or_fragment: bool,
+) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(CantoError::Config(format!(
-            "{field} entry must not be empty"
-        )));
+        return Err(CantoError::Config(format!("{field} must not be empty")));
     }
     if trimmed.chars().any(char::is_whitespace) {
         return Err(CantoError::Config(format!(
@@ -328,12 +335,12 @@ fn validate_http_base_url(raw: &str, field: &str) -> Result<String> {
             "{field} must use http:// or https:// with a host: '{trimmed}'"
         )));
     }
-    if parsed.query().is_some() || parsed.fragment().is_some() {
+    if !allow_query_or_fragment && (parsed.query().is_some() || parsed.fragment().is_some()) {
         return Err(CantoError::Config(format!(
             "{field} must not include query parameters or fragments: '{trimmed}'"
         )));
     }
-    Ok(trimmed.trim_end_matches('/').to_string())
+    Ok(trimmed.to_string())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

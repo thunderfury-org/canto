@@ -33,6 +33,7 @@ impl GatewayRuntime {
             source_interval,
             StartupLoadSource::File,
             None,
+            false,
         );
         self.handle.reconfigure_cn_ip_observability(cn_ip);
         self.handle.replace_sing_box_observability(sing_box);
@@ -50,7 +51,10 @@ impl GatewayRuntime {
         }
         next.enabled = false;
 
-        if !next.singbox.source.trim().is_empty() {
+        let needs_stage = self.active_config.as_ref().is_none_or(|cur| {
+            classify_config_change(cur, &next) == ConfigChangeTier::Tier2RestartRequired
+        });
+        if needs_stage && !next.singbox.source.trim().is_empty() {
             let paths = resolve_binary_paths(&next.singbox.binary, &self.opts.work_dir);
             if probe_binary_version(&paths.effective_binary()).is_ok() {
                 match RuntimeConfigEngine::from_gateway_config(&self.opts.work_dir, &next) {
@@ -76,6 +80,8 @@ impl GatewayRuntime {
         self.publish_standby_observability(Some(&next));
         self.handle
             .set_lifecycle_state(GatewayLifecycleState::Stopped, None, false);
+        self.handle
+            .log_event("info", "gateway config saved in standby (stopped)");
         self.active_config = Some(next);
         guard.complete(Ok(self.action_response(
             "Gateway configuration saved (stopped)".to_string(),
@@ -193,6 +199,10 @@ impl GatewayRuntime {
                     .update_sing_box_policy(&next.singbox.update, &state.binary_paths);
                 self.handle
                     .set_clash_api_ui_url(next.clash_api_ui_url.clone());
+                self.handle.log_event(
+                    "info",
+                    "gateway config applied (tier0 metadata updated without restart)",
+                );
                 state.config = next.clone();
                 self.active_config = Some(next);
                 guard.complete(Ok(self.action_response(
@@ -276,12 +286,20 @@ impl GatewayRuntime {
         if let Ok(engine) = RuntimeConfigEngine::from_gateway_config(&self.opts.work_dir, &next) {
             state.config_engine = engine;
         }
+        let prev_active_cnip_url = self.handle.snapshot().cn_ip.active_source_url;
+        let urls_unchanged = state.config.network.cn_ip_urls == next.network.cn_ip_urls;
         state.apply_network = next_apply_network;
         state.cnip_enabled = next_cnip_enabled;
         state.resolved_cn_ip_urls = next_urls.clone();
+        let src_interval = (state.config_engine.is_url_source()
+            && next.singbox.refresh_interval_secs > 0)
+            .then(|| Duration::from_secs(next.singbox.refresh_interval_secs));
+        self.handle.update_source_schedule_interval(src_interval);
+        self.handle
+            .update_sing_box_policy(&next.singbox.update, &state.binary_paths);
         let cn_interval = (next_cnip_enabled && next.network.cn_ip_refresh_interval_secs > 0)
             .then(|| Duration::from_secs(next.network.cn_ip_refresh_interval_secs));
-        let cn_cfg = build_cn_ip_config(
+        let mut cn_cfg = build_cn_ip_config(
             next_cnip_enabled,
             next_apply_network,
             self.opts.no_network,
@@ -292,11 +310,22 @@ impl GatewayRuntime {
                 .and_then(NetworkGuard::initial_cnip),
             cn_interval,
         );
+        if urls_unchanged && cn_cfg.enabled && cn_cfg.active_source_url.is_none() {
+            cn_cfg.active_source_url = prev_active_cnip_url;
+        }
         self.handle.reconfigure_cn_ip_observability(cn_cfg);
         self.handle
             .set_clash_api_ui_url(next.clash_api_ui_url.clone());
         self.handle
             .set_lifecycle_state(GatewayLifecycleState::Running, None, next_apply_network);
+        self.handle.log_event(
+            "info",
+            if updated_nft {
+                "gateway config applied (tier1 network rules updated without restarting sing-box)"
+            } else {
+                "gateway config applied (tier1 network configuration saved, capture inactive)"
+            },
+        );
         state.config = next.clone();
         self.active_config = Some(next);
         guard.complete(Ok(self.action_response(
@@ -412,21 +441,20 @@ impl GatewayRuntime {
             Err(err) => Err(err),
         };
 
+        let prev_active_cnip_url = self.handle.snapshot().cn_ip.active_source_url;
+        let urls_unchanged = prev_cfg.network.cn_ip_urls == next.network.cn_ip_urls;
+
         let mut next_child = match start_result {
             Ok(child) => child,
             Err(apply_err) => {
-                return self
-                    .rollback_tier2(
-                        state,
-                        &prev_cfg,
-                        prev_apply_network,
-                        prev_runtime_bytes.as_deref(),
-                        &next.singbox.config_path,
-                        prev_hints,
-                        apply_err,
-                        guard,
-                    )
-                    .await;
+                let rollback = Tier2RollbackSnapshot {
+                    prev_cfg: &prev_cfg,
+                    prev_apply_network,
+                    prev_runtime_bytes: prev_runtime_bytes.as_deref(),
+                    next_runtime_path: &next.singbox.config_path,
+                    prev_hints,
+                };
+                return self.rollback_tier2(state, rollback, apply_err, guard).await;
             }
         };
 
@@ -434,18 +462,14 @@ impl GatewayRuntime {
             warn!("Failed to persist gateway.json after Tier-2 restart ({save_err}); rolling back");
             ProcessSupervisor::terminate_child(&mut next_child).await;
             self.handle.set_sing_box_pid(None);
-            return self
-                .rollback_tier2(
-                    state,
-                    &prev_cfg,
-                    prev_apply_network,
-                    prev_runtime_bytes.as_deref(),
-                    &next.singbox.config_path,
-                    prev_hints,
-                    save_err,
-                    guard,
-                )
-                .await;
+            let rollback = Tier2RollbackSnapshot {
+                prev_cfg: &prev_cfg,
+                prev_apply_network,
+                prev_runtime_bytes: prev_runtime_bytes.as_deref(),
+                next_runtime_path: &next.singbox.config_path,
+                prev_hints,
+            };
+            return self.rollback_tier2(state, rollback, save_err, guard).await;
         }
 
         next_engine.commit_candidate_cache(&candidate);
@@ -467,19 +491,23 @@ impl GatewayRuntime {
                 StartupLoadSource::File
             },
             None,
+            true,
         );
-        self.handle
-            .reconfigure_cn_ip_observability(build_cn_ip_config(
-                next_cnip_enabled,
-                next_apply_network,
-                self.opts.no_network,
-                next_urls.clone(),
-                state
-                    .network_guard
-                    .as_ref()
-                    .and_then(NetworkGuard::initial_cnip),
-                cn_interval,
-            ));
+        let mut cn_cfg = build_cn_ip_config(
+            next_cnip_enabled,
+            next_apply_network,
+            self.opts.no_network,
+            next_urls.clone(),
+            state
+                .network_guard
+                .as_ref()
+                .and_then(NetworkGuard::initial_cnip),
+            cn_interval,
+        );
+        if urls_unchanged && cn_cfg.enabled && cn_cfg.active_source_url.is_none() {
+            cn_cfg.active_source_url = prev_active_cnip_url;
+        }
+        self.handle.reconfigure_cn_ip_observability(cn_cfg);
         self.handle
             .replace_sing_box_observability(InitialSingBoxStatusConfig::from_local(
                 &next_paths,
@@ -492,6 +520,8 @@ impl GatewayRuntime {
         self.handle.set_sing_box_pid(next_child.id());
         self.handle
             .set_lifecycle_state(GatewayLifecycleState::Running, None, next_apply_network);
+        self.handle
+            .log_event("info", "gateway config applied (tier2 sing-box restarted)");
 
         state.child = next_child;
         state.supervisor = next_supervisor;
@@ -511,36 +541,49 @@ impl GatewayRuntime {
         RuntimePhase::Running(Box::new(state))
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn rollback_tier2(
         &mut self,
         mut state: RunningState,
-        prev_cfg: &GatewayConfig,
-        prev_apply_network: bool,
-        prev_runtime_bytes: Option<&[u8]>,
-        next_runtime_path: &Path,
-        prev_hints: RuntimeNetworkHints,
+        snapshot: Tier2RollbackSnapshot<'_>,
         apply_err: CantoError,
         guard: LifecycleOpGuard,
     ) -> RuntimePhase {
         warn!("Tier-2 config apply failed ({apply_err}); rolling back to previous config");
+        self.handle.log_event(
+            "warn",
+            format!("tier2 config apply failed ({apply_err}); rolling back to previous config"),
+        );
         if let Err(restore_err) = restore_runtime_file(
-            &prev_cfg.singbox.config_path,
-            prev_runtime_bytes,
-            next_runtime_path,
+            &snapshot.prev_cfg.singbox.config_path,
+            snapshot.prev_runtime_bytes,
+            snapshot.next_runtime_path,
         ) {
-            warn!("Tier-2 rollback failed to restore runtime config file: {restore_err}");
+            return self
+                .fail_tier2_rollback(
+                    state,
+                    &apply_err,
+                    format!("failed to restore runtime config file: {restore_err}"),
+                    guard,
+                )
+                .await;
         }
         if let Err(net_err) = self
             .reconcile_network_for_config(
                 &mut state.network_guard,
-                &prev_cfg.network,
-                prev_apply_network,
-                prev_hints,
+                &snapshot.prev_cfg.network,
+                snapshot.prev_apply_network,
+                snapshot.prev_hints,
             )
             .await
         {
-            warn!("Tier-2 rollback failed to restore network rules: {net_err}");
+            return self
+                .fail_tier2_rollback(
+                    state,
+                    &apply_err,
+                    format!("failed to restore network rules: {net_err}"),
+                    guard,
+                )
+                .await;
         }
         let rollback_start = match state.supervisor.spawn_child().await {
             Ok(mut prev_child) => {
@@ -559,20 +602,34 @@ impl GatewayRuntime {
                 let pid = prev_child.id();
                 state.child = prev_child;
                 self.handle.set_sing_box_pid(pid);
+                self.handle.log_event(
+                    "warn",
+                    format!("tier2 config apply rolled back to previous config ({apply_err})"),
+                );
                 guard.complete(Err(CantoError::ConfigRolledBack(apply_err.to_string())));
                 RuntimePhase::Running(Box::new(state))
             }
             Err(rollback_err) => {
-                cleanup_running_tasks(&mut state).await;
-                drop(state.network_guard);
-                let msg = format!(
-                    "config apply failed ({apply_err}) and rollback failed ({rollback_err})"
-                );
-                self.enter_error_state(msg.clone());
-                guard.complete(Err(CantoError::Process(msg)));
-                RuntimePhase::Standby
+                self.fail_tier2_rollback(state, &apply_err, rollback_err.to_string(), guard)
+                    .await
             }
         }
+    }
+
+    async fn fail_tier2_rollback(
+        &mut self,
+        mut state: RunningState,
+        apply_err: &CantoError,
+        rollback_detail: String,
+        guard: LifecycleOpGuard,
+    ) -> RuntimePhase {
+        cleanup_running_tasks(&mut state).await;
+        drop(state.network_guard);
+        let msg =
+            format!("config apply failed ({apply_err}) and rollback failed ({rollback_detail})");
+        self.enter_error_state(msg.clone());
+        guard.complete(Err(CantoError::Process(msg)));
+        RuntimePhase::Standby
     }
 
     async fn reconcile_network_for_config(
@@ -612,6 +669,14 @@ impl GatewayRuntime {
         }
         Ok(())
     }
+}
+
+struct Tier2RollbackSnapshot<'a> {
+    prev_cfg: &'a GatewayConfig,
+    prev_apply_network: bool,
+    prev_runtime_bytes: Option<&'a [u8]>,
+    next_runtime_path: &'a Path,
+    prev_hints: RuntimeNetworkHints,
 }
 
 fn current_runtime_hints(state: &RunningState) -> RuntimeNetworkHints {

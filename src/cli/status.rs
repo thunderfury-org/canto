@@ -1,10 +1,9 @@
 use tracing::{error, info, warn};
 
-use crate::cli::commands::read_runtime_json;
 use crate::cli::{log_live_sing_box_status, log_offline_sing_box_status};
 use crate::config::{
     GatewayConfig, PortsFilter, RuntimeConfigEngine, Settings, WebSettings, load_gateway_config,
-    read_source_cache_meta, require_gateway_config, source_cache_meta_path,
+    read_runtime_json, read_source_cache_meta, require_gateway_config, source_cache_meta_path,
 };
 use crate::control::{
     ControlClient, GatewayLifecycleState, GatewayStatusSnapshot, RefreshTrigger,
@@ -23,7 +22,7 @@ pub async fn handle_status(settings: Settings) -> Result<()> {
 
     let pure_studio = settings.web.enabled && settings.web.studio && !settings.web.gateway;
     let gateway_opt = if pure_studio {
-        load_gateway_config(&settings.canto.work_dir).ok().flatten()
+        None
     } else if settings.web.enabled && settings.web.gateway {
         load_gateway_config(&settings.canto.work_dir)?
     } else {

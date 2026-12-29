@@ -1,5 +1,11 @@
 import defaultTemplateRaw from './defaultTemplate.json';
-import { getInitialRoute, navigate } from './router.js';
+import {
+  coerceNavigationTarget,
+  getInitialRoute,
+  isRouteDestinationChanged,
+  navigate,
+  snapshotRouteFromStore,
+} from './router.js';
 import { gatewayStore } from './gatewayStore.svelte.js';
 import {
   AUTH_CHECKING,
@@ -189,18 +195,7 @@ class StudioStore {
   }
 
   destinationChanges(tab, params = {}) {
-    if (tab !== this.currentTab) return true;
-    if (tab === 'gateway')
-      return (params.gatewaySection || params.subtab || 'overview') !== gatewayStore.section;
-    if (tab === 'templates') return (params.id || null) !== this.selectedTemplateId;
-    if (tab === 'profiles') {
-      const creating = params.subtab === 'new' && !params.id;
-      return creating !== this.creatingProfile || (params.id || null) !== this.selectedProfileId;
-    }
-    if (tab === 'sources') {
-      return (params.id || null) !== this.selectedSourceId;
-    }
-    return false;
+    return isRouteDestinationChanged(this.currentRoute(), tab, params);
   }
 
   clearLeaveErrors() {
@@ -235,7 +230,8 @@ class StudioStore {
     if (isLogout && this.hasDirtyTemplates) ok = await this.saveAllDrafts();
     if (ok && isLogout && this.hasDirtySources) ok = await this.saveAllSourceDrafts();
     if (ok && (isLogout || this.currentTab === 'gateway') && gatewayStore.hasDirtyConfig) {
-      ok = (await gatewayStore.saveGatewayConfig()).ok;
+      const res = await gatewayStore.saveGatewayConfigWithConfirm((opts) => this.confirm(opts));
+      ok = res.ok;
     }
     if (ok && (isLogout || this.currentTab === 'profiles') && this.hasDirtySubscription) {
       const blocker = saveBlocker(this.profileDraft);
@@ -290,7 +286,16 @@ class StudioStore {
     action?.();
   }
 
+  getCapabilities() {
+    return gatewayStore.capabilitiesLoaded ? gatewayStore.capabilities : null;
+  }
+
+  currentRoute() {
+    return snapshotRouteFromStore(this);
+  }
+
   navigate(tab, params = {}, options = {}) {
+    ({ tab, params } = coerceNavigationTarget(tab, params, this.getCapabilities()));
     if (
       !options.force &&
       this.destinationChanges(tab, params) &&
@@ -337,7 +342,7 @@ class StudioStore {
   }
 
   markUnauthenticated(message) {
-    gatewayStore.disconnectLogStream();
+    gatewayStore.reset();
     this.isAuthenticated = false;
     this.authPhase = AUTH_REQUIRED;
     this.authStatusMessage = message;

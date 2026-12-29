@@ -301,7 +301,8 @@ fn test_web_port_protection_tcp_only_and_lan_false_safety() {
     assert!(rules.contains("tcp dport { 1053, 5800, 7890, 7893, 9090 } reject"));
     assert!(rules.contains("udp dport { 1053, 7890, 7893, 9090 } reject"));
 
-    // When web_port is set and lan=false, still emit lan_ipv6 and allow LAN IPv4/IPv6 in input_protect.
+    // When web_port is set and lan=false, emit lan_ipv6 and allow LAN IPv4/IPv6
+    // ONLY to the protected Web TCP port without exposing proxy ports to LAN.
     let no_lan_settings = NetworkSettings {
         lan: false,
         local: true,
@@ -312,8 +313,10 @@ fn test_web_port_protection_tcp_only_and_lan_false_safety() {
         .generate_ruleset();
     assert!(no_lan_rules.contains("set lan_ipv6"));
     let input_protect = no_lan_rules.split("chain input_protect").nth(1).unwrap();
-    assert!(input_protect.contains("ip saddr @lan_ipv4 accept"));
-    assert!(input_protect.contains("ip6 saddr @lan_ipv6 accept"));
+    assert!(input_protect.contains("ip saddr @lan_ipv4 tcp dport 5800 accept"));
+    assert!(input_protect.contains("ip6 saddr @lan_ipv6 tcp dport 5800 accept"));
+    assert!(!input_protect.contains("ip saddr @lan_ipv4 accept"));
+    assert!(!input_protect.contains("ip6 saddr @lan_ipv6 accept"));
     assert!(input_protect.contains("tcp dport { 1053, 5800, 7890, 7893, 9090 } reject"));
 
     // When wan_access=true (web_port=None), web port is omitted.

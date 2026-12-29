@@ -97,3 +97,38 @@ export function getLogLevelBadgeClass(level) {
   }
   return 'bg-brand-50 text-brand-700 border-brand-200';
 }
+
+export function getLogStreamBadge(status) {
+  switch (status) {
+    case 'connected':
+      return {
+        label: '已连接',
+        badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+        dotClass: 'bg-emerald-500',
+      };
+    case 'connecting':
+      return {
+        label: '连接中…',
+        badgeClass: 'bg-brand-50 text-brand-700 border-brand-200',
+        dotClass: 'bg-brand-500',
+      };
+    case 'reconnecting':
+      return {
+        label: '重连中…',
+        badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+        dotClass: 'bg-amber-500',
+      };
+    case 'error':
+      return {
+        label: '连接异常',
+        badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+        dotClass: 'bg-rose-500',
+      };
+    default:
+      return {
+        label: '已断开',
+        badgeClass: 'bg-slate-100 text-slate-600 border-slate-200',
+        dotClass: 'bg-slate-400',
+      };
+  }
+}

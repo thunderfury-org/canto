@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   getLifecycleBadge,
   formatGatewayUptime,
+  formatGatewayReason,
   formatGatewayTimestamp,
   formatScheduleMode,
   formatRefreshOutcome,
@@ -11,6 +12,8 @@ import {
   buildDiagnosticWarnings,
   buildCaptureIntentChips,
   summarizeSingBoxStatus,
+  summarizeWizardCaptureIntent,
+  validateWizardSourceStep,
   isExternalHttpUrl,
 } from '../src/data/gatewayView.js';
 
@@ -192,4 +195,29 @@ test('isExternalHttpUrl permits only http/https URLs', () => {
   assert.equal(isExternalHttpUrl('javascript:alert(1)'), false);
   assert.equal(isExternalHttpUrl(''), false);
   assert.equal(isExternalHttpUrl(null), false);
+});
+
+test('formatGatewayReason translates known standby English reasons and preserves custom text', () => {
+  assert.equal(formatGatewayReason('gateway is not running'), '网关未运行（待机态）');
+  assert.equal(formatGatewayReason('network.bypass_cn is false'), '未启用大陆 IP 绕过');
+  assert.equal(formatGatewayReason('custom error detail'), 'custom error detail');
+  assert.equal(formatGatewayReason(''), '');
+});
+
+test('validateWizardSourceStep and summarizeWizardCaptureIntent format wizard helpers', () => {
+  assert.ok(validateWizardSourceStep({ singbox: { source: '   ' } }).source);
+  assert.deepEqual(validateWizardSourceStep({ singbox: { source: '/etc/source.json' } }), {});
+  assert.equal(summarizeWizardCaptureIntent({ enabled: false }), '关闭（仅代理，未启用捕获）');
+  assert.equal(
+    summarizeWizardCaptureIntent({
+      enabled: true,
+      lan: true,
+      local: true,
+      docker: false,
+      tcp: true,
+      udp: true,
+      bypassCn: true,
+    }),
+    '启用（LAN/本机 · TCP/UDP · 绕过大陆 IP）',
+  );
 });

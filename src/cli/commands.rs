@@ -169,12 +169,7 @@ pub fn handle_clean_network(settings: Settings) -> Result<()> {
     NetworkGuard::teardown_manual(&network)
 }
 
-pub(crate) fn read_runtime_json(path: &std::path::Path) -> Option<serde_json::Value> {
-    let text = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
 pub(crate) fn read_runtime_hints(path: &std::path::Path) -> Option<RuntimeNetworkHints> {
-    let value = read_runtime_json(path)?;
+    let value = crate::config::read_runtime_json(path)?;
     Some(extract_runtime_network_hints(&value))
 }

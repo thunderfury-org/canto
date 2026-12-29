@@ -97,7 +97,7 @@ canto
 2. **网关四态生命周期（`work_dir/gateway.json`）**：
    - **网关**参数（`enabled`、`singbox`、`network`、`clash_api_ui_url`）仅从 `work_dir/gateway.json` 读取。
    - 启用**网关控制台**时，缺失 `gateway.json`（`uninitialized`）、`enabled = false`（`stopped`）、缺少 **sing-box 二进制**或启动失败（`error`）均**不退出进程**，而是拆清残留网络规则并保持 `canto.sock` 与 Web 服务在线供排查和页面初始化。
-   - `network.enabled` 默认为 `false`（纯代理模式），`--no-network` 也会跳过网络接管；透明代理需显式设置 `network.enabled = true`，启用时一律走 `tproxy`：策略路由 + `table inet canto`。
+   - `network.enabled` 默认为 `false`（仅代理，未启用捕获），`--no-network` 也会跳过网络接管；透明代理需显式设置 `network.enabled = true`，启用时一律走 `tproxy`：策略路由 + `table inet canto`。
 3. **配置准备**：读取 `singbox.source`（本地文件或 HTTP(S) URL）。若 `singbox.update.auto_download = true` 且目标 **sing-box 二进制**缺失，先按强制 SHA256 校验完成引导下载（已有二进制绝不静默升级）。覆盖 inbound、`route.default_mark` 与 `auto_detect_interface`，写出 `config_path`，调用 `sing-box check`，并按需加载 `cn_ip.txt`。
 4. **网络接管**：check 通过后装策略路由和 `table inet canto`；若 `[web].enabled = true && [web].wan_access = false`，默认将 `[web].listen` TCP 端口纳入 `input_protect`（放行 `lo`、LAN IPv4/IPv6 与 Docker，拦截 WAN）。
 5. **进程托管与分级热生效**：`ProcessSupervisor` 异步拉起 sing-box，输出同时写入内存有界环形日志缓冲供 SSE 实时推送。在线修改 `work_dir/gateway.json` 按最小影响面生效：Tier 0 仅改内存调度与外链元数据；Tier 1 原子更新策略路由与 `table inet canto`（不重启 sing-box）；Tier 2 在 staging 路径预检通过后切换配置并重启 sing-box，健康窗口失败则自动回滚至变更前配置与规则。
@@ -161,7 +161,7 @@ FakeIP 与保护端口：
 
 `input_protect` 拒绝非允许来源访问上述端口。禁止在 tproxy 链写无条件 `iif "lo" return`，否则本机回流无法 tproxy。
 
-`lan_ipv4` 来自 `[network].lan_cidrs`（留空时自动探测 Linux `scope link`，跳过 wan/docker/tun 等接口，失败回退 RFC1918）；`lan_ipv6` 始终包含 `fe80::/10` 与 `fc00::/7` 基线，留空 `lan_ipv6_cidrs` 时叠加自动探测到的直连 LAN 公网 IPv6 前缀（过滤 `via` 网关路由），填写时校验并叠加至基线。`docker = true` 时留空 `docker_cidrs` 默认匹配 `iifname "docker0"`，填写后按 `@docker_ipv4` 源 CIDR 匹配（避免误伤 `br-lan`）。
+`lan_ipv4` 来自 `network.lan_cidrs`（留空时自动探测 Linux `scope link`，跳过 wan/docker/tun 等接口，失败回退 RFC1918）；`lan_ipv6` 始终包含 `fe80::/10` 与 `fc00::/7` 基线，留空 `lan_ipv6_cidrs` 时叠加自动探测到的直连 LAN 公网 IPv6 前缀（过滤 `via` 网关路由），填写时校验并叠加至基线。`docker = true` 时留空 `docker_cidrs` 默认匹配 `iifname "docker0"`，填写后按 `@docker_ipv4` 源 CIDR 匹配（避免误伤 `br-lan`）。
 
 ### 3.2 nftables 专属表设计
 * 所有规则集中在 `table inet canto`，运行时严禁修改 OpenWrt `table inet fw4`。
@@ -175,7 +175,7 @@ FakeIP 与保护端口：
 * `ip rule add fwmark <fwmark> pref <rule_priority - 1> lookup main suppress_prefixlength 0`（默认优先级 `999`）：在 OpenWrt / Linux 开启 `net.ipv4.conf.all.src_valid_mark = 1`（Tailscale / WireGuard 常见设置）时，确保 `fib_validate_source()` 反向校验 LAN / Docker 源地址能命中 `main` 表而非表 `167`，避免被误判为 martian 丢包，同时目的地址跳过默认路由继续落入表 `167`。
 * `ip rule add fwmark <fwmark> pref <rule_priority> table 167`（默认优先级 `1000`，早于 Tailscale 的 `5210..5270`；`rule_priority` 需在 `2..=32765`）
 * `ip route add local default dev lo table 167`（表号写死，避开 Clash/ShellCrash 常用的 100，以及内核保留的 253-255）
-* nft 给劫持流量盖 `fwmark`；sing-box `route.default_mark` 使用另一套 `routing_mark`；支持可选 `[network].bypass_marks` 在 `tproxy_output` 按 `mark[/mask]` 放行特定本机进程。
+* nft 给劫持流量盖 `fwmark`；sing-box `route.default_mark` 使用另一套 `routing_mark`；支持可选 `network.bypass_marks` 在 `tproxy_output` 按 `mark[/mask]` 放行特定本机进程。
 
 ### 3.4 RAII 异常安全保证
 `NetworkGuard` 实现 `Drop`：进程退出或栈展开时删除 nftables 表并拆除策略路由。正常停机路径先向 sing-box 发送 SIGTERM，再 Drop。
@@ -207,8 +207,8 @@ FakeIP 与保护端口：
 2. 写入 `route.default_mark = network.routing_mark`；没有 `route` 对象时先创建。
 3. 强制 `route.auto_detect_interface = false`。
 4. 若 `route.rules` 中还没有针对 `dns-in` 的 `hijack-dns` 规则，则插入到规则数组头部；若缺少 `action: "sniff"` 规则则仅打印告警，不篡改分流规则。
-5. 当 `[singbox].hosts_enabled` 为 `true`、存在 `dns` 对象且尚未定义 `type: "hosts"` 服务器时，追加 `tag: "canto-hosts"` 的 `hosts` DNS 服务器（默认读取 `["/etc/hosts"]`），并在 `dns.rules` 头部插入 `{ "preferred_by": ["canto-hosts"], "server": "canto-hosts" }`。
-6. 若配置了 `[singbox].clash_api_listen`，校验并覆盖 `experimental.clash_api.external_controller`。
+5. 当 `singbox.hosts_enabled` 为 `true`、存在 `dns` 对象且尚未定义 `type: "hosts"` 服务器时，追加 `tag: "canto-hosts"` 的 `hosts` DNS 服务器（默认读取 `["/etc/hosts"]`），并在 `dns.rules` 头部插入 `{ "preferred_by": ["canto-hosts"], "server": "canto-hosts" }`。
+6. 若配置了 `singbox.clash_api_listen`，校验并覆盖 `experimental.clash_api.external_controller`。
 
 默认 inbound tag 固定为 `mixed-in`、`tproxy-in`、`dns-in`。桌面源配置里的 `tun-in` 被整段替换。
 
@@ -317,7 +317,7 @@ admin_token = ""
 }
 ```
 
-> 注：HTTP API `/api/gateway/*` 使用 `camelCase` JSON；磁盘文件 `work_dir/gateway.json` 使用 `snake_case`。顶层 `enabled` 为网关总启停开关，`network.enabled` 为是否启用透明代理捕获（关闭即为纯代理模式）。
+> 注：HTTP API `/api/gateway/*` 使用 `camelCase` JSON；磁盘文件 `work_dir/gateway.json` 使用 `snake_case`。顶层 `enabled` 为网关总启停开关，`network.enabled` 为是否启用透明代理捕获（关闭即为仅代理、未启用捕获）。
 
 ---
 
@@ -356,8 +356,8 @@ macOS 开发机只生成并校验规则，不执行 `nft` / `ip`。
 
 同一个二进制与嵌入式前端产物通过 `[web]` 布尔开关组合出三种运行形态：
 * **纯 Web Studio**（`enabled = true, studio = true, gateway = false`）：无需 `CAP_NET_ADMIN`，不加载 `gateway.json`，`ExecStop` 不走 `clean-network`。
-* **纯网关控制台**（`enabled = true, studio = false, gateway = true`，或无配置文件执行 `canto run --gateway-web`）：不加载 `work_dir/studio/`，在私网完成首次设密与五步页面初始化向导；默认 `wan_access = false` 由 `input_protect` 保护控制台端口。
-* **混合模式**（`enabled = true, studio = true, gateway = true`）：同进程同时托管生产端与网关控制台，可在向导与配置编辑器中一键引用本机已发布**订阅**。
+* **纯网关控制台**（`enabled = true, studio = false, gateway = true`）：不加载 `work_dir/studio/`，在私网完成首次设密与五步页面初始化向导；默认 `wan_access = false` 由 `input_protect` 保护控制台端口。
+* **混合模式**（`enabled = true, studio = true, gateway = true`；无配置文件执行 `canto run --gateway-web` 时因 `studio` 默认为 `true` 亦进入混合模式，若需纯网关控制台请同时配置 `[web].studio = false` 或 `CANTO_WEB_STUDIO=false`）：同进程同时托管生产端与网关控制台，可在向导与配置编辑器中一键引用本机已发布**订阅**。
 
 Svelte 前端在编译期嵌入二进制。发布前执行 `cd web && npm run build`，或依赖 `build.rs` 在缺少 `web/dist` 时尝试构建。
 
@@ -391,7 +391,7 @@ Svelte 前端在编译期嵌入二进制。发布前执行 `cd web && npm run bu
 
 * **HTTP(S) 拉源配置**：已支持，含 Studio `/sub/:token`。自定义 Header 与自签证书仍不做。网关不把节点订阅 URI 转成源配置。
 * **订阅/provider**：网关不处理 `{My-}`。Web Studio 在 Profile 编译时做 `{regex}` 标签展开。Clash YAML 节点源见 [#24](https://github.com/thunderfury-org/canto/issues/24)。
-* **覆盖 `experimental.clash_api`**：已支持 `[singbox].clash_api_listen` 覆盖监听地址并自动保护端口；未配置时保留源配置原样。
+* **覆盖 `experimental.clash_api`**：已支持 `singbox.clash_api_listen` 覆盖监听地址并自动保护端口；未配置时保留源配置原样。
 * **tun 模式**：已删除。legacy `mode` / `bypass_cn_ips` 仍忽略。
 
 ### 8.4 运行与交付

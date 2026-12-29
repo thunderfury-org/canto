@@ -127,6 +127,9 @@ impl GatewayControlHandle {
             inner.snapshot.last_error = cfg.last_error;
             inner.snapshot.network_capture_active = cfg.network_capture_active;
             inner.snapshot.clash_api_ui_url = cfg.clash_api_ui_url;
+            if cfg.lifecycle != GatewayLifecycleState::Running {
+                inner.snapshot.source.last_applied_at = None;
+            }
         }
         (handle, rx)
     }
@@ -174,6 +177,7 @@ impl GatewayControlHandle {
         interval: Option<Duration>,
         startup_source: StartupLoadSource,
         fallback_error: Option<String>,
+        applied: bool,
     ) {
         let now_instant = Instant::now();
         let now_unix = now_unix_secs();
@@ -193,7 +197,9 @@ impl GatewayControlHandle {
         inner.snapshot.source.consecutive_failures = sched.consecutive_failures();
         inner.snapshot.source.schedule_mode = sched.mode();
         inner.snapshot.source.next_refresh_at = sched.next_refresh_rfc3339();
-        if startup_source != StartupLoadSource::CacheFallback {
+        if !applied {
+            inner.snapshot.source.last_applied_at = None;
+        } else if startup_source != StartupLoadSource::CacheFallback {
             inner.snapshot.source.last_applied_at = Some(now_str);
         }
         inner.source_schedule = sched;

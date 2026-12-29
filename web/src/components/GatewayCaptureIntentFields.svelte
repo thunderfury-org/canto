@@ -2,7 +2,12 @@
   import { store } from '../data/store.svelte.js';
   import { gatewayStore } from '../data/gatewayStore.svelte.js';
   import { copyTextToClipboard } from '../data/clipboard.js';
-  import { draftToApiConfig, normalizeDiagnosticWarnings } from '../data/gatewayConfigDraft.js';
+  import {
+    draftToApiConfig,
+    normalizeDiagnosticWarnings,
+    parseListenPort,
+    validateGatewayDraft,
+  } from '../data/gatewayConfigDraft.js';
   import DiagnosticWarningsList from './DiagnosticWarningsList.svelte';
   import AlertCircle from 'lucide-svelte/icons/alert-circle';
   import Check from 'lucide-svelte/icons/check';
@@ -25,6 +30,33 @@
 
   async function runNftPreview() {
     if (previewing) return;
+    const errs = validateGatewayDraft(draft, { requireSource: false });
+    const previewKeys = [
+      'captureScope',
+      'captureProtocol',
+      'customPorts',
+      'mixedPort',
+      'tproxyPort',
+      'dnsPort',
+      'rulePriority',
+      'fwmark',
+      'routingMark',
+      'lanCidrs',
+      'lanIpv6Cidrs',
+      'dockerCidrs',
+      'bypassMarks',
+      'dnsBypassGids',
+      'cnIpUrls',
+      'cnIpRefreshIntervalSecs',
+      'clashApiListen',
+    ];
+    for (const key of previewKeys) {
+      if (errs[key]) {
+        previewError = errs[key];
+        return;
+      }
+    }
+
     previewing = true;
     previewError = '';
     const apiNet = draftToApiConfig(draft).network;
@@ -32,7 +64,10 @@
     if (Array.isArray(testHints?.fakeipIpv4)) {
       payload.fakeipIpv4 = testHints.fakeipIpv4;
     }
-    if (typeof testHints?.clashApiPort === 'number') {
+    const draftListenPort = parseListenPort(draft?.singbox?.clashApiListen);
+    if (draftListenPort !== null) {
+      payload.clashApiPort = draftListenPort;
+    } else if (typeof testHints?.clashApiPort === 'number') {
       payload.clashApiPort = testHints.clashApiPort;
     }
     const res = await gatewayStore.previewGatewayNft(payload);
@@ -157,7 +192,10 @@
         <label for="gw-custom-ports" class="text-xs font-medium text-slate-700">自定义端口</label>
         <input
           id="gw-custom-ports"
+          name="customPorts"
           type="text"
+          autocomplete="off"
+          spellcheck="false"
           bind:value={draft.network.customPortsText}
           placeholder="80, 443, 8443"
           class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
@@ -186,7 +224,9 @@
         </label>
         <textarea
           id="gw-cnip-urls"
+          name="cnIpUrls"
           rows="2"
+          spellcheck="false"
           bind:value={draft.network.cnIpUrlsText}
           placeholder="https://example.com/cn_ip.txt"
           class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
@@ -203,11 +243,16 @@
           </label>
           <input
             id="gw-cnip-interval"
+            name="cnIpRefreshIntervalSecs"
             type="number"
             min="0"
+            step="1"
             bind:value={draft.network.cnIpRefreshIntervalSecs}
             class="field w-full rounded px-3 py-2 text-xs font-mono tabular-nums text-slate-900"
           />
+          {#if errors?.cnIpRefreshIntervalSecs}
+            <p class="text-xs text-rose-700">{errors.cnIpRefreshIntervalSecs}</p>
+          {/if}
           <p class="text-[11px] text-slate-500">设为 0 关闭周期刷新。</p>
         </div>
       {/if}
@@ -234,11 +279,17 @@
       </label>
       <input
         id="gw-clash-listen"
+        name="clashApiListen"
         type="text"
+        autocomplete="off"
+        spellcheck="false"
         bind:value={draft.singbox.clashApiListen}
         placeholder="0.0.0.0:9090"
         class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
       />
+      {#if errors?.clashApiListen}
+        <p class="text-xs text-rose-700">{errors.clashApiListen}</p>
+      {/if}
       <p class="text-[11px] text-slate-500">
         留空则保留源配置原样；探测到的端口会自动受防火墙保护。
       </p>
@@ -250,7 +301,10 @@
       </label>
       <input
         id="gw-clash-ui-url"
+        name="clashApiUiUrl"
         type="text"
+        autocomplete="off"
+        spellcheck="false"
         bind:value={draft.clashApiUiUrl}
         placeholder="http://192.168.1.1:9090/ui"
         class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
