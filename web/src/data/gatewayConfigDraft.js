@@ -680,25 +680,7 @@ export function isSingBoxVersionSupported(version) {
   return major > 1 || (major === 1 && minor >= 14);
 }
 
-function isWildcardHost(rawUrl) {
-  try {
-    const parsed = new URL(rawUrl);
-    return ['0.0.0.0', '::', '[::]'].includes(parsed.hostname);
-  } catch {
-    return false;
-  }
-}
-
-export function resolveStudioSubscriptionUrl(profile, origin = '') {
-  const base = String(origin ?? '').replace(/\/+$/, '');
-  const token = String(profile?.token ?? '').trim();
-  const publicUrl = String(profile?.publicUrl ?? '').trim();
-  if (publicUrl && !(token && base && isWildcardHost(publicUrl) && !isWildcardHost(base))) {
-    return publicUrl;
-  }
-  if (!token) return publicUrl;
-  return base ? `${base}/sub/${token}` : `/sub/${token}`;
-}
+export { resolveStudioSubscriptionUrl } from './profileShare.js';
 
 export function normalizeDiagnosticWarnings(warnings) {
   if (!Array.isArray(warnings)) return [];
