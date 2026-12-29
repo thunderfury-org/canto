@@ -122,6 +122,18 @@ test('isGatewayDraftDirty detects real changes and ignores formatting difference
     network: { ...saved.network, udp: false },
   };
   assert.equal(isGatewayDraftDirty(changed, saved), true);
+
+  const malformedMark = {
+    ...saved,
+    network: { ...saved.network, fwmark: '0x' },
+  };
+  assert.equal(isGatewayDraftDirty(malformedMark, saved), true);
+
+  const malformedPorts = {
+    ...saved,
+    network: { ...saved.network, portsMode: 'custom', customPortsText: 'abc' },
+  };
+  assert.equal(isGatewayDraftDirty(malformedPorts, saved), true);
   assert.equal(isGatewayDraftDirty(null, saved), false);
 });
 
@@ -245,6 +257,13 @@ test('resolveStudioSubscriptionUrl prefers publicUrl then current origin /sub/:t
   assert.equal(
     resolveStudioSubscriptionUrl({ token: 'tok_2' }, 'http://192.168.1.1:5800/'),
     'http://192.168.1.1:5800/sub/tok_2',
+  );
+  assert.equal(
+    resolveStudioSubscriptionUrl(
+      { token: 'tok_3', publicUrl: 'http://0.0.0.0:5800/sub/tok_3' },
+      'http://192.168.1.1:5800',
+    ),
+    'http://192.168.1.1:5800/sub/tok_3',
   );
   assert.equal(resolveStudioSubscriptionUrl({}, 'http://192.168.1.1:5800'), '');
 });

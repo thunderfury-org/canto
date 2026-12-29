@@ -94,7 +94,9 @@ pub fn create_app(state: WebState) -> Router {
 }
 
 async fn same_origin_write_guard(request: axum::extract::Request, next: Next) -> Response {
-    if is_write_method(request.method()) && is_cross_site_cookie_request(request.headers()) {
+    if is_write_method(request.method())
+        && is_cross_site_cookie_request(request.uri().path(), request.headers())
+    {
         return Response::builder()
             .status(StatusCode::FORBIDDEN)
             .header(header::CONTENT_TYPE, "application/json")
@@ -113,11 +115,12 @@ fn is_write_method(method: &Method) -> bool {
     )
 }
 
-fn is_cross_site_cookie_request(headers: &HeaderMap) -> bool {
-    if headers.contains_key(header::AUTHORIZATION) {
+fn is_cross_site_cookie_request(path: &str, headers: &HeaderMap) -> bool {
+    if crate::web::auth::extract_bearer_token(headers).is_some() {
         return false;
     }
-    if !has_session_cookie(headers) {
+    let is_setup_path = path == "/auth/setup" || path == "/api/auth/setup";
+    if !is_setup_path && !has_session_cookie(headers) {
         return false;
     }
     if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok())

@@ -29,7 +29,12 @@
   let cnIpOutcome = $derived(formatRefreshOutcome(cnIp.lastOutcome));
   let singBoxSummary = $derived(summarizeSingBoxStatus(singBox));
   let isBusy = $derived(Boolean(gatewayStore.actionBusy));
-  let isStandbyInstall = $derived(!singBox.installedVersion && status?.lifecycle !== 'running');
+  let isRunning = $derived(status?.lifecycle === 'running');
+  let isStandby = $derived(!isRunning);
+  let isStandbyInstall = $derived(isStandby);
+  let installActionLabel = $derived(
+    !singBox.installedVersion ? '安装二进制' : isStandby ? '待机安装/更新' : '更新二进制',
+  );
 
   async function refreshSource(force) {
     const res = await gatewayStore.refreshGatewaySource(force);
@@ -195,7 +200,8 @@
       <button
         type="button"
         onclick={() => refreshSource(false)}
-        disabled={isBusy || source.inFlight}
+        disabled={!isRunning || isBusy || source.inFlight}
+        title={isRunning ? undefined : '需在网关运行态刷新'}
         class="btn btn-secondary flex-1"
       >
         <RefreshCw
@@ -208,7 +214,8 @@
       <button
         type="button"
         onclick={() => refreshSource(true)}
-        disabled={isBusy || source.inFlight}
+        disabled={!isRunning || isBusy || source.inFlight}
+        title={isRunning ? undefined : '需在网关运行态刷新'}
         class="btn btn-secondary"
       >
         <span>强制刷新</span>
@@ -292,7 +299,8 @@
       <button
         type="button"
         onclick={() => refreshCnIp(false)}
-        disabled={isBusy || cnIp.inFlight}
+        disabled={!isRunning || isBusy || cnIp.inFlight}
+        title={isRunning ? undefined : '需在网关运行态刷新'}
         class="btn btn-secondary flex-1"
       >
         <RefreshCw
@@ -305,7 +313,8 @@
       <button
         type="button"
         onclick={() => refreshCnIp(true)}
-        disabled={isBusy || cnIp.inFlight}
+        disabled={!isRunning || isBusy || cnIp.inFlight}
+        title={isRunning ? undefined : '需在网关运行态刷新'}
         class="btn btn-secondary"
       >
         <span>强制刷新</span>
@@ -398,7 +407,7 @@
         <input
           type="text"
           bind:value={targetVersionInput}
-          placeholder="可选目标版本（如 1.12.2）"
+          placeholder="可选目标版本（如 1.14.9）"
           aria-label="目标 sing-box 版本"
           class="field flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono"
         />
@@ -421,12 +430,13 @@
           class="btn btn-secondary flex-1"
         >
           <Download size={12} aria-hidden="true" />
-          <span>{isStandbyInstall ? '安装二进制' : '更新二进制'}</span>
+          <span>{installActionLabel}</span>
         </button>
         <button
           type="button"
           onclick={handleRollback}
-          disabled={isBusy || !singBoxSummary.canRollback}
+          disabled={!isRunning || isBusy || !singBoxSummary.canRollback}
+          title={isRunning ? undefined : '需在网关运行态执行回滚'}
           class="btn btn-secondary btn-warning"
         >
           <RotateCcw size={12} aria-hidden="true" />

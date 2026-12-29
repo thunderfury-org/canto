@@ -2,21 +2,18 @@
   import { onMount } from 'svelte';
   import { store } from '../data/store.svelte.js';
   import { gatewayStore } from '../data/gatewayStore.svelte.js';
-  import { copyTextToClipboard } from '../data/clipboard.js';
   import {
     configToDraft,
     createDefaultGatewayDraft,
-    isGatewayDraftDirty,
+    draftToApiConfig,
     isSingBoxVersionSupported,
     validateGatewayDraft,
   } from '../data/gatewayConfigDraft.js';
   import { buildDiagnosticWarnings } from '../data/gatewayView.js';
+  import DiagnosticWarningsList from './DiagnosticWarningsList.svelte';
   import GatewaySourceField from './GatewaySourceField.svelte';
   import GatewayCaptureIntentFields from './GatewayCaptureIntentFields.svelte';
   import AlertCircle from 'lucide-svelte/icons/alert-circle';
-  import AlertTriangle from 'lucide-svelte/icons/alert-triangle';
-  import Check from 'lucide-svelte/icons/check';
-  import Copy from 'lucide-svelte/icons/copy';
   import Download from 'lucide-svelte/icons/download';
   import Play from 'lucide-svelte/icons/play';
   import RefreshCw from 'lucide-svelte/icons/refresh-cw';
@@ -39,7 +36,6 @@
   let lastTestResult = $state(null);
   let startError = $state('');
   let launchPhase = $state('');
-  let copiedKey = $state('');
 
   let status = $derived(gatewayStore.gatewayStatus);
   let lifecycle = $derived(status?.lifecycle || 'uninitialized');
@@ -66,21 +62,14 @@
     loading = false;
   });
 
-  async function copyCommand(command, key) {
-    const ok = await copyTextToClipboard(command);
-    if (ok) {
-      copiedKey = key;
-      store.notify('已复制修复命令');
-      setTimeout(() => {
-        if (copiedKey === key) copiedKey = '';
-      }, 2000);
-    } else {
-      store.notify('复制失败，请手动复制', 'error');
-    }
-  }
-
   async function handleCheckSingBox() {
-    const res = await gatewayStore.checkSingBoxUpdate(wizardDraft.singbox.update.version);
+    const apiSb = draftToApiConfig(wizardDraft).singbox;
+    const res = await gatewayStore.checkSingBoxUpdate({
+      version: apiSb.update.version,
+      binary: apiSb.binary,
+      apiBaseUrl: apiSb.update.apiBaseUrl,
+      target: apiSb.update.target,
+    });
     if (res.ok) {
       store.notify(`已检测到目标版本 ${res.data?.targetVersion || ''}`);
     } else {
@@ -93,17 +82,15 @@
       store.notify('网关运行中，请前往概览页执行在线二进制更新', 'error');
       return;
     }
-    if (isGatewayDraftDirty(wizardDraft, gatewayStore.gatewayConfigSaved)) {
-      const saveRes = await gatewayStore.saveGatewayConfig(wizardDraft, { requireSource: false });
-      if (!saveRes.ok) {
-        store.notify(saveRes.error || '保存下载参数失败', 'error');
-        return;
-      }
-    }
+    const apiSb = draftToApiConfig(wizardDraft).singbox;
     const res = await gatewayStore.installOrUpdateSingBox({
-      version: wizardDraft.singbox.update.version,
+      version: apiSb.update.version,
       force: false,
       standby: true,
+      binary: apiSb.binary,
+      downloadMirrors: apiSb.update.downloadMirrors,
+      apiBaseUrl: apiSb.update.apiBaseUrl,
+      target: apiSb.update.target,
     });
     if (res.ok) {
       store.notify(res.data?.message || 'sing-box 二进制安装完成');
@@ -294,47 +281,7 @@
         </div>
 
         {#if warnings.length > 0}
-          <div class="space-y-2.5">
-            {#each warnings as warning (warning.key)}
-              <div class="rounded-md border border-amber-200 bg-amber-50/70 p-3.5 space-y-2">
-                <div class="flex items-start gap-2">
-                  <AlertTriangle
-                    size={15}
-                    class="text-amber-600 shrink-0 mt-0.5"
-                    aria-hidden="true"
-                  />
-                  <div class="min-w-0 flex-1">
-                    <div class="text-xs font-semibold text-amber-900">{warning.title}</div>
-                    <p class="text-xs text-amber-800 mt-0.5 leading-relaxed break-words">
-                      {warning.message}
-                    </p>
-                  </div>
-                </div>
-                {#if warning.fixCommand}
-                  <div
-                    class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded border border-amber-200 bg-white px-3 py-2"
-                  >
-                    <code class="text-[11px] font-mono text-slate-800 break-all"
-                      >{warning.fixCommand}</code
-                    >
-                    <button
-                      type="button"
-                      onclick={() => copyCommand(warning.fixCommand, warning.key)}
-                      class="btn btn-secondary shrink-0"
-                    >
-                      {#if copiedKey === warning.key}
-                        <Check size={12} class="text-emerald-600" aria-hidden="true" />
-                        <span>已复制</span>
-                      {:else}
-                        <Copy size={12} aria-hidden="true" />
-                        <span>复制修复命令</span>
-                      {/if}
-                    </button>
-                  </div>
-                {/if}
-              </div>
-            {/each}
-          </div>
+          <DiagnosticWarningsList {warnings} copyLabel="复制修复命令" />
         {:else}
           <div
             class="rounded-md border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5 text-xs text-emerald-800 flex items-center gap-2"
@@ -538,7 +485,7 @@
             <dd class="text-slate-900 text-right">
               {wizardDraft.network.enabled
                 ? `启用（${[wizardDraft.network.lan ? 'LAN' : '', wizardDraft.network.local ? '本机' : '', wizardDraft.network.docker ? 'Docker' : ''].filter(Boolean).join('/')} · ${[wizardDraft.network.tcp ? 'TCP' : '', wizardDraft.network.udp ? 'UDP' : ''].filter(Boolean).join('/')} · ${wizardDraft.network.bypassCn ? '绕过大陆 IP' : '不绕过大陆 IP'}）`
-                : '关闭（纯代理模式）'}
+                : '关闭（仅代理，未启用捕获）'}
             </dd>
           </div>
           <div class="flex items-center justify-between gap-3 px-3.5 py-2.5">

@@ -100,16 +100,19 @@ pub async fn handle_status(settings: Settings) -> Result<()> {
 
 fn log_web_status(settings: &Settings) {
     if settings.web.enabled {
+        let token_configured =
+            crate::web::auth_store::AuthStore::load(settings.canto.work_dir.clone(), &settings.web)
+                .is_password_configured();
         info!(
             "web console: Enabled (http://{}, studio={}, gateway={}, wan_access={}, token={})",
             settings.web.listen,
             settings.web.studio,
             settings.web.gateway,
             settings.web.wan_access,
-            if settings.web.admin_token.is_empty() {
-                "none"
-            } else {
+            if token_configured {
                 "configured"
+            } else {
+                "none"
             }
         );
         info!(

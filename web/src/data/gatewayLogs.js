@@ -12,6 +12,9 @@ export function appendGatewayLog(entries, entry, maxEntries = MAX_GATEWAY_LOG_EN
   }
   const cap = Math.max(1, Number(maxEntries) || MAX_GATEWAY_LOG_ENTRIES);
   const next = [...list, entry];
+  if (list.length > 0 && entry.seq < list[list.length - 1].seq) {
+    next.sort((a, b) => a.seq - b.seq);
+  }
   return next.length > cap ? next.slice(next.length - cap) : next;
 }
 

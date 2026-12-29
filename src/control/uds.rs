@@ -322,9 +322,15 @@ async fn handle_connection(
             Ok(ControlRequest::ApplyGatewayConfig { config }) => {
                 map_lifecycle_result(handle.apply_gateway_config(*config).await)
             }
-            Ok(ControlRequest::InstallSingBox { version, force }) => {
-                map_lifecycle_result(handle.install_sing_box_standby(version, force).await)
-            }
+            Ok(ControlRequest::InstallSingBox { version, force }) => map_lifecycle_result(
+                handle
+                    .install_sing_box_standby(
+                        version,
+                        force,
+                        crate::control::StandbyInstallOverrides::default(),
+                    )
+                    .await,
+            ),
             Ok(ControlRequest::RefreshSource { force }) => {
                 match handle.refresh_source(force).await {
                     Ok(result) => ControlResponse::RefreshResult { result },

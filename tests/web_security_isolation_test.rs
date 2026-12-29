@@ -120,6 +120,38 @@ async fn test_no_wildcard_cors_and_cookie_csrf_guard() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
+    // 6. Unauthenticated cross-site /api/auth/setup -> 403 Forbidden.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/setup")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::HOST, "192.168.1.1:5800")
+                .header(header::ORIGIN, "http://evil.example")
+                .body(Body::from(r#"{"password":"strongpass1"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/setup")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("sec-fetch-site", "cross-site")
+                .body(Body::from(r#"{"password":"strongpass1"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
     let _ = fs::remove_dir_all(&dir);
 }
 

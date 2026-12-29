@@ -2,22 +2,20 @@
   import { onMount } from 'svelte';
   import { store } from '../data/store.svelte.js';
   import { gatewayStore } from '../data/gatewayStore.svelte.js';
-  import { copyTextToClipboard } from '../data/clipboard.js';
   import {
     classifyGatewayConfigChange,
     normalizeDiagnosticWarnings,
     validateGatewayDraft,
   } from '../data/gatewayConfigDraft.js';
+  import DiagnosticWarningsList from '../components/DiagnosticWarningsList.svelte';
   import GatewaySourceField from '../components/GatewaySourceField.svelte';
   import GatewayCaptureIntentFields from '../components/GatewayCaptureIntentFields.svelte';
   import GatewaySecurityBootstrapSection from '../components/GatewaySecurityBootstrapSection.svelte';
   import SkeletonBlock from '../components/SkeletonBlock.svelte';
   import AlertCircle from 'lucide-svelte/icons/alert-circle';
   import AlertTriangle from 'lucide-svelte/icons/alert-triangle';
-  import Check from 'lucide-svelte/icons/check';
   import ChevronDown from 'lucide-svelte/icons/chevron-down';
   import ChevronRight from 'lucide-svelte/icons/chevron-right';
-  import Copy from 'lucide-svelte/icons/copy';
   import Save from 'lucide-svelte/icons/save';
   import Undo2 from 'lucide-svelte/icons/undo-2';
 
@@ -26,7 +24,6 @@
   let fieldErrors = $state({});
   let testHints = $state(null);
   let lastRolledBack = $state(false);
-  let copiedWarnIdx = $state(-1);
 
   let draft = $derived(gatewayStore.gatewayConfigDraft);
   let lifecycle = $derived(gatewayStore.gatewayStatus?.lifecycle || 'uninitialized');
@@ -78,7 +75,7 @@
           message: impact.affectsSourceOrRuntime
             ? '保存后将先预检并切换配置，随后重启 sing-box 子进程。健康观察失败会自动回滚。'
             : '保存后将原子更新策略路由与 table inet canto，不会重启 sing-box。',
-          tone: impact.affectsSourceOrRuntime ? 'warning' : 'danger',
+          tone: impact.affectsSourceOrRuntime ? 'danger' : 'warning',
           confirmText: '保存并应用',
           cancelText: '取消',
           impacts: {
@@ -101,19 +98,6 @@
     }
     fieldErrors = {};
     store.notify(res.data?.message || (isRunning ? '网关配置已保存并应用' : '网关配置已保存'));
-  }
-
-  async function copyFixCommand(cmd, idx) {
-    const ok = await copyTextToClipboard(cmd);
-    if (ok) {
-      copiedWarnIdx = idx;
-      store.notify('已复制修复命令');
-      setTimeout(() => {
-        if (copiedWarnIdx === idx) copiedWarnIdx = -1;
-      }, 2000);
-    } else {
-      store.notify('复制失败，请手动复制', 'error');
-    }
   }
 </script>
 
@@ -184,40 +168,7 @@
   {/if}
 
   {#if warnings.length > 0}
-    <div class="space-y-2">
-      {#each warnings as warning, idx (`${warning.message}-${idx}`)}
-        <div
-          class="rounded-md border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900"
-        >
-          <div class="flex items-start gap-2">
-            <AlertTriangle size={14} class="text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
-            <span class="break-words leading-relaxed">{warning.message}</span>
-          </div>
-          {#if warning.fixCommand}
-            <div
-              class="mt-1.5 flex items-center justify-between gap-2 rounded border border-amber-200 bg-white px-2.5 py-1.5"
-            >
-              <code class="text-[11px] font-mono text-slate-800 break-all"
-                >{warning.fixCommand}</code
-              >
-              <button
-                type="button"
-                onclick={() => copyFixCommand(warning.fixCommand, idx)}
-                class="btn btn-secondary shrink-0"
-              >
-                {#if copiedWarnIdx === idx}
-                  <Check size={12} class="text-emerald-600" aria-hidden="true" />
-                  <span>已复制</span>
-                {:else}
-                  <Copy size={12} aria-hidden="true" />
-                  <span>复制命令</span>
-                {/if}
-              </button>
-            </div>
-          {/if}
-        </div>
-      {/each}
-    </div>
+    <DiagnosticWarningsList {warnings} copyLabel="复制命令" />
   {/if}
 
   {#if showSkeleton}
@@ -350,7 +301,7 @@
         <div>
           <h2 class="text-sm font-semibold text-slate-900">高级配置</h2>
           <p class="text-xs text-slate-500 mt-0.5">
-            纯代理模式开关、监听端口、CIDR、路由标记、绕过规则与路径。
+            仅代理开关、监听端口、CIDR、路由标记、绕过规则与路径。
           </p>
         </div>
         {#if advancedOpen}
@@ -375,7 +326,9 @@
                 >启用网络流量捕获（<span class="font-mono">network.enabled</span>）</span
               >
               <span class="block text-[11px] text-slate-500">
-                关闭即切换为纯代理模式，撤销 <span class="font-mono">table inet canto</span> 与策略路由。
+                关闭即切换为仅代理（未启用捕获），撤销 <span class="font-mono"
+                  >table inet canto</span
+                > 与策略路由。
               </span>
             </span>
           </label>

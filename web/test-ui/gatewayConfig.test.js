@@ -405,6 +405,8 @@ describe('Five-step gateway initialization wizard', () => {
           });
         }
         if (url === '/api/gateway/singbox/install') {
+          const body = JSON.parse(init.body);
+          expect(body.downloadMirrors).toEqual(['https://mirror.example.com']);
           installedVersion = '1.14.9';
           return jsonResponse({
             lifecycle,
@@ -463,7 +465,7 @@ describe('Five-step gateway initialization wizard', () => {
     await fireEvent.click(copyButtons[0]);
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('fw4 reload'));
 
-    // Step 2: standby install after updating mirror config must keep wizard visible
+    // Step 2: standby install passes mirrors inline without prematurely writing gateway.json
     await fireEvent.click(screen.getByRole('button', { name: '下一步' }));
     expect(
       await screen.findByRole('heading', { name: /Step 2 · 准备 sing-box 二进制/ }),
@@ -473,7 +475,7 @@ describe('Five-step gateway initialization wizard', () => {
     });
     await fireEvent.click(screen.getByRole('button', { name: /下载并安装 sing-box/ }));
     expect(await screen.findByText('1.14.9')).toBeInTheDocument();
-    expect(calls).toContain('PUT /api/gateway/config');
+    expect(calls).not.toContain('PUT /api/gateway/config');
     expect(calls).toContain('POST /api/gateway/singbox/install');
     expect(screen.getByRole('heading', { name: '网关初始化向导' })).toBeInTheDocument();
 

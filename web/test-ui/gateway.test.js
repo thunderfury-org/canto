@@ -484,6 +484,49 @@ describe('GatewayOverviewView', () => {
     expect(screen.getByRole('button', { name: /重试启动/ })).toBeInTheDocument();
   });
 
+  test('disables refresh and rollback in stopped state and routes binary install/update to standby endpoint', async () => {
+    const calls = [];
+    mountOverview(
+      vi.fn(async (url, init) => {
+        const method = init?.method || 'GET';
+        calls.push(`${method} ${url}`);
+        if (url === '/api/gateway/singbox/install') {
+          return jsonResponse({
+            lifecycle: 'stopped',
+            message: 'installed in standby',
+            networkCaptureActive: false,
+            restartedSingBox: false,
+            updatedNft: false,
+          });
+        }
+        return jsonResponse(
+          makeGatewayStatus({
+            lifecycle: 'stopped',
+            singBoxPid: undefined,
+            networkCaptureActive: false,
+          }),
+        );
+      }),
+    );
+
+    expect(await screen.findByText('已停止')).toBeInTheDocument();
+    for (const btn of screen.getAllByRole('button', { name: '立即刷新' })) {
+      expect(btn).toBeDisabled();
+    }
+    for (const btn of screen.getAllByRole('button', { name: '强制刷新' })) {
+      expect(btn).toBeDisabled();
+    }
+    expect(screen.getByRole('button', { name: /回滚/ })).toBeDisabled();
+
+    await fireEvent.click(screen.getByRole('button', { name: /待机安装\/更新/ }));
+    expect(
+      await screen.findByRole('heading', { name: '安装 sing-box 二进制' }),
+    ).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: '确认安装' }));
+    await waitFor(() => expect(calls).toContain('POST /api/gateway/singbox/install'));
+    expect(calls).not.toContain('POST /api/gateway/singbox/update');
+  });
+
   test('gates stop, restart, update, and rollback behind Confirm Modal and surfaces 409 Conflict', async () => {
     const calls = [];
     let nextStopStatus = 200;

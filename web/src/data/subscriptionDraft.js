@@ -75,27 +75,38 @@ export function unsavedKind({
   return 'none';
 }
 
+/**
+ * @param {string} scope
+ * @param {Record<string, any>} [flags]
+ */
 export function resolvePendingKind(scope, flags = {}) {
   if (scope === 'navigation') {
-    return unsavedKind({
-      subscription: Boolean(flags.onProfiles && flags.subscription),
-      gateway: Boolean(flags.onGatewayConfig && flags.gateway),
+    return resolveNavigationPendingKind({
+      destinationChanged: true,
+      onProfiles: flags.onProfiles,
+      onGatewayConfig: flags.onGatewayConfig,
+      subscription: flags.subscription,
+      gateway: flags.gateway,
     });
   }
   return unsavedKind(flags);
 }
 
+/**
+ * @param {{ destinationChanged?: boolean, onProfiles?: boolean, onGatewayConfig?: boolean, subscription?: boolean, gateway?: boolean }} [params]
+ */
 export function resolveNavigationPendingKind({
-  destinationChanged,
-  onProfiles,
-  onGatewayConfig,
-  subscription,
-  gateway,
-}) {
+  destinationChanged = false,
+  onProfiles = false,
+  onGatewayConfig = false,
+  subscription = false,
+  gateway = false,
+} = {}) {
   if (!destinationChanged) return 'none';
-  if (onProfiles && subscription) return unsavedKind({ subscription: true });
-  if (onGatewayConfig && gateway) return unsavedKind({ gateway: true });
-  return 'none';
+  return unsavedKind({
+    subscription: Boolean(onProfiles && subscription),
+    gateway: Boolean(onGatewayConfig && gateway),
+  });
 }
 
 const UNSAVED_LABELS = {
@@ -132,7 +143,7 @@ export function leavePrompt(kind) {
   if (kind === 'gateway') {
     return {
       title: '还有未保存的网关配置',
-      body: '保存后才会将网关配置写入 work_dir/gateway.json 并应用变更。放弃会丢掉这些修改。',
+      body: '保存后才会将网关配置写入 work_dir/gateway.json；若网关正在运行，将按变更级别更新网络规则或重启 sing-box。放弃会丢掉这些修改。',
     };
   }
   if (kind === 'both') {

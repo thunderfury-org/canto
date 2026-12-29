@@ -25,7 +25,9 @@ use crate::config::{
     SingBoxValidator, SourceLocator, extract_runtime_network_hints, has_sniff_rule,
     load_gateway_config,
 };
-use crate::control::{ConfigChangeTier, GatewayControlHandle, LogFilter, LogSource};
+use crate::control::{
+    ConfigChangeTier, GatewayControlHandle, LogFilter, LogSource, StandbyInstallOverrides,
+};
 use crate::error::{CantoError, Result};
 use crate::network::{
     DiagnosticWarning, GatewayDiagnosticsInput, NetworkGuard, check_bridge_nf_tproxy_diagnostic,
@@ -145,10 +147,7 @@ async fn put_config(State(state): State<WebState>, Json(dto): Json<GatewayConfig
                 .unwrap_or(candidate);
             let warnings =
                 collect_apply_warnings(saved_cfg.clone(), action.network_capture_active).await;
-            let updated_nft = matches!(
-                action.config_tier,
-                Some(ConfigChangeTier::Tier1NetworkOnly | ConfigChangeTier::Tier2RestartRequired)
-            );
+            let updated_nft = action.updated_nft;
             (
                 StatusCode::OK,
                 Json(ApplyGatewayConfigResponse {
@@ -165,32 +164,30 @@ async fn put_config(State(state): State<WebState>, Json(dto): Json<GatewayConfig
             )
                 .into_response()
         }
-        Err(err) => {
-            let msg = err.to_string();
-            if msg.contains("rolled back to previous config") {
-                let current_cfg = load_gateway_config(&state.work_dir)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| GatewayConfig::default_for_work_dir(&state.work_dir));
-                let snap = handle.snapshot();
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(ApplyGatewayConfigResponse {
-                        updated_nft: false,
-                        restarted_sing_box: false,
-                        rolled_back: true,
-                        warnings: Vec::new(),
-                        config: current_cfg.into(),
-                        message: msg.clone(),
-                        lifecycle: snap.lifecycle,
-                        config_tier: Some(ConfigChangeTier::Tier2RestartRequired),
-                        error: Some(msg),
-                    }),
-                )
-                    .into_response();
-            }
-            canto_error_response(err)
+        Err(CantoError::ConfigRolledBack(reason)) => {
+            let msg = CantoError::ConfigRolledBack(reason).to_string();
+            let current_cfg = load_gateway_config(&state.work_dir)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| GatewayConfig::default_for_work_dir(&state.work_dir));
+            let snap = handle.snapshot();
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApplyGatewayConfigResponse {
+                    updated_nft: false,
+                    restarted_sing_box: false,
+                    rolled_back: true,
+                    warnings: Vec::new(),
+                    config: current_cfg.into(),
+                    message: msg.clone(),
+                    lifecycle: snap.lifecycle,
+                    config_tier: Some(ConfigChangeTier::Tier2RestartRequired),
+                    error: Some(msg),
+                }),
+            )
+                .into_response()
         }
+        Err(err) => canto_error_response(err),
     }
 }
 
@@ -218,10 +215,17 @@ async fn test_source(
         .binary
         .unwrap_or_else(|| base_cfg.singbox.binary.clone());
     let binary_paths = resolve_binary_paths(&binary, &state.work_dir);
+    let clash_api_listen = match req.clash_api_listen {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        None => base_cfg.singbox.clash_api_listen,
+    };
     let overlay_opts = OverlayOptions {
         hosts_enabled: req.hosts_enabled.unwrap_or(base_cfg.singbox.hosts_enabled),
         hosts_paths: req.hosts_paths.unwrap_or(base_cfg.singbox.hosts_paths),
-        clash_api_listen: req.clash_api_listen.or(base_cfg.singbox.clash_api_listen),
+        clash_api_listen,
     };
 
     let stage_dir = match TempStageDir::create("canto-test-source") {
@@ -351,7 +355,7 @@ async fn refresh_source(State(state): State<WebState>, body: Bytes) -> Response 
     };
     let req: OptionalForceRequest = match parse_optional_json(&body) {
         Ok(r) => r,
-        Err(msg) => return json_error(StatusCode::BAD_REQUEST, &msg),
+        Err(err) => return canto_error_response(err),
     };
     match handle.refresh_source(req.force).await {
         Ok(resp) => (StatusCode::OK, Json(RefreshSourceDto::from(resp))).into_response(),
@@ -368,7 +372,7 @@ async fn refresh_cn_ip(State(state): State<WebState>, body: Bytes) -> Response {
     };
     let req: OptionalForceRequest = match parse_optional_json(&body) {
         Ok(r) => r,
-        Err(msg) => return json_error(StatusCode::BAD_REQUEST, &msg),
+        Err(err) => return canto_error_response(err),
     };
     match handle.refresh_cn_ip(req.force).await {
         Ok(resp) => (StatusCode::OK, Json(RefreshCnIpDto::from(resp))).into_response(),
@@ -379,12 +383,25 @@ async fn refresh_cn_ip(State(state): State<WebState>, body: Bytes) -> Response {
 async fn singbox_check(State(state): State<WebState>, body: Bytes) -> Response {
     let req: SingBoxCheckRequest = match parse_optional_json(&body) {
         Ok(r) => r,
-        Err(msg) => return json_error(StatusCode::BAD_REQUEST, &msg),
+        Err(err) => return canto_error_response(err),
     };
-    let cfg = load_gateway_config(&state.work_dir)
+    let mut cfg = load_gateway_config(&state.work_dir)
         .ok()
         .flatten()
         .unwrap_or_else(|| GatewayConfig::default_for_work_dir(&state.work_dir));
+    if let Some(binary) = req.binary
+        && !binary.as_os_str().is_empty()
+    {
+        cfg.singbox.binary = binary;
+    }
+    if let Some(api_base_url) = req.api_base_url {
+        let trimmed = api_base_url.trim();
+        cfg.singbox.update.api_base_url = (!trimmed.is_empty()).then(|| trimmed.to_string());
+    }
+    if let Some(target) = req.target {
+        let trimmed = target.trim();
+        cfg.singbox.update.target = (!trimmed.is_empty()).then(|| trimmed.to_string());
+    }
     if let Err(err) = cfg.singbox.update.validate() {
         return canto_error_response(err);
     }
@@ -408,10 +425,16 @@ async fn singbox_install(State(state): State<WebState>, body: Bytes) -> Response
     };
     let req: SingBoxUpdateRequest = match parse_optional_json(&body) {
         Ok(r) => r,
-        Err(msg) => return json_error(StatusCode::BAD_REQUEST, &msg),
+        Err(err) => return canto_error_response(err),
+    };
+    let overrides = StandbyInstallOverrides {
+        binary: req.binary,
+        download_mirrors: req.download_mirrors,
+        api_base_url: req.api_base_url,
+        target: req.target,
     };
     match handle
-        .install_sing_box_standby(req.version, req.force)
+        .install_sing_box_standby(req.version, req.force, overrides)
         .await
     {
         Ok(resp) => (StatusCode::OK, Json(GatewayActionDto::from(resp))).into_response(),
@@ -428,7 +451,7 @@ async fn singbox_update(State(state): State<WebState>, body: Bytes) -> Response 
     };
     let req: SingBoxUpdateRequest = match parse_optional_json(&body) {
         Ok(r) => r,
-        Err(msg) => return json_error(StatusCode::BAD_REQUEST, &msg),
+        Err(err) => return canto_error_response(err),
     };
     match handle.update_sing_box(req.version, req.force).await {
         Ok(resp) => (StatusCode::OK, Json(SingBoxUpdateDto::from(resp))).into_response(),
@@ -452,7 +475,7 @@ async fn singbox_rollback(State(state): State<WebState>) -> Response {
 async fn get_logs(State(state): State<WebState>, Query(query): Query<LogsQuery>) -> Response {
     let filter = match build_log_filter(&query) {
         Ok(f) => f,
-        Err(msg) => return json_error(StatusCode::BAD_REQUEST, &msg),
+        Err(err) => return canto_error_response(err),
     };
     let entries = state.log_buffer.snapshot(&filter);
     (StatusCode::OK, Json(LogsResponse { entries })).into_response()
@@ -461,7 +484,7 @@ async fn get_logs(State(state): State<WebState>, Query(query): Query<LogsQuery>)
 async fn stream_logs(State(state): State<WebState>, Query(query): Query<LogsQuery>) -> Response {
     let mut filter = match build_log_filter(&query) {
         Ok(f) => f,
-        Err(msg) => return json_error(StatusCode::BAD_REQUEST, &msg),
+        Err(err) => return canto_error_response(err),
     };
     // Replay all matching entries in the bounded buffer before switching to live tail.
     filter.limit = None;
@@ -532,14 +555,14 @@ fn encode_log_event(entry: &crate::control::LogEntry) -> Option<Event> {
     Some(Event::default().id(entry.seq.to_string()).data(json))
 }
 
-fn build_log_filter(query: &LogsQuery) -> std::result::Result<LogFilter, String> {
+fn build_log_filter(query: &LogsQuery) -> Result<LogFilter> {
     let source = match query.source.as_deref() {
         Some(raw) if !raw.trim().is_empty() => match LogSource::parse(raw) {
             Some(s) => Some(s),
             None => {
-                return Err(format!(
+                return Err(CantoError::InvalidInput(format!(
                     "invalid log source '{raw}'; expected 'canto' or 'sing_box'"
-                ));
+                )));
             }
         },
         _ => None,
@@ -561,14 +584,13 @@ fn require_gateway(state: &WebState) -> Option<&GatewayControlHandle> {
     state.gateway.as_ref()
 }
 
-fn parse_optional_json<T: DeserializeOwned + Default>(
-    body: &[u8],
-) -> std::result::Result<T, String> {
+fn parse_optional_json<T: DeserializeOwned + Default>(body: &[u8]) -> Result<T> {
     let trimmed = body.trim_ascii();
     if trimmed.is_empty() {
         return Ok(T::default());
     }
-    serde_json::from_slice(trimmed).map_err(|err| format!("invalid JSON body: {err}"))
+    serde_json::from_slice(trimmed)
+        .map_err(|err| CantoError::InvalidInput(format!("invalid JSON body: {err}")))
 }
 
 fn read_runtime_json(path: &Path) -> Option<Value> {
@@ -623,6 +645,7 @@ fn canto_error_response(err: CantoError) -> Response {
         | CantoError::Network(_)
         | CantoError::Web(_)
         | CantoError::Process(_)
+        | CantoError::ConfigRolledBack(_)
         | CantoError::CommandFailed { .. } => StatusCode::INTERNAL_SERVER_ERROR,
     };
     json_error(status, &err.to_string())

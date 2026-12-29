@@ -566,6 +566,9 @@ impl From<CnIpRefreshTriggerResponse> for RefreshCnIpDto {
 #[serde(rename_all = "camelCase", default)]
 pub struct SingBoxCheckRequest {
     pub version: Option<String>,
+    pub binary: Option<PathBuf>,
+    pub api_base_url: Option<String>,
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -602,6 +605,10 @@ impl From<SingBoxCheckReport> for SingBoxCheckDto {
 pub struct SingBoxUpdateRequest {
     pub version: Option<String>,
     pub force: bool,
+    pub binary: Option<PathBuf>,
+    pub download_mirrors: Option<Vec<String>>,
+    pub api_base_url: Option<String>,
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

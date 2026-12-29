@@ -55,6 +55,17 @@ struct ActiveAuthState {
     session_secret: Vec<u8>,
 }
 
+impl ActiveAuthState {
+    fn unconfigured() -> Self {
+        Self {
+            source: PasswordSource::Unset,
+            salt: Vec::new(),
+            password_hash: Vec::new(),
+            session_secret: Vec::new(),
+        }
+    }
+}
+
 /// Manages administrator credentials persisted in `work_dir/auth.json` (mode `0600`),
 /// RFC 2104 HMAC-SHA256 session cookie signing, 3-tier password resolution
 /// (`CANTO_ADMIN_TOKEN` > `work_dir/auth.json` > `canto.toml [web].admin_token`),
@@ -235,7 +246,7 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 pub fn is_private_client_ip(ip: IpAddr) -> bool {
     match ip.to_canonical() {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
         IpAddr::V6(v6) => {
             let seg0 = v6.segments()[0];
             v6.is_loopback() || (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
@@ -303,16 +314,28 @@ fn validate_new_password(raw: &str) -> Result<String> {
 fn build_initial_state(settings: &WebSettings, disk_file: Option<AuthFile>) -> ActiveAuthState {
     let env_or_toml = settings.admin_token.trim();
     if settings.admin_token_from_env && !env_or_toml.is_empty() {
-        let salt = random_bytes::<16>().to_vec();
+        let Ok(salt) = random_bytes::<16>() else {
+            tracing::error!("OS CSPRNG unavailable while initializing env admin auth state");
+            return ActiveAuthState::unconfigured();
+        };
         let password_hash = salted_sha256(&salt, env_or_toml.as_bytes()).to_vec();
-        let session_secret = disk_file
+        let session_secret = match disk_file
             .as_ref()
             .and_then(|f| decode_hex(&f.session_secret).ok())
             .filter(|b| b.len() >= 16)
-            .unwrap_or_else(|| random_bytes::<32>().to_vec());
+        {
+            Some(existing) => existing,
+            None => match random_bytes::<32>() {
+                Ok(bytes) => bytes.to_vec(),
+                Err(err) => {
+                    tracing::error!("{err}; refusing weak session secret");
+                    return ActiveAuthState::unconfigured();
+                }
+            },
+        };
         return ActiveAuthState {
             source: PasswordSource::Env,
-            salt,
+            salt: salt.to_vec(),
             password_hash,
             session_secret,
         };
@@ -337,22 +360,30 @@ fn build_initial_state(settings: &WebSettings, disk_file: Option<AuthFile>) -> A
     }
 
     if !env_or_toml.is_empty() {
-        let salt = random_bytes::<16>().to_vec();
+        let (Ok(salt), Ok(session_secret)) = (random_bytes::<16>(), random_bytes::<32>()) else {
+            tracing::error!("OS CSPRNG unavailable while initializing bootstrap admin auth state");
+            return ActiveAuthState::unconfigured();
+        };
         let password_hash = salted_sha256(&salt, env_or_toml.as_bytes()).to_vec();
-        let session_secret = random_bytes::<32>().to_vec();
         return ActiveAuthState {
             source: PasswordSource::BootstrapConfig,
-            salt,
+            salt: salt.to_vec(),
             password_hash,
-            session_secret,
+            session_secret: session_secret.to_vec(),
         };
     }
 
-    ActiveAuthState {
-        source: PasswordSource::Unset,
-        salt: Vec::new(),
-        password_hash: Vec::new(),
-        session_secret: random_bytes::<32>().to_vec(),
+    match random_bytes::<32>() {
+        Ok(bytes) => ActiveAuthState {
+            source: PasswordSource::Unset,
+            salt: Vec::new(),
+            password_hash: Vec::new(),
+            session_secret: bytes.to_vec(),
+        },
+        Err(err) => {
+            tracing::error!("{err}; starting with empty session secret");
+            ActiveAuthState::unconfigured()
+        }
     }
 }
 
@@ -376,9 +407,9 @@ fn read_auth_file(path: &Path) -> Option<AuthFile> {
 
 fn persist_new_auth_file(work_dir: &Path, password: &str) -> Result<ActiveAuthState> {
     fs::create_dir_all(work_dir)?;
-    let salt = random_bytes::<16>().to_vec();
+    let salt = random_bytes::<16>()?.to_vec();
     let password_hash = salted_sha256(&salt, password.as_bytes()).to_vec();
-    let session_secret = random_bytes::<32>().to_vec();
+    let session_secret = random_bytes::<32>()?.to_vec();
 
     let file_data = AuthFile {
         version: AUTH_FILE_VERSION,
@@ -428,23 +459,11 @@ fn persist_new_auth_file(work_dir: &Path, password: &str) -> Result<ActiveAuthSt
     })
 }
 
-fn random_bytes<const N: usize>() -> [u8; N] {
+fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     let mut buf = [0u8; N];
-    if let Err(err) = getrandom::fill(&mut buf) {
-        tracing::error!("getrandom failed unexpectedly: {err}; mixing fallback entropy");
-        let seed = format!(
-            "{}:{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        );
-        let digest = Sha256::digest(seed.as_bytes());
-        let len = N.min(digest.len());
-        buf[..len].copy_from_slice(&digest[..len]);
-    }
-    buf
+    getrandom::fill(&mut buf)
+        .map_err(|err| CantoError::Web(format!("OS CSPRNG unavailable: {err}")))?;
+    Ok(buf)
 }
 
 fn encode_hex(bytes: &[u8]) -> String {
@@ -522,7 +541,6 @@ mod tests {
             IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
             IpAddr::V4(Ipv4Addr::new(172, 16, 1, 2)),
             IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10)),
-            IpAddr::V4(Ipv4Addr::new(169, 254, 10, 20)),
             IpAddr::V6(Ipv6Addr::LOCALHOST),
             "::ffff:192.168.1.50".parse().unwrap(),
             "::ffff:127.0.0.1".parse().unwrap(),
@@ -536,6 +554,7 @@ mod tests {
         let public_cases: Vec<IpAddr> = vec![
             IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
             IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
+            IpAddr::V4(Ipv4Addr::new(169, 254, 10, 20)),
             "::ffff:8.8.8.8".parse().unwrap(),
             "2001:4860:4860::8888".parse().unwrap(),
         ];

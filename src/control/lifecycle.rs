@@ -10,7 +10,7 @@ use crate::control::schedule::RefreshSchedule;
 use crate::control::singbox::InitialSingBoxStatusConfig;
 use crate::control::state::{
     ControlInner, GatewayCommand, GatewayControlHandle, InitialCnIpStatusConfig,
-    InitialStatusConfig, lock_unpoisoned,
+    InitialStatusConfig, StandbyInstallOverrides, lock_unpoisoned,
 };
 use crate::error::{CantoError, Result};
 use crate::singbox::{SingBoxBinaryPaths, resolve_display_target};
@@ -327,12 +327,14 @@ impl GatewayControlHandle {
         &self,
         version: Option<String>,
         force: bool,
+        overrides: StandbyInstallOverrides,
     ) -> Result<GatewayActionResponse> {
         let (guard, rx) = self.begin_lifecycle_op("standby sing-box install")?;
         self.dispatch_lifecycle(
             GatewayCommand::InstallStandbySingBox {
                 version,
                 force,
+                overrides,
                 guard,
             },
             rx,

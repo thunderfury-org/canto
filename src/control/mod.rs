@@ -25,8 +25,8 @@ pub use singbox::{
 pub use state::{
     CnIpInflightGuard, CnIpRefreshOutcomeRecord, GatewayCommand, GatewayControlHandle,
     InflightGuard, InitialCnIpStatusConfig, InitialStatusConfig, PendingRefreshReply,
-    SourceInflightGuard, execute_cn_ip_refresh, execute_cn_ip_sighup_reload,
-    execute_source_refresh,
+    SourceInflightGuard, StandbyInstallOverrides, execute_cn_ip_refresh,
+    execute_cn_ip_sighup_reload, execute_source_refresh,
 };
 pub use uds::{
     BoundControlSocket, ControlClient, ControlServer, ensure_no_active_instance,

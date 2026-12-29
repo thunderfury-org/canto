@@ -175,6 +175,8 @@ pub struct GatewayActionResponse {
     pub sing_box_pid: Option<u32>,
     pub network_capture_active: bool,
     pub restarted_sing_box: bool,
+    #[serde(default)]
+    pub updated_nft: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_tier: Option<ConfigChangeTier>,
 }

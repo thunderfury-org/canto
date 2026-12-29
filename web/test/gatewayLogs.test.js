@@ -33,6 +33,22 @@ test('appendGatewayLog dedupes by seq and caps ring buffer at 500 entries', () =
   // Ignores invalid entries
   assert.equal(appendGatewayLog(logs, null).length, 500);
   assert.equal(appendGatewayLog(logs, { message: 'missing seq' }).length, 500);
+
+  // Inserts out-of-order replay entries sorted by seq
+  let reordered = [];
+  reordered = appendGatewayLog(reordered, { seq: 1, source: 'canto', level: 'info', message: 'a' });
+  reordered = appendGatewayLog(reordered, { seq: 3, source: 'canto', level: 'info', message: 'c' });
+  reordered = appendGatewayLog(reordered, {
+    seq: 2,
+    source: 'sing_box',
+    level: 'info',
+    message: 'b',
+  });
+  reordered = appendGatewayLog(reordered, { seq: 4, source: 'canto', level: 'info', message: 'd' });
+  assert.deepEqual(
+    reordered.map((e) => e.seq),
+    [1, 2, 3, 4],
+  );
 });
 
 test('filterGatewayLogs matches source and level case-insensitively', () => {

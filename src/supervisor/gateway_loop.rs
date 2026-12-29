@@ -225,6 +225,7 @@ impl GatewayRuntime {
         &self,
         message: String,
         restarted_sing_box: bool,
+        updated_nft: bool,
         config_tier: Option<ConfigChangeTier>,
     ) -> GatewayActionResponse {
         let snap = self.handle.snapshot();
@@ -234,6 +235,7 @@ impl GatewayRuntime {
             sing_box_pid: snap.sing_box_pid,
             network_capture_active: snap.network_capture_active,
             restarted_sing_box,
+            updated_nft,
             config_tier,
         }
     }
@@ -277,6 +279,7 @@ impl GatewayRuntime {
                 guard.complete(Ok(self.action_response(
                     "Gateway is already stopped".to_string(),
                     false,
+                    false,
                     None,
                 )));
                 RuntimePhase::Standby
@@ -294,9 +297,11 @@ impl GatewayRuntime {
             GatewayCommand::InstallStandbySingBox {
                 version,
                 force,
+                overrides,
                 guard,
             } => {
-                self.handle_install_standby(version, force, guard).await;
+                self.handle_install_standby(version, force, overrides, guard)
+                    .await;
                 RuntimePhase::Standby
             }
             GatewayCommand::RefreshSource { guard, .. } => {
@@ -362,6 +367,7 @@ impl GatewayRuntime {
                     sing_box_pid: pid,
                     network_capture_active: running.apply_network,
                     restarted_sing_box: true,
+                    updated_nft: running.apply_network,
                     config_tier: None,
                 }));
                 RuntimePhase::Running(Box::new(running))
@@ -652,11 +658,13 @@ impl GatewayRuntime {
                 guard.complete(Ok(self.action_response(
                     "Gateway is already running".to_string(),
                     false,
+                    false,
                     None,
                 )));
                 RuntimePhase::Running(Box::new(state))
             }
             GatewayCommand::StopGateway { guard } => {
+                let had_capture = state.apply_network;
                 ProcessSupervisor::terminate_child(&mut state.child).await;
                 cleanup_running_tasks(&mut state).await;
                 drop(state.network_guard);
@@ -669,6 +677,7 @@ impl GatewayRuntime {
                 guard.complete(Ok(self.action_response(
                     "Gateway stopped".to_string(),
                     false,
+                    had_capture,
                     None,
                 )));
                 RuntimePhase::Standby
@@ -696,6 +705,7 @@ impl GatewayRuntime {
                         guard.complete(Ok(self.action_response(
                             "sing-box restarted (nftables preserved)".to_string(),
                             true,
+                            false,
                             None,
                         )));
                         RuntimePhase::Running(Box::new(state))

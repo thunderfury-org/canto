@@ -275,6 +275,21 @@ export function draftToApiConfig(draft) {
 
 export function isGatewayDraftDirty(draft, saved) {
   if (!draft || !saved) return false;
+  const dNet = draft.network || {};
+  const sNet = saved.network || {};
+  if (
+    (parseMarkU32(dNet.fwmark) === null &&
+      String(dNet.fwmark ?? '').trim() !== String(sNet.fwmark ?? '').trim()) ||
+    (parseMarkU32(dNet.routingMark) === null &&
+      String(dNet.routingMark ?? '').trim() !== String(sNet.routingMark ?? '').trim()) ||
+    (dNet.portsMode === 'custom' &&
+      Boolean(parsePortList(dNet.customPortsText).error) &&
+      String(dNet.customPortsText ?? '').trim() !== String(sNet.customPortsText ?? '').trim()) ||
+    (Boolean(parseGidList(dNet.dnsBypassGidsText).error) &&
+      String(dNet.dnsBypassGidsText ?? '').trim() !== String(sNet.dnsBypassGidsText ?? '').trim())
+  ) {
+    return true;
+  }
   return JSON.stringify(draftToApiConfig(draft)) !== JSON.stringify(draftToApiConfig(saved));
 }
 
@@ -588,12 +603,23 @@ export function isSingBoxVersionSupported(version) {
   return major > 1 || (major === 1 && minor >= 14);
 }
 
+function isWildcardHost(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return ['0.0.0.0', '::', '[::]'].includes(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function resolveStudioSubscriptionUrl(profile, origin = '') {
-  const publicUrl = String(profile?.publicUrl ?? '').trim();
-  if (publicUrl) return publicUrl;
-  const token = String(profile?.token ?? '').trim();
-  if (!token) return '';
   const base = String(origin ?? '').replace(/\/+$/, '');
+  const token = String(profile?.token ?? '').trim();
+  const publicUrl = String(profile?.publicUrl ?? '').trim();
+  if (publicUrl && !(token && base && isWildcardHost(publicUrl) && !isWildcardHost(base))) {
+    return publicUrl;
+  }
+  if (!token) return publicUrl;
   return base ? `${base}/sub/${token}` : `/sub/${token}`;
 }
 

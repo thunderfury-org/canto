@@ -191,15 +191,13 @@ async fn test_gateway_lifecycle_actions_put_config_rollback_and_conflicts() {
                         sing_box_pid: Some(4321),
                         network_capture_active: true,
                         restarted_sing_box: true,
+                        updated_nft: false,
                         config_tier: None,
                     }));
                 }
                 GatewayCommand::ApplyGatewayConfig { config, guard } => {
                     if count == 2 {
-                        guard.complete(Err(CantoError::Process(
-                            "config apply failed and rolled back to previous config: bad exit"
-                                .to_string(),
-                        )));
+                        guard.complete(Err(CantoError::ConfigRolledBack("bad exit".to_string())));
                     } else {
                         save_gateway_config(&dir_for_task, &config).unwrap();
                         guard.complete(Ok(GatewayActionResponse {
@@ -208,6 +206,7 @@ async fn test_gateway_lifecycle_actions_put_config_rollback_and_conflicts() {
                             sing_box_pid: Some(5432),
                             network_capture_active: true,
                             restarted_sing_box: true,
+                            updated_nft: true,
                             config_tier: Some(ConfigChangeTier::Tier2RestartRequired),
                         }));
                     }
@@ -219,6 +218,7 @@ async fn test_gateway_lifecycle_actions_put_config_rollback_and_conflicts() {
                         sing_box_pid: None,
                         network_capture_active: false,
                         restarted_sing_box: false,
+                        updated_nft: true,
                         config_tier: None,
                     }));
                 }
@@ -420,6 +420,7 @@ async fn test_gateway_refresh_singbox_start_and_test_source_error() {
                         sing_box_pid: Some(1111),
                         network_capture_active: true,
                         restarted_sing_box: false,
+                        updated_nft: false,
                         config_tier: None,
                     }));
                 }

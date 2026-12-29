@@ -263,16 +263,31 @@ class GatewayStore {
     return this.runAction('cn-ip', '/api/gateway/refresh/cn-ip', { force: Boolean(force) });
   }
 
-  async checkSingBoxUpdate(version = '') {
+  /** @param {string | { version?: string, binary?: string, apiBaseUrl?: string, target?: string }} [input] */
+  async checkSingBoxUpdate(input = '') {
     this.singBoxChecking = true;
     this.actionError = '';
     try {
-      const trimmed = typeof version === 'string' ? version.trim() : '';
+      /** @type {Record<string, any>} */
+      const payload = {};
+      if (typeof input === 'string') {
+        const trimmed = input.trim();
+        if (trimmed) payload.version = trimmed;
+      } else if (input && typeof input === 'object') {
+        const version = String(input.version ?? '').trim();
+        const binary = String(input.binary ?? '').trim();
+        const apiBaseUrl = String(input.apiBaseUrl ?? '').trim();
+        const target = String(input.target ?? '').trim();
+        if (version) payload.version = version;
+        if (binary) payload.binary = binary;
+        if (apiBaseUrl) payload.apiBaseUrl = apiBaseUrl;
+        if (target) payload.target = target;
+      }
       const res = await fetch('/api/gateway/singbox/check', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(trimmed ? { version: trimmed } : {}),
+        body: JSON.stringify(payload),
       });
       if (!res.ok) {
         const error = await this.readError(res);
@@ -291,10 +306,28 @@ class GatewayStore {
     }
   }
 
-  installOrUpdateSingBox({ version = '', force = false, standby = false } = {}) {
+  installOrUpdateSingBox({
+    version = '',
+    force = false,
+    standby = false,
+    binary = '',
+    downloadMirrors = null,
+    apiBaseUrl = '',
+    target = '',
+  } = {}) {
     const trimmed = typeof version === 'string' ? version.trim() : '';
+    /** @type {Record<string, any>} */
     const payload = { force: Boolean(force) };
     if (trimmed) payload.version = trimmed;
+    if (standby) {
+      const binTrim = String(binary ?? '').trim();
+      const apiTrim = String(apiBaseUrl ?? '').trim();
+      const targetTrim = String(target ?? '').trim();
+      if (binTrim) payload.binary = binTrim;
+      if (Array.isArray(downloadMirrors)) payload.downloadMirrors = downloadMirrors;
+      if (apiTrim) payload.apiBaseUrl = apiTrim;
+      if (targetTrim) payload.target = targetTrim;
+    }
     const url = standby ? '/api/gateway/singbox/install' : '/api/gateway/singbox/update';
     return this.runAction('singbox-update', url, payload);
   }

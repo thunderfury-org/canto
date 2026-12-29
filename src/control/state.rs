@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -45,6 +45,14 @@ type RefreshReplyRx<R> = watch::Receiver<Option<RefreshReplyResult<R>>>;
 pub type SourceInflightGuard = InflightGuard<RefreshTriggerResponse>;
 pub type CnIpInflightGuard = InflightGuard<CnIpRefreshTriggerResponse>;
 
+#[derive(Debug, Clone, Default)]
+pub struct StandbyInstallOverrides {
+    pub binary: Option<PathBuf>,
+    pub download_mirrors: Option<Vec<String>>,
+    pub api_base_url: Option<String>,
+    pub target: Option<String>,
+}
+
 pub enum GatewayCommand {
     StartGateway {
         guard: LifecycleOpGuard,
@@ -62,6 +70,7 @@ pub enum GatewayCommand {
     InstallStandbySingBox {
         version: Option<String>,
         force: bool,
+        overrides: StandbyInstallOverrides,
         guard: LifecycleOpGuard,
     },
     RefreshSource {
