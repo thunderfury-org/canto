@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-use crate::config::{RefreshStatus, SourceLocatorKind, StartupLoadSource};
+use crate::config::{GatewayConfig, RefreshStatus, SourceLocatorKind, StartupLoadSource};
 
 pub const CONTROL_SOCKET_FILE: &str = "canto.sock";
 
@@ -85,10 +85,60 @@ impl SingBoxUpdateStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayLifecycleState {
+    Uninitialized,
+    Stopped,
+    Running,
+    Error,
+}
+
+impl GatewayLifecycleState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Uninitialized => "uninitialized",
+            Self::Stopped => "stopped",
+            Self::Running => "running",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigChangeTier {
+    Tier0Metadata,
+    Tier1NetworkOnly,
+    Tier2RestartRequired,
+}
+
+impl ConfigChangeTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tier0Metadata => "tier0",
+            Self::Tier1NetworkOnly => "tier1",
+            Self::Tier2RestartRequired => "tier2",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ControlRequest {
     Status,
+    StartGateway,
+    StopGateway,
+    RestartSingBox,
+    ApplyGatewayConfig {
+        config: Box<GatewayConfig>,
+    },
+    InstallSingBox {
+        #[serde(default)]
+        version: Option<String>,
+        #[serde(default)]
+        force: bool,
+    },
     RefreshSource {
         #[serde(default)]
         force: bool,
@@ -110,11 +160,23 @@ pub enum ControlRequest {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ControlResponse {
     Status { status: Box<GatewayStatusSnapshot> },
+    LifecycleResult { result: GatewayActionResponse },
     RefreshResult { result: RefreshTriggerResponse },
     CnIpRefreshResult { result: CnIpRefreshTriggerResponse },
     SingBoxUpdateResult { result: SingBoxUpdateResponse },
     Conflict { message: String },
     Error { message: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayActionResponse {
+    pub lifecycle: GatewayLifecycleState,
+    pub message: String,
+    pub sing_box_pid: Option<u32>,
+    pub network_capture_active: bool,
+    pub restarted_sing_box: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_tier: Option<ConfigChangeTier>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,6 +215,12 @@ pub struct CnIpRefreshTriggerResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayStatusSnapshot {
     pub running: bool,
+    pub lifecycle: GatewayLifecycleState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    pub network_capture_active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clash_api_ui_url: Option<String>,
     pub gateway_pid: u32,
     pub started_at: String,
     pub sing_box_pid: Option<u32>,

@@ -1,16 +1,10 @@
 [canto]
 work_dir = "/data"
 
-[singbox]
-binary = "sing-box"
-source = ""
-config_path = "/data/config.json"
-refresh_interval_secs = 86400
-
-[network]
-enabled = false
-
 [web]
 enabled = true
+studio = true
+gateway = false
+wan_access = false
 listen = "0.0.0.0:5800"
 admin_token = ""

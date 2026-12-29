@@ -2,7 +2,7 @@ use std::path::Path;
 use tracing::{error, info, warn};
 
 use crate::config::source::SourceFetcher;
-use crate::config::{NetworkSettings, RuntimeNetworkHints};
+use crate::config::{NetworkSettings, RuntimeNetworkHints, WebSettings, parse_listen_port};
 use crate::error::{CantoError, Result};
 use crate::network::cnip::{LoadedCnIp, cn_ip_path, load_cn_ip, read_cn_ip_file};
 use crate::network::host::{
@@ -14,6 +14,23 @@ use crate::network::nftables::{NftablesManager, ResolvedNetworkAssets};
 use crate::network::route::{setup_policy_routing, teardown_policy_routing};
 
 pub const SING_BOX_TABLE: &str = "sing-box";
+
+/// Returns the Web TCP port to guard in `input_protect` when Web UI is enabled
+/// and `wan_access` is `false`.
+pub fn protected_web_port(web: &WebSettings) -> Option<u16> {
+    if web.enabled && !web.wan_access {
+        parse_listen_port(&web.listen).ok()
+    } else {
+        None
+    }
+}
+
+pub struct NetworkReconfigureInput<'a> {
+    pub settings: NetworkSettings,
+    pub work_dir: &'a Path,
+    pub hints: RuntimeNetworkHints,
+    pub web_port: Option<u16>,
+}
 
 pub struct NetworkGuard {
     settings: NetworkSettings,
@@ -30,6 +47,16 @@ impl NetworkGuard {
         settings: NetworkSettings,
         work_dir: &Path,
         hints: RuntimeNetworkHints,
+        fetcher: &impl SourceFetcher,
+    ) -> Result<Self> {
+        Self::start_with_web_port(settings, work_dir, hints, None, fetcher).await
+    }
+
+    pub async fn start_with_web_port(
+        settings: NetworkSettings,
+        work_dir: &Path,
+        hints: RuntimeNetworkHints,
+        web_port: Option<u16>,
         fetcher: &impl SourceFetcher,
     ) -> Result<Self> {
         settings.validate()?;
@@ -55,6 +82,7 @@ impl NetworkGuard {
             cnip,
             dns_bypass_gids: resolve_dns_bypass_gids(&settings.dns_bypass_gids),
             hints,
+            web_port,
         };
 
         if let Some(warning) = check_fw4_syn_flood_warning(settings.fwmark) {
@@ -78,6 +106,81 @@ impl NetworkGuard {
             assets,
             initial_cnip,
         })
+    }
+
+    pub fn current_hints(&self) -> &RuntimeNetworkHints {
+        &self.assets.hints
+    }
+
+    /// Atomically reconfigures policy routing and `table inet canto` for updated
+    /// `NetworkSettings`, runtime hints, or protected Web port, rolling back to the
+    /// prior policy route if applying the new ruleset fails.
+    pub async fn reconfigure(
+        &mut self,
+        input: NetworkReconfigureInput<'_>,
+        fetcher: &impl SourceFetcher,
+    ) -> Result<()> {
+        input.settings.validate()?;
+        let (next_cnip, loaded_cnip) = if input.settings.bypass_cn {
+            let urls_changed = self.settings.cn_ip_urls != input.settings.cn_ip_urls;
+            if !self.settings.bypass_cn || self.assets.cnip.is_empty() || urls_changed {
+                let loaded =
+                    load_cn_ip(input.work_dir, &input.settings.cn_ip_urls, fetcher).await?;
+                let cidrs = loaded.cidrs.clone();
+                if cidrs.is_empty() {
+                    return Err(CantoError::Config(
+                        "network.bypass_cn is true but cn_ip.txt has no IPv4 CIDRs".to_string(),
+                    ));
+                }
+                (cidrs, Some(loaded))
+            } else {
+                (self.assets.cnip.clone(), None)
+            }
+        } else {
+            (Vec::new(), None)
+        };
+
+        let next_assets = ResolvedNetworkAssets {
+            lan_ipv4: resolve_lan_cidrs(&input.settings.lan_cidrs)?,
+            lan_ipv6: resolve_lan_ipv6_cidrs(&input.settings.lan_ipv6_cidrs)?,
+            cnip: next_cnip,
+            dns_bypass_gids: resolve_dns_bypass_gids(&input.settings.dns_bypass_gids),
+            hints: input.hints,
+            web_port: input.web_port,
+        };
+
+        let old_fwmark = self.settings.fwmark;
+        let old_priority = self.settings.rule_priority;
+        let fwmark_changed = old_fwmark != input.settings.fwmark;
+        let priority_changed = old_priority != input.settings.rule_priority;
+
+        if fwmark_changed || priority_changed {
+            setup_policy_routing(input.settings.fwmark, input.settings.rule_priority)?;
+        }
+
+        if let Err(err) = NftablesManager::new(&input.settings)
+            .with_assets(&next_assets)
+            .apply()
+        {
+            if fwmark_changed {
+                let _ = teardown_policy_routing(input.settings.fwmark);
+            } else if priority_changed {
+                let _ = setup_policy_routing(old_fwmark, old_priority);
+            }
+            return Err(err);
+        }
+
+        if fwmark_changed {
+            let _ = teardown_policy_routing(old_fwmark);
+        }
+
+        self.settings = input.settings;
+        self.assets = next_assets;
+        if let Some(loaded) = loaded_cnip {
+            self.initial_cnip = Some(loaded);
+        }
+        info!("Reconfigured transparent proxy network rules");
+        Ok(())
     }
 
     pub fn initial_cnip(&self) -> Option<&LoadedCnIp> {
@@ -127,6 +230,15 @@ impl NetworkGuard {
         work_dir: &Path,
         hints: &RuntimeNetworkHints,
     ) -> Result<String> {
+        Self::dump_ruleset_with_web_port(settings, work_dir, hints, None)
+    }
+
+    pub fn dump_ruleset_with_web_port(
+        settings: &NetworkSettings,
+        work_dir: &Path,
+        hints: &RuntimeNetworkHints,
+        web_port: Option<u16>,
+    ) -> Result<String> {
         settings.validate()?;
         let lan_ipv4 = resolve_lan_cidrs(&settings.lan_cidrs)?;
         let lan_ipv6 = resolve_lan_ipv6_cidrs(&settings.lan_ipv6_cidrs)?;
@@ -161,6 +273,7 @@ impl NetworkGuard {
             cnip,
             dns_bypass_gids,
             hints: hints.clone(),
+            web_port,
         };
         Ok(NftablesManager::new(settings).with_assets(&assets).dump())
     }

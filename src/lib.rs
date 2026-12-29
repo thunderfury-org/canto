@@ -8,5 +8,5 @@ pub mod supervisor;
 pub mod time;
 pub mod web;
 
-pub use config::Settings;
+pub use config::{GatewayConfig, Settings};
 pub use error::{CantoError, Result};

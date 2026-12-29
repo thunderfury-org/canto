@@ -24,9 +24,9 @@ pub use github::{
 };
 pub use ops::{
     SingBoxCheckReport, SingBoxInstallOutcome, SingBoxRollbackOutcome, StageOutcome, StagedSingBox,
-    bootstrap_if_missing, check_sing_box, install_offline, probe_version_label,
-    read_config_fingerprint, resolve_version_spec, rollback_offline, run_sing_box_check,
-    stage_release_binary, verify_staged_binary,
+    StandbyInstallRequest, bootstrap_if_missing, check_sing_box, install_offline, install_standby,
+    probe_version_label, read_config_fingerprint, resolve_version_spec, rollback_offline,
+    run_sing_box_check, stage_release_binary, verify_staged_binary,
 };
 pub use platform::{
     detect_asset_targets, expected_asset_name, resolve_display_target, targets_for_platform,

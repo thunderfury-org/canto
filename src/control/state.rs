@@ -6,12 +6,13 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 use crate::config::{
-    ConfigValidator, RefreshStatus, RuntimeConfigEngine, RuntimeNetworkHints, SourceFetcher,
-    SourceLocator, StartupLoadSource,
+    ConfigValidator, GatewayConfig, RefreshStatus, RuntimeConfigEngine, RuntimeNetworkHints,
+    SourceFetcher, SourceLocator, StartupLoadSource,
 };
+use crate::control::lifecycle::LifecycleOpGuard;
 use crate::control::protocol::{
-    CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, GatewayStatusSnapshot, RefreshTrigger,
-    RefreshTriggerResponse, SourceObservabilitySnapshot,
+    CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, GatewayLifecycleState,
+    GatewayStatusSnapshot, RefreshTrigger, RefreshTriggerResponse, SourceObservabilitySnapshot,
 };
 use crate::control::schedule::RefreshSchedule;
 use crate::control::singbox::{
@@ -44,6 +45,24 @@ pub type SourceInflightGuard = InflightGuard<RefreshTriggerResponse>;
 pub type CnIpInflightGuard = InflightGuard<CnIpRefreshTriggerResponse>;
 
 pub enum GatewayCommand {
+    StartGateway {
+        guard: LifecycleOpGuard,
+    },
+    StopGateway {
+        guard: LifecycleOpGuard,
+    },
+    RestartSingBox {
+        guard: LifecycleOpGuard,
+    },
+    ApplyGatewayConfig {
+        config: Box<GatewayConfig>,
+        guard: LifecycleOpGuard,
+    },
+    InstallStandbySingBox {
+        version: Option<String>,
+        force: bool,
+        guard: LifecycleOpGuard,
+    },
     RefreshSource {
         force: bool,
         guard: SourceInflightGuard,
@@ -111,13 +130,14 @@ impl RefreshSlotResponse for CnIpRefreshTriggerResponse {
 }
 
 pub struct ControlInner {
-    source_schedule: RefreshSchedule,
-    cn_ip_schedule: RefreshSchedule,
-    cn_ip_disabled_reason: Option<String>,
+    pub(crate) source_schedule: RefreshSchedule,
+    pub(crate) cn_ip_schedule: RefreshSchedule,
+    pub(crate) cn_ip_disabled_reason: Option<String>,
     pub(crate) snapshot: GatewayStatusSnapshot,
-    source_inflight: Option<InflightEntry<RefreshTriggerResponse>>,
-    cn_ip_inflight: Option<InflightEntry<CnIpRefreshTriggerResponse>>,
+    pub(crate) source_inflight: Option<InflightEntry<RefreshTriggerResponse>>,
+    pub(crate) cn_ip_inflight: Option<InflightEntry<CnIpRefreshTriggerResponse>>,
     pub(crate) sing_box_inflight: Option<u64>,
+    pub(crate) lifecycle_inflight: Option<u64>,
 }
 
 /// Completes or aborts a single in-flight refresh operation, ensuring every
@@ -324,6 +344,10 @@ impl GatewayControlHandle {
 
         let snapshot = GatewayStatusSnapshot {
             running: true,
+            lifecycle: GatewayLifecycleState::Running,
+            last_error: None,
+            network_capture_active: false,
+            clash_api_ui_url: None,
             gateway_pid: std::process::id(),
             started_at: now.clone(),
             sing_box_pid: None,
@@ -356,6 +380,7 @@ impl GatewayControlHandle {
                 source_inflight: None,
                 cn_ip_inflight: None,
                 sing_box_inflight: None,
+                lifecycle_inflight: None,
             })),
             cmd_tx,
             next_generation: Arc::new(AtomicU64::new(1)),
@@ -557,6 +582,18 @@ impl GatewayControlHandle {
         loop {
             let reg = {
                 let mut inner = lock_unpoisoned(&self.inner);
+                if inner.lifecycle_inflight.is_some() {
+                    return Err(CantoError::Conflict(
+                        "a gateway lifecycle operation is in progress; cannot start refresh"
+                            .to_string(),
+                    ));
+                }
+                if inner.snapshot.lifecycle != GatewayLifecycleState::Running {
+                    return Err(CantoError::Conflict(format!(
+                        "gateway is not running (state: {})",
+                        inner.snapshot.lifecycle.as_str()
+                    )));
+                }
                 if let Some(existing) = R::slot_ref(&inner) {
                     if !force || existing.force {
                         Registration::Join(existing.tx.subscribe())

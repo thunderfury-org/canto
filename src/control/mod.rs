@@ -1,12 +1,15 @@
+pub mod lifecycle;
 pub mod protocol;
 pub mod schedule;
 pub mod singbox;
 pub mod state;
 pub mod uds;
 
+pub use lifecycle::{InitialLifecycleConfig, LifecycleOpGuard, classify_config_change};
 pub use protocol::{
-    CONTROL_SOCKET_FILE, CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, ControlRequest,
-    ControlResponse, GatewayStatusSnapshot, RefreshTrigger, RefreshTriggerResponse, ScheduleMode,
+    CONTROL_SOCKET_FILE, CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, ConfigChangeTier,
+    ControlRequest, ControlResponse, GatewayActionResponse, GatewayLifecycleState,
+    GatewayStatusSnapshot, RefreshTrigger, RefreshTriggerResponse, ScheduleMode,
     SingBoxObservabilitySnapshot, SingBoxOperation, SingBoxUpdateResponse, SingBoxUpdateStatus,
     SourceObservabilitySnapshot, control_socket_path,
 };

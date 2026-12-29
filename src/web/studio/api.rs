@@ -85,11 +85,17 @@ where
 }
 
 pub async fn list_sources(State(state): State<WebState>) -> Response {
-    (StatusCode::OK, Json(state.sources.list().await)).into_response()
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
+    (StatusCode::OK, Json(studio.sources.list().await)).into_response()
 }
 
 pub async fn get_source(State(state): State<WebState>, Path(id): Path<String>) -> Response {
-    match state.sources.get(&id).await {
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
+    match studio.sources.get(&id).await {
         Some(source) => (StatusCode::OK, Json(source)).into_response(),
         None => json_error(StatusCode::NOT_FOUND, "source not found"),
     }
@@ -173,16 +179,19 @@ pub async fn create_source(
         }
     }
 
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
     if let Some(nodes) = req.nodes.filter(|nodes| !nodes.is_empty()) {
         match validate_and_normalize_nodes(nodes) {
             Ok(valid) => source.mark_active(valid),
             Err(err) => return json_error(StatusCode::BAD_REQUEST, &err),
         }
-    } else if let Err(err) = state.source_manager.ingest(&mut source).await {
+    } else if let Err(err) = studio.source_manager.ingest(&mut source).await {
         return json_error(StatusCode::BAD_REQUEST, &err);
     }
 
-    match state.sources.insert(source).await {
+    match studio.sources.insert(source).await {
         Ok(saved) => (StatusCode::CREATED, Json(saved)).into_response(),
         Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }
@@ -193,7 +202,10 @@ pub async fn update_source(
     Path(id): Path<String>,
     Json(req): Json<UpdateSourceRequest>,
 ) -> Response {
-    let Some(mut source) = state.sources.get(&id).await else {
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
+    let Some(mut source) = studio.sources.get(&id).await else {
         return json_error(StatusCode::NOT_FOUND, "source not found");
     };
 
@@ -296,8 +308,8 @@ pub async fn update_source(
                 }
                 let should_fetch = prev_kind != SourceKind::Subscription || source.url != prev_url;
                 if should_fetch {
-                    state.source_manager.clear_cooldown(&source.id);
-                    if let Err(err) = state.source_manager.ingest(&mut source).await {
+                    studio.source_manager.clear_cooldown(&source.id);
+                    if let Err(err) = studio.source_manager.ingest(&mut source).await {
                         return json_error(StatusCode::BAD_REQUEST, &err);
                     }
                 }
@@ -312,7 +324,7 @@ pub async fn update_source(
                             "manual source requires content or nodes",
                         );
                     }
-                    if let Err(err) = state.source_manager.ingest(&mut source).await {
+                    if let Err(err) = studio.source_manager.ingest(&mut source).await {
                         return json_error(StatusCode::BAD_REQUEST, &err);
                     }
                 } else if source.content.is_none() && source.nodes.is_empty() {
@@ -325,7 +337,7 @@ pub async fn update_source(
         }
     }
 
-    match state.sources.replace(source).await {
+    match studio.sources.replace(source).await {
         Ok(Some(saved)) => (StatusCode::OK, Json(saved)).into_response(),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "source not found"),
         Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
@@ -333,7 +345,10 @@ pub async fn update_source(
 }
 
 pub async fn delete_source(State(state): State<WebState>, Path(id): Path<String>) -> Response {
-    let empty_risk = state.profiles.check_source_removal(&id).await;
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
+    let empty_risk = studio.profiles.check_source_removal(&id).await;
     if !empty_risk.is_empty() {
         let names: Vec<String> = empty_risk
             .into_iter()
@@ -348,9 +363,9 @@ pub async fn delete_source(State(state): State<WebState>, Path(id): Path<String>
         );
     }
 
-    match state.sources.delete(&id).await {
+    match studio.sources.delete(&id).await {
         Ok(true) => {
-            if let Err(err) = state.profiles.unbind_source(&id).await {
+            if let Err(err) = studio.profiles.unbind_source(&id).await {
                 return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
             }
             StatusCode::NO_CONTENT.into_response()
@@ -361,7 +376,10 @@ pub async fn delete_source(State(state): State<WebState>, Path(id): Path<String>
 }
 
 pub async fn refresh_source(State(state): State<WebState>, Path(id): Path<String>) -> Response {
-    match state.source_manager.refresh(&id).await {
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
+    match studio.source_manager.refresh(&id).await {
         Ok(Some(saved)) => (StatusCode::OK, Json(saved)).into_response(),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "source not found"),
         Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
@@ -390,8 +408,11 @@ pub struct UpdateProfileRequest {
 }
 
 pub async fn list_profiles(State(state): State<WebState>) -> Response {
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
     let base = state.settings.resolve_public_url();
-    let profiles: Vec<Profile> = state
+    let profiles: Vec<Profile> = studio
         .profiles
         .list()
         .await
@@ -405,12 +426,15 @@ pub async fn create_profile(
     State(state): State<WebState>,
     Json(req): Json<CreateProfileRequest>,
 ) -> Response {
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
     let name = req.name.trim();
     if name.is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "name is required");
     }
     let source_ids = unique_ids(&req.source_ids);
-    if let Err(err) = state
+    if let Err(err) = studio
         .compiler
         .validate_refs(&req.template_id, &source_ids)
         .await
@@ -419,7 +443,7 @@ pub async fn create_profile(
         return json_error(status, &msg);
     }
 
-    let token = match state.compiler.allocate_unique_token().await {
+    let token = match studio.compiler.allocate_unique_token().await {
         Ok(token) => token,
         Err(err) => {
             let (status, msg) = compile_error_response(err);
@@ -438,7 +462,7 @@ pub async fn create_profile(
         public_url: None,
     };
 
-    match state.profiles.insert(profile).await {
+    match studio.profiles.insert(profile).await {
         Ok(saved) => (
             StatusCode::CREATED,
             Json(saved.with_public_url(&state.settings.resolve_public_url())),
@@ -453,7 +477,10 @@ pub async fn update_profile(
     Path(id): Path<String>,
     Json(req): Json<UpdateProfileRequest>,
 ) -> Response {
-    let Some(mut profile) = state.profiles.get(&id).await else {
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
+    let Some(mut profile) = studio.profiles.get(&id).await else {
         return json_error(StatusCode::NOT_FOUND, "profile not found");
     };
 
@@ -473,7 +500,7 @@ pub async fn update_profile(
     if let Some(source_ids) = req.source_ids {
         profile.source_ids = unique_ids(&source_ids);
     }
-    if let Err(err) = state
+    if let Err(err) = studio
         .compiler
         .validate_refs(&profile.template_id, &profile.source_ids)
         .await
@@ -482,7 +509,7 @@ pub async fn update_profile(
         return json_error(status, &msg);
     }
     if req.rotate_token {
-        match state.compiler.allocate_unique_token().await {
+        match studio.compiler.allocate_unique_token().await {
             Ok(token) => profile.token = token,
             Err(err) => {
                 let (status, msg) = compile_error_response(err);
@@ -492,7 +519,7 @@ pub async fn update_profile(
     }
     profile.updated_at = Some(now_rfc3339());
 
-    match state.profiles.replace(profile).await {
+    match studio.profiles.replace(profile).await {
         Ok(Some(saved)) => (
             StatusCode::OK,
             Json(saved.with_public_url(&state.settings.resolve_public_url())),
@@ -504,7 +531,10 @@ pub async fn update_profile(
 }
 
 pub async fn delete_profile(State(state): State<WebState>, Path(id): Path<String>) -> Response {
-    match state.profiles.delete(&id).await {
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
+    match studio.profiles.delete(&id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => json_error(StatusCode::NOT_FOUND, "profile not found"),
         Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
@@ -512,7 +542,10 @@ pub async fn delete_profile(State(state): State<WebState>, Path(id): Path<String
 }
 
 pub async fn get_profile(State(state): State<WebState>, Path(id): Path<String>) -> Response {
-    match state.profiles.get(&id).await {
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
+    match studio.profiles.get(&id).await {
         Some(profile) => (
             StatusCode::OK,
             Json(profile.with_public_url(&state.settings.resolve_public_url())),
@@ -526,10 +559,13 @@ pub async fn get_profile_compiled(
     State(state): State<WebState>,
     Path(id): Path<String>,
 ) -> Response {
-    let Some(profile) = state.profiles.get(&id).await else {
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
+    let Some(profile) = studio.profiles.get(&id).await else {
         return json_error(StatusCode::NOT_FOUND, "profile not found");
     };
-    match state.compiler.compile(&profile).await {
+    match studio.compiler.compile(&profile).await {
         Ok(compiled) => {
             let sing_box_check = run_sing_box_check(&compiled.raw_bytes).await;
             (
@@ -557,13 +593,16 @@ pub async fn get_subscription(
     Path(token): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if let Some(profile) = state.profiles.get_by_token(&token).await {
-        state
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
+    if let Some(profile) = studio.profiles.get_by_token(&token).await {
+        studio
             .source_manager
             .ensure_fresh_sources(&profile.source_ids, state.settings.source_refresh_ttl_secs)
             .await;
     }
-    match state.compiler.compile_by_token(&token).await {
+    match studio.compiler.compile_by_token(&token).await {
         Ok(compiled) => {
             if headers
                 .get(header::IF_NONE_MATCH)

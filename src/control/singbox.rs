@@ -279,6 +279,17 @@ impl GatewayControlHandle {
         oneshot::Receiver<Result<SingBoxUpdateResponse>>,
     )> {
         let mut inner = lock_unpoisoned(&self.inner);
+        if inner.lifecycle_inflight.is_some() {
+            return Err(CantoError::Conflict(format!(
+                "a gateway lifecycle operation is in progress; cannot start {label}"
+            )));
+        }
+        if inner.snapshot.lifecycle != crate::control::protocol::GatewayLifecycleState::Running {
+            return Err(CantoError::Conflict(format!(
+                "gateway is not running (state: {}); cannot start {label}",
+                inner.snapshot.lifecycle.as_str()
+            )));
+        }
         if inner.sing_box_inflight.is_some() {
             return Err(CantoError::Conflict(format!(
                 "another sing-box binary operation is already in progress; cannot start {label}"

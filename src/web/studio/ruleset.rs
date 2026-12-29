@@ -126,6 +126,9 @@ pub async fn inspect_release(
     State(state): State<WebState>,
     Json(req): Json<InspectReleaseRequest>,
 ) -> Response {
+    let Some(studio) = state.studio() else {
+        return json_error(StatusCode::NOT_FOUND, "Web Studio is disabled");
+    };
     let input = req.url.trim();
     if input.is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "url is required");
@@ -138,14 +141,14 @@ pub async fn inspect_release(
 
     match target {
         RulesetSourceTarget::Release { owner, repo, tag } => {
-            inspect_github_release(&state, owner, repo, tag).await
+            inspect_github_release(&studio.http, owner, repo, tag).await
         }
         RulesetSourceTarget::Branch {
             owner,
             repo,
             branch,
             path,
-        } => inspect_github_branch(&state, owner, repo, branch, path).await,
+        } => inspect_github_branch(&studio.http, owner, repo, branch, path).await,
     }
 }
 
@@ -185,7 +188,7 @@ async fn fetch_github_json(
 }
 
 async fn inspect_github_release(
-    state: &WebState,
+    http: &reqwest::Client,
     owner: String,
     repo: String,
     tag_opt: Option<String>,
@@ -195,8 +198,7 @@ async fn inspect_github_release(
         None => format!("https://api.github.com/repos/{owner}/{repo}/releases/latest"),
     };
 
-    let req = state
-        .http
+    let req = http
         .get(&gh_api_url)
         .header("User-Agent", "canto-web-studio")
         .header("Accept", "application/vnd.github.v3+json");
@@ -301,7 +303,7 @@ async fn inspect_github_release(
 }
 
 async fn inspect_github_branch(
-    state: &WebState,
+    http: &reqwest::Client,
     owner: String,
     repo: String,
     branch: String,
@@ -318,8 +320,7 @@ async fn inspect_github_branch(
     };
     let git_trees_url = format!("https://api.github.com/repos/{owner}/{repo}/git/trees/{tree_ref}");
 
-    let trees_req = state
-        .http
+    let trees_req = http
         .get(&git_trees_url)
         .header("User-Agent", "canto-web-studio")
         .header("Accept", "application/vnd.github.v3+json");
@@ -334,8 +335,7 @@ async fn inspect_github_branch(
                     "https://api.github.com/repos/{owner}/{repo}/contents/{clean_path}?ref={branch}"
                 )
             };
-            let contents_req = state
-                .http
+            let contents_req = http
                 .get(&fallback_contents_url)
                 .header("User-Agent", "canto-web-studio")
                 .header("Accept", "application/vnd.github.v3+json");
