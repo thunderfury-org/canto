@@ -154,6 +154,22 @@ pub struct ControlInner {
     pub(crate) lifecycle_inflight: Option<u64>,
 }
 
+impl ControlInner {
+    pub(crate) fn any_inflight(&self) -> bool {
+        self.lifecycle_inflight.is_some()
+            || self.sing_box_inflight.is_some()
+            || self.source_inflight.is_some()
+            || self.cn_ip_inflight.is_some()
+    }
+
+    pub(crate) fn release_lifecycle_slot(&mut self, generation: u64) {
+        if self.lifecycle_inflight == Some(generation) {
+            self.lifecycle_inflight = None;
+            self.lifecycle_free_notify.notify_waiters();
+        }
+    }
+}
+
 /// Completes or aborts a single in-flight refresh operation, ensuring every
 /// coalesced waiter is woken even if the supervisor exits or restarts fail.
 pub struct InflightGuard<R: RefreshSlotResponse = RefreshTriggerResponse> {

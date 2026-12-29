@@ -48,11 +48,7 @@ impl LifecycleOpGuard {
     }
 
     fn clear_inflight(&self) {
-        let mut inner = lock_unpoisoned(&self.inner);
-        if inner.lifecycle_inflight == Some(self.generation) {
-            inner.lifecycle_inflight = None;
-            inner.lifecycle_free_notify.notify_waiters();
-        }
+        lock_unpoisoned(&self.inner).release_lifecycle_slot(self.generation);
     }
 }
 
@@ -357,11 +353,7 @@ impl GatewayControlHandle {
         oneshot::Receiver<Result<GatewayActionResponse>>,
     )> {
         let mut inner = lock_unpoisoned(&self.inner);
-        if inner.lifecycle_inflight.is_some()
-            || inner.sing_box_inflight.is_some()
-            || inner.source_inflight.is_some()
-            || inner.cn_ip_inflight.is_some()
-        {
+        if inner.any_inflight() {
             return Err(CantoError::Conflict(format!(
                 "another gateway operation is already in progress; cannot start {label}"
             )));

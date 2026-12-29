@@ -259,23 +259,34 @@ export function formatCountdownCompact(targetTimestamp, nowMs = Date.now()) {
   return formatDurationCompact(remainingSecs);
 }
 
-export function summarizeRecoveryState(status, nowMs = Date.now()) {
+export function getRecoveryTiming(status) {
   const rec = status?.recovery || {};
   const mode = rec.mode === 'startup_delay' || rec.mode === 'backoff_retry' ? rec.mode : 'idle';
   const active = mode !== 'idle';
   return {
     mode,
     active,
-    isStartupDelay: mode === 'startup_delay',
-    isBackoffRetry: mode === 'backoff_retry',
+    pollIntervalMs: active ? 3000 : 10000,
+    clockIntervalMs: active ? 1000 : 15000,
+  };
+}
+
+export function summarizeRecoveryState(status, nowMs = Date.now()) {
+  const rec = status?.recovery || {};
+  const timing = getRecoveryTiming(status);
+  return {
+    mode: timing.mode,
+    active: timing.active,
+    isStartupDelay: timing.mode === 'startup_delay',
+    isBackoffRetry: timing.mode === 'backoff_retry',
     inFlight: Boolean(rec.inFlight),
     startupDelaySecs: Number(rec.startupDelaySecs) || 0,
     consecutiveFailures: Number(rec.consecutiveFailures) || 0,
     lastAttemptLabel: formatGatewayTimestamp(rec.lastAttemptAt),
     nextAttemptLabel: formatGatewayTimestamp(rec.nextAttemptAt),
-    countdownLabel: active ? formatCountdownCompact(rec.nextAttemptAt, nowMs) : '',
+    countdownLabel: timing.active ? formatCountdownCompact(rec.nextAttemptAt, nowMs) : '',
     triggerLabel: formatRecoveryTrigger(rec.lastTrigger),
-    pollIntervalMs: active ? 3000 : 10000,
-    clockIntervalMs: active ? 1000 : 15000,
+    pollIntervalMs: timing.pollIntervalMs,
+    clockIntervalMs: timing.clockIntervalMs,
   };
 }

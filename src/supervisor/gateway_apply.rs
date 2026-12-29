@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::process::Child;
 use tokio::select;
+use tokio::time::Instant;
 use tracing::warn;
 
 use crate::config::{
@@ -526,6 +527,7 @@ impl GatewayRuntime {
             .set_clash_api_ui_url(next.clash_api_ui_url.clone());
         self.handle
             .set_recovery_startup_delay_secs(next.startup_delay_secs);
+        self.handle.on_recovery_entered_running(Instant::now());
         self.handle.set_sing_box_pid(next_child.id());
         self.handle
             .set_lifecycle_state(GatewayLifecycleState::Running, None, next_apply_network);
@@ -636,11 +638,7 @@ impl GatewayRuntime {
         drop(state.network_guard);
         let msg =
             format!("config apply failed ({apply_err}) and rollback failed ({rollback_detail})");
-        if self.opts.web_gateway_mode {
-            self.enter_recoverable_error(msg.clone(), RecoveryTrigger::RuntimeFailure, false);
-        } else {
-            self.enter_error_state(msg.clone());
-        }
+        self.enter_error_for_mode(msg.clone(), RecoveryTrigger::RuntimeFailure);
         guard.complete(Err(CantoError::Process(msg)));
         RuntimePhase::Standby
     }

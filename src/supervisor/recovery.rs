@@ -67,6 +67,28 @@ where
 }
 
 impl GatewayRuntime {
+    pub(super) fn enter_uninitialized_state(&mut self) {
+        self.active_config = None;
+        self.publish_standby_observability(None);
+        self.handle.cancel_recovery();
+        self.handle.set_sing_box_pid(None);
+        self.handle
+            .set_lifecycle_state(GatewayLifecycleState::Uninitialized, None, false);
+    }
+
+    pub(super) fn cancel_and_enter_error_state(&mut self, reason: String) {
+        self.handle.cancel_recovery();
+        self.enter_error_state(reason);
+    }
+
+    pub(super) fn enter_error_for_mode(&self, reason: String, trigger: RecoveryTrigger) {
+        if self.opts.web_gateway_mode {
+            self.enter_recoverable_error(reason, trigger, false);
+        } else {
+            self.enter_error_state(reason);
+        }
+    }
+
     pub(super) fn enter_error_state(&self, reason: String) {
         let net = self
             .active_config
@@ -126,12 +148,7 @@ impl GatewayRuntime {
                     return RuntimePhase::Shutdown(Err(err));
                 }
                 warn!("{err}");
-                self.active_config = None;
-                self.publish_standby_observability(None);
-                self.handle.cancel_recovery();
-                self.handle.set_sing_box_pid(None);
-                self.handle
-                    .set_lifecycle_state(GatewayLifecycleState::Uninitialized, None, false);
+                self.enter_uninitialized_state();
                 return RuntimePhase::Standby;
             }
             Err(err) => {
@@ -140,9 +157,7 @@ impl GatewayRuntime {
                 }
                 warn!("Gateway config became invalid; stopping automatic recovery: {err}");
                 self.active_config = None;
-                self.publish_standby_observability(None);
-                self.handle.cancel_recovery();
-                self.enter_error_state(err.to_string());
+                self.cancel_and_enter_error_state(err.to_string());
                 return RuntimePhase::Standby;
             }
         };
@@ -170,9 +185,7 @@ impl GatewayRuntime {
             }
             warn!("gateway.json failed validate_for_start(); stopping automatic recovery: {err}");
             self.active_config = Some(cfg.clone());
-            self.publish_standby_observability(Some(&cfg));
-            self.handle.cancel_recovery();
-            self.enter_error_state(err.to_string());
+            self.cancel_and_enter_error_state(err.to_string());
             return RuntimePhase::Standby;
         }
 
@@ -246,6 +259,29 @@ impl GatewayRuntime {
             }
         }
 
+        let binary_paths_probe = binary_paths.clone();
+        let config_path_probe = config.singbox.config_path.clone();
+        let work_dir_probe = self.opts.work_dir.clone();
+        let log_buf_probe = self.handle.log_buffer();
+        let Some(probe_res) = wait_or_shutdown(
+            tokio::task::spawn_blocking(move || {
+                let sup = ProcessSupervisor::new(
+                    binary_paths_probe.configured().to_path_buf(),
+                    config_path_probe,
+                    work_dir_probe,
+                )
+                .with_log_buffer(log_buf_probe);
+                sup.verify_binary()
+            }),
+            #[cfg(unix)]
+            sigterm,
+        )
+        .await
+        else {
+            return Ok(StartAttemptOutcome::Shutdown);
+        };
+        let probe = probe_res
+            .map_err(|e| CantoError::Process(format!("binary probe task panicked: {e}")))??;
         let supervisor = ProcessSupervisor::new(
             config.singbox.binary.clone(),
             config.singbox.config_path.clone(),
@@ -253,7 +289,6 @@ impl GatewayRuntime {
         )
         .with_health_window(self.opts.binary_switch_health_window)
         .with_log_buffer(self.handle.log_buffer());
-        let probe = supervisor.verify_binary()?;
         let installed_ver = Some(probe_version_label(&probe));
 
         let config_engine = RuntimeConfigEngine::from_gateway_config(&self.opts.work_dir, &config)?;
@@ -402,13 +437,9 @@ impl GatewayRuntime {
                 guard.complete(Ok(self.action_response(msg, false, false, None)));
             }
             Ok(None) => {
-                self.active_config = None;
-                self.publish_standby_observability(None);
-                let cancelled = self.handle.cancel_recovery();
-                self.handle.set_sing_box_pid(None);
-                self.handle
-                    .set_lifecycle_state(GatewayLifecycleState::Uninitialized, None, false);
-                let msg = if cancelled {
+                let was_active = self.handle.recovery_mode() != RecoveryMode::Idle;
+                self.enter_uninitialized_state();
+                let msg = if was_active {
                     "Gateway config missing; cancelled automatic recovery".to_string()
                 } else {
                     "Gateway is not initialized".to_string()
@@ -417,9 +448,7 @@ impl GatewayRuntime {
             }
             Err(err) => {
                 self.active_config = None;
-                self.publish_standby_observability(None);
-                self.handle.cancel_recovery();
-                self.enter_error_state(err.to_string());
+                self.cancel_and_enter_error_state(err.to_string());
                 guard.complete(Err(err));
             }
         }
@@ -434,12 +463,7 @@ impl GatewayRuntime {
         let cfg = match load_gateway_config(&self.opts.work_dir) {
             Ok(Some(c)) => c,
             Ok(None) => {
-                self.active_config = None;
-                self.publish_standby_observability(None);
-                self.handle.cancel_recovery();
-                self.handle.set_sing_box_pid(None);
-                self.handle
-                    .set_lifecycle_state(GatewayLifecycleState::Uninitialized, None, false);
+                self.enter_uninitialized_state();
                 guard.complete(Err(CantoError::Config(
                     "gateway.json not found; save gateway configuration before starting"
                         .to_string(),
@@ -448,9 +472,7 @@ impl GatewayRuntime {
             }
             Err(err) => {
                 self.active_config = None;
-                self.publish_standby_observability(None);
-                self.handle.cancel_recovery();
-                self.enter_error_state(err.to_string());
+                self.cancel_and_enter_error_state(err.to_string());
                 guard.complete(Err(err));
                 return RuntimePhase::Standby;
             }
@@ -462,9 +484,7 @@ impl GatewayRuntime {
 
         if let Err(err) = cfg.validate_for_start() {
             self.active_config = Some(cfg);
-            self.publish_standby_observability(self.active_config.as_ref());
-            self.handle.cancel_recovery();
-            self.enter_error_state(err.to_string());
+            self.cancel_and_enter_error_state(err.to_string());
             guard.complete(Err(err));
             return RuntimePhase::Standby;
         }

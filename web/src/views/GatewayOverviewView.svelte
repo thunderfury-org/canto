@@ -6,6 +6,7 @@
     formatGatewayTimestamp,
     formatGatewayUptime,
     getLifecycleBadge,
+    getRecoveryTiming,
     summarizeRecoveryState,
   } from '../data/gatewayView.js';
   import GatewayDiagnosticsPanel from '../components/GatewayDiagnosticsPanel.svelte';
@@ -45,10 +46,10 @@
   let status = $derived(gatewayStore.gatewayStatus);
   let lifecycle = $derived(status?.lifecycle || 'uninitialized');
   let badge = $derived(getLifecycleBadge(lifecycle));
-  let recoveryMode = $derived(status?.recovery?.mode || 'idle');
+  let recoveryTiming = $derived(getRecoveryTiming(status));
   let recovery = $derived(summarizeRecoveryState(status, nowMs));
-  let recoveryPollMs = $derived(recoveryMode !== 'idle' ? 3000 : 10000);
-  let clockTickMs = $derived(recoveryMode !== 'idle' ? 1000 : 15000);
+  let recoveryPollMs = $derived(recoveryTiming.pollIntervalMs);
+  let clockTickMs = $derived(recoveryTiming.clockIntervalMs);
   let isBusy = $derived(Boolean(gatewayStore.actionBusy));
   let showSkeleton = $derived(
     gatewayStore.gatewayStatusLoading && !status && !gatewayStore.gatewayStatusError,
@@ -344,9 +345,9 @@
         </div>
       {:else if lifecycle === 'stopped' && recovery.isStartupDelay}
         <div
-          class="rounded-md border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900 flex items-start gap-2"
+          class="rounded-md border border-brand-200 bg-brand-50 px-3.5 py-2.5 text-xs text-slate-900 flex items-start gap-2"
         >
-          <Clock size={15} class="text-sky-600 shrink-0 mt-0.5" aria-hidden="true" />
+          <Clock size={15} class="text-brand-600 shrink-0 mt-0.5" aria-hidden="true" />
           <div class="space-y-0.5 leading-relaxed min-w-0">
             <div class="font-medium">
               {#if recovery.inFlight}
@@ -362,10 +363,21 @@
                   （剩余 <span class="font-mono tabular-nums">{recovery.countdownLabel}</span>）
                 {/if}
               </div>
-              <div class="text-sky-800">
+              <div class="text-slate-700">
                 可点击「立即启动」跳过等待，或点击「停止网关」取消本次自动启动。
               </div>
             {/if}
+          </div>
+        </div>
+      {:else if lifecycle === 'running' && recovery.active && recovery.inFlight}
+        <div
+          class="rounded-md border border-brand-200 bg-brand-50 px-3.5 py-2.5 text-xs text-slate-900 flex items-start gap-2"
+        >
+          <Clock size={15} class="text-brand-600 shrink-0 mt-0.5" aria-hidden="true" />
+          <div class="leading-relaxed">
+            {recovery.isStartupDelay
+              ? '冷启动拉起中，正在通过健康观察窗口校验…'
+              : '自动重试拉起中，正在通过健康观察窗口校验…'}
           </div>
         </div>
       {:else if lifecycle === 'error' && (status.lastError || recovery.isBackoffRetry)}

@@ -601,15 +601,14 @@ impl GatewayRuntime {
                 drop(state.network_guard);
                 state.config.enabled = false;
                 self.handle.set_sing_box_pid(None);
-                self.handle.cancel_recovery();
-                self.publish_standby_observability(Some(&state.config));
+                self.active_config = Some(state.config.clone());
                 if let Err(err) = save_gateway_config(&self.opts.work_dir, &state.config) {
-                    self.active_config = Some(state.config);
-                    self.enter_error_state(err.to_string());
+                    self.cancel_and_enter_error_state(err.to_string());
                     guard.complete(Err(err));
                     return RuntimePhase::Standby;
                 }
-                self.active_config = Some(state.config);
+                self.handle.cancel_recovery();
+                self.publish_standby_observability(Some(&state.config));
                 self.handle
                     .set_lifecycle_state(GatewayLifecycleState::Stopped, None, false);
                 guard.complete(Ok(self.action_response(
@@ -631,21 +630,17 @@ impl GatewayRuntime {
                             ProcessSupervisor::terminate_child(&mut next_child).await;
                             cleanup_running_tasks(&mut state).await;
                             drop(state.network_guard);
-                            if self.opts.web_gateway_mode {
-                                self.enter_recoverable_error(
-                                    err.to_string(),
-                                    RecoveryTrigger::RuntimeFailure,
-                                    false,
-                                );
-                            } else {
-                                self.enter_error_state(err.to_string());
-                            }
+                            self.enter_error_for_mode(
+                                err.to_string(),
+                                RecoveryTrigger::RuntimeFailure,
+                            );
                             guard.complete(Err(err));
                             return RuntimePhase::Standby;
                         }
                         let pid = next_child.id();
                         state.child = next_child;
                         self.handle.set_sing_box_pid(pid);
+                        self.handle.on_recovery_entered_running(Instant::now());
                         self.handle
                             .log_event("info", "sing-box restarted (nftables preserved)");
                         guard.complete(Ok(self.action_response(
@@ -659,15 +654,7 @@ impl GatewayRuntime {
                     Err(err) => {
                         cleanup_running_tasks(&mut state).await;
                         drop(state.network_guard);
-                        if self.opts.web_gateway_mode {
-                            self.enter_recoverable_error(
-                                err.to_string(),
-                                RecoveryTrigger::RuntimeFailure,
-                                false,
-                            );
-                        } else {
-                            self.enter_error_state(err.to_string());
-                        }
+                        self.enter_error_for_mode(err.to_string(), RecoveryTrigger::RuntimeFailure);
                         guard.complete(Err(err));
                         RuntimePhase::Standby
                     }
@@ -807,6 +794,7 @@ impl GatewayRuntime {
                 let pid = child.id();
                 state.child = child;
                 self.handle.set_sing_box_pid(pid);
+                self.handle.on_recovery_entered_running(Instant::now());
                 if let Some(pending) = state.pending_refresh_reply.take() {
                     pending.resolve(true, pid);
                 }
@@ -851,6 +839,7 @@ impl GatewayRuntime {
         match outcome {
             Ok(SwitchOutcome::Continue(next_child)) => {
                 state.child = next_child;
+                self.handle.on_recovery_entered_running(Instant::now());
                 RuntimePhase::Running(Box::new(state))
             }
             Ok(SwitchOutcome::Shutdown) => {

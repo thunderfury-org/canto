@@ -213,20 +213,10 @@ pub struct AutoRecoveryGuard {
 impl Drop for AutoRecoveryGuard {
     fn drop(&mut self) {
         let mut inner = lock_unpoisoned(&self.inner);
-        if inner.lifecycle_inflight == Some(self.generation) {
-            inner.lifecycle_inflight = None;
-            inner.lifecycle_free_notify.notify_waiters();
-        }
+        inner.release_lifecycle_slot(self.generation);
         inner.recovery.set_in_flight(false);
         inner.snapshot.recovery = inner.recovery.snapshot();
     }
-}
-
-fn any_inflight(inner: &ControlInner) -> bool {
-    inner.lifecycle_inflight.is_some()
-        || inner.sing_box_inflight.is_some()
-        || inner.source_inflight.is_some()
-        || inner.cn_ip_inflight.is_some()
 }
 
 impl GatewayControlHandle {
@@ -256,7 +246,7 @@ impl GatewayControlHandle {
         trigger: Option<RecoveryTrigger>,
     ) -> Option<AutoRecoveryGuard> {
         let mut inner = lock_unpoisoned(&self.inner);
-        if any_inflight(&inner) {
+        if inner.any_inflight() {
             return None;
         }
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
@@ -276,7 +266,7 @@ impl GatewayControlHandle {
         let Some(deadline) = inner.recovery.next_deadline() else {
             return (None, false);
         };
-        if any_inflight(&inner) {
+        if inner.any_inflight() {
             (None, true)
         } else {
             (Some(deadline), false)

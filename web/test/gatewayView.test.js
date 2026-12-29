@@ -17,6 +17,7 @@ import {
   isExternalHttpUrl,
   formatRecoveryTrigger,
   formatCountdownCompact,
+  getRecoveryTiming,
   summarizeRecoveryState,
 } from '../src/data/gatewayView.js';
 
@@ -245,6 +246,18 @@ test('formatRecoveryTrigger, formatCountdownCompact, and summarizeRecoveryState 
   assert.equal(idle.countdownLabel, '');
   assert.equal(idle.pollIntervalMs, 10000);
   assert.equal(idle.clockIntervalMs, 15000);
+  assert.deepEqual(getRecoveryTiming({ recovery: { mode: 'unknown_mode' } }), {
+    mode: 'idle',
+    active: false,
+    pollIntervalMs: 10000,
+    clockIntervalMs: 15000,
+  });
+  assert.deepEqual(getRecoveryTiming({ recovery: { mode: 'backoff_retry' } }), {
+    mode: 'backoff_retry',
+    active: true,
+    pollIntervalMs: 3000,
+    clockIntervalMs: 1000,
+  });
 
   const delay = summarizeRecoveryState(
     {

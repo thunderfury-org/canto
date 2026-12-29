@@ -98,11 +98,11 @@ async fn test_runtime_crash_exit0_stability_escalation_and_reset() {
 
     let mut opts = fast_opts(&dir, true);
     opts.recovery_backoff_steps = vec![
-        Duration::from_millis(250),
         Duration::from_millis(350),
         Duration::from_millis(500),
+        Duration::from_millis(700),
     ];
-    opts.recovery_stability_window = Duration::from_millis(700);
+    opts.recovery_stability_window = Duration::from_millis(1200);
     let (runtime, client, ctrl_tx, ctrl_task) = spawn_control_server(&dir, opts).await;
 
     let body = async {
@@ -644,7 +644,7 @@ async fn test_manual_controls_standby_install_conflict_and_tier0_delay_update() 
     save_gateway_config(&dir, &cfg).unwrap();
 
     let mut opts = fast_opts(&dir, true);
-    opts.recovery_backoff_steps = vec![Duration::from_millis(600), Duration::from_millis(800)];
+    opts.recovery_backoff_steps = vec![Duration::from_millis(900), Duration::from_millis(1200)];
     let (runtime, client, ctrl_tx, ctrl_task) = spawn_control_server(&dir, opts).await;
 
     let body = async {
@@ -685,13 +685,6 @@ async fn test_manual_controls_standby_install_conflict_and_tier0_delay_update() 
             client.status().await.unwrap().recovery.startup_delay_secs,
             25
         );
-
-        // Test Conflict while auto-recovery holds lifecycle_inflight during slow check/health window.
-        let slow_bin = dir.join("slow-sing-box");
-        write_binary(&slow_bin, &script_slow_check("1.14.9", "0.6"));
-        let mut slow_cfg = load_gateway_config(&dir).unwrap().unwrap();
-        slow_cfg.singbox.binary = slow_bin;
-        save_gateway_config(&dir, &slow_cfg).unwrap();
         let _ = client.stop_gateway().await.unwrap();
         assert!(!load_gateway_config(&dir).unwrap().unwrap().enabled);
     };
