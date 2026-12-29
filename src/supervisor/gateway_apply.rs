@@ -25,6 +25,20 @@ use crate::supervisor::gateway_loop::{
 use crate::supervisor::process::ProcessSupervisor;
 
 impl GatewayRuntime {
+    pub(super) fn publish_standby_observability(&self, config: Option<&GatewayConfig>) {
+        let (locator, source_interval, cn_ip, sing_box, ui_url) =
+            build_initial_status_parts(&self.opts.work_dir, config);
+        self.handle.reconfigure_source_observability(
+            &locator,
+            source_interval,
+            StartupLoadSource::File,
+            None,
+        );
+        self.handle.reconfigure_cn_ip_observability(cn_ip);
+        self.handle.replace_sing_box_observability(sing_box);
+        self.handle.set_clash_api_ui_url(ui_url);
+    }
+
     pub(super) async fn handle_apply_config_standby(
         &mut self,
         mut next: GatewayConfig,
@@ -59,17 +73,7 @@ impl GatewayRuntime {
             return;
         }
 
-        let (locator, source_interval, cn_ip, sing_box, ui_url) =
-            build_initial_status_parts(&self.opts.work_dir, Some(&next));
-        self.handle.reconfigure_source_observability(
-            &locator,
-            source_interval,
-            StartupLoadSource::File,
-            None,
-        );
-        self.handle.reconfigure_cn_ip_observability(cn_ip);
-        self.handle.replace_sing_box_observability(sing_box);
-        self.handle.set_clash_api_ui_url(ui_url);
+        self.publish_standby_observability(Some(&next));
         self.handle
             .set_lifecycle_state(GatewayLifecycleState::Stopped, None, false);
         self.active_config = Some(next);

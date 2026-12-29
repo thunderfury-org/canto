@@ -425,13 +425,6 @@ impl GatewayRuntime {
             None
         };
 
-        let mut child = supervisor.spawn_child().await?;
-        if let Err(err) = wait_health_window(&mut child, self.opts.start_health_window).await {
-            ProcessSupervisor::terminate_child(&mut child).await;
-            drop(network_guard);
-            return Err(err);
-        }
-
         let cnip_enabled = apply_network && config.network.bypass_cn;
         let resolved_cn_ip_urls = if cnip_enabled {
             resolve_cn_ip_urls(&config.network.cn_ip_urls)?
@@ -458,6 +451,7 @@ impl GatewayRuntime {
             installed_ver,
         );
 
+        let mut child = supervisor.spawn_child().await?;
         self.handle.reconfigure_source_observability(
             config_engine.locator(),
             source_interval,
@@ -471,6 +465,19 @@ impl GatewayRuntime {
         self.handle.set_sing_box_pid(child.id());
         self.handle
             .set_lifecycle_state(GatewayLifecycleState::Running, None, apply_network);
+
+        if let Err(err) = wait_health_window(&mut child, self.opts.start_health_window).await {
+            ProcessSupervisor::terminate_child(&mut child).await;
+            drop(network_guard);
+            self.publish_standby_observability(Some(&config));
+            self.handle.set_sing_box_pid(None);
+            self.handle.set_lifecycle_state(
+                GatewayLifecycleState::Error,
+                Some(err.to_string()),
+                false,
+            );
+            return Err(err);
+        }
 
         let (staging_shutdown_tx, staging_shutdown_rx) = watch::channel(false);
         Ok(RunningState {

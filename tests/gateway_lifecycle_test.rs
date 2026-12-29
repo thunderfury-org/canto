@@ -76,6 +76,19 @@ esac
     )
 }
 
+fn script_crash_after_delay(ver: &str, delay_secs: &str) -> String {
+    format!(
+        r#"#!/bin/sh
+case "$1" in
+  version) echo "sing-box version {ver}"; exit 0 ;;
+  check) exit 0 ;;
+  run) sleep {delay_secs}; exit 42 ;;
+  *) exit 0 ;;
+esac
+"#
+    )
+}
+
 fn write_binary(path: &Path, content: &str) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).unwrap();
@@ -427,6 +440,136 @@ async fn test_boot_error_with_missing_binary_stays_online_and_conflict_guard() {
             client.update_sing_box(None, false).await,
             Err(CantoError::Conflict(_))
         ));
+    };
+
+    tokio::select! {
+        _ = test_body => {}
+        res = runtime.run() => {
+            panic!("runtime exited unexpectedly: {res:?}");
+        }
+    }
+
+    let _ = ctrl_tx.send(());
+    let _ = ctrl_task.await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_start_publishes_observability_before_health_window_and_resets_on_failure() {
+    let dir = temp_dir("health_window_publish");
+    let source_ok = dir.join("source-ok.json");
+    let healthy_bin = dir.join("healthy-sing-box");
+    let delayed_crash_bin = dir.join("delayed-crash-sing-box");
+    write_minimal_source(&source_ok, "OK");
+    write_binary(&healthy_bin, &script_healthy("1.14.9"));
+    write_binary(
+        &delayed_crash_bin,
+        &script_crash_after_delay("1.14.9", "0.4"),
+    );
+
+    let configured_urls = vec!["https://example.invalid/cn.txt".to_string()];
+    let mut initial_cfg = GatewayConfig::default_for_work_dir(&dir);
+    initial_cfg.enabled = false;
+    initial_cfg.singbox.binary = delayed_crash_bin.clone();
+    initial_cfg.singbox.source = source_ok.to_string_lossy().to_string();
+    initial_cfg.network.bypass_cn = true;
+    save_gateway_config(&dir, &initial_cfg).unwrap();
+
+    let sock = control_socket_path(&dir);
+    let bound = BoundControlSocket::bind(sock.clone()).await.unwrap();
+    let mut opts = GatewayRuntimeOptions::new(dir.clone(), true, true);
+    opts.start_health_window = Duration::from_secs(2);
+
+    let (runtime, handle) = GatewayRuntime::init(opts).unwrap();
+    let server = bound.into_server(handle.clone());
+    let (ctrl_tx, ctrl_rx) = oneshot::channel::<()>();
+    let ctrl_task = tokio::spawn(async move {
+        server
+            .run_with_signal(async {
+                let _ = ctrl_rx.await;
+            })
+            .await
+    });
+    let client = ControlClient::new(sock);
+
+    let test_body = async {
+        // Update gateway.json directly so standby observability still holds stale empty cn_ip_urls.
+        let mut crash_cfg = initial_cfg.clone();
+        crash_cfg.network.cn_ip_urls = configured_urls.clone();
+        save_gateway_config(&dir, &crash_cfg).unwrap();
+
+        let start_client = client.clone();
+        let start_task = tokio::spawn(async move { start_client.start_gateway().await });
+
+        let mut observed_live = false;
+        for _ in 0..40 {
+            let st = client.status().await.unwrap();
+            if st.sing_box_pid.is_some() {
+                assert_eq!(st.lifecycle, GatewayLifecycleState::Running);
+                assert!(st.running);
+                assert_eq!(st.cn_ip.configured_sources, configured_urls);
+                assert_eq!(
+                    st.cn_ip.last_reason.as_deref(),
+                    Some("network capture disabled (--no-network)")
+                );
+                assert!(!start_task.is_finished());
+                observed_live = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            observed_live,
+            "expected Running status and cn_ip snapshot before health window completed"
+        );
+
+        let err = start_task.await.unwrap().unwrap_err();
+        assert!(err.to_string().contains("health window"), "{err}");
+
+        let failed_st = client.status().await.unwrap();
+        assert_eq!(failed_st.lifecycle, GatewayLifecycleState::Error);
+        assert!(!failed_st.running);
+        assert!(failed_st.last_error.is_some());
+        assert_eq!(failed_st.sing_box_pid, None);
+        assert!(!failed_st.network_capture_active);
+        assert_eq!(
+            failed_st.cn_ip.last_reason.as_deref(),
+            Some("gateway is not running")
+        );
+        assert!(!load_gateway_config(&dir).unwrap().unwrap().enabled);
+
+        // Now start with a healthy binary and verify live status during and after the health window.
+        let mut ok_cfg = crash_cfg;
+        ok_cfg.singbox.binary = healthy_bin;
+        save_gateway_config(&dir, &ok_cfg).unwrap();
+
+        let start_client = client.clone();
+        let start_task = tokio::spawn(async move { start_client.start_gateway().await });
+
+        let mut live_pid = None;
+        for _ in 0..40 {
+            let st = client.status().await.unwrap();
+            if let Some(pid) = st.sing_box_pid {
+                assert_eq!(st.lifecycle, GatewayLifecycleState::Running);
+                assert!(st.running);
+                assert_eq!(st.cn_ip.configured_sources, configured_urls);
+                assert_eq!(
+                    st.cn_ip.last_reason.as_deref(),
+                    Some("network capture disabled (--no-network)")
+                );
+                live_pid = Some(pid);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let live_pid = live_pid.expect("expected live sing_box_pid during health window");
+
+        let ok_res = start_task.await.unwrap().unwrap();
+        assert_eq!(ok_res.lifecycle, GatewayLifecycleState::Running);
+        assert_eq!(ok_res.sing_box_pid, Some(live_pid));
+        assert!(load_gateway_config(&dir).unwrap().unwrap().enabled);
+
+        let _ = client.stop_gateway().await.unwrap();
     };
 
     tokio::select! {
