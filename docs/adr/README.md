@@ -20,6 +20,7 @@
 - [0028](0028-cn-ip-list-refresh-and-source-governance.md)：大陆 IP 列表多源回退、CIDR 规范化合并、条件刷新与控制面观测契约
 - [0029](0029-sing-box-binary-download-verification-and-safe-update.md)：sing-box 二进制下载、强制 SHA256 校验、安全更新与自动回滚契约
 - [0030](0030-gateway-console-and-managed-config.md)：网关控制台、引导配置与网关配置彻底分离、四态生命周期、私网首次设密与安全边界（Epic `#90`：`#94`–`#97`）
+- [0031](0031-gateway-auto-recovery-and-startup-delay.md)：网关控制台模式自动退避恢复、冷启动延迟与运行态观测契约（`#101`）
 
 ## Web Studio 架构、持久化与编译契约
 

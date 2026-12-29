@@ -714,6 +714,193 @@ describe('GatewayOverviewView', () => {
     expect(versionInput).toHaveValue('1.14.2');
     expect(gatewayStore.actionError).toContain('rolled back');
   });
+
+  test('renders startup_delay banner, countdown, immediate start and stop confirmation', async () => {
+    const calls = [];
+    const nextAttemptAt = new Date(Date.now() + 25000).toISOString();
+    mountOverview(
+      vi.fn(async (url, init) => {
+        const method = init?.method || 'GET';
+        calls.push(`${method} ${url}`);
+        if (url === '/api/gateway/start') {
+          return jsonResponse({
+            lifecycle: 'running',
+            message: 'Gateway started',
+            singBoxPid: 2345,
+            networkCaptureActive: true,
+            restartedSingBox: true,
+          });
+        }
+        if (url === '/api/gateway/stop') {
+          return jsonResponse({
+            lifecycle: 'stopped',
+            message: 'Gateway stopped (cancelled automatic recovery)',
+            networkCaptureActive: false,
+            restartedSingBox: false,
+          });
+        }
+        return jsonResponse(
+          makeGatewayStatus({
+            lifecycle: 'stopped',
+            singBoxPid: undefined,
+            networkCaptureActive: false,
+            recovery: {
+              mode: 'startup_delay',
+              startupDelaySecs: 30,
+              inFlight: false,
+              consecutiveFailures: 0,
+              nextAttemptAt,
+              lastTrigger: 'startup_delay',
+            },
+          }),
+        );
+      }),
+    );
+
+    expect(await screen.findByText(/冷启动延迟等待中（30s）/)).toBeInTheDocument();
+    expect(screen.getByText(/剩余/)).toBeInTheDocument();
+    const startBtn = screen.getByRole('button', { name: /立即启动/ });
+    const stopBtn = screen.getByRole('button', { name: /停止网关/ });
+    expect(startBtn).toHaveClass('btn-primary');
+    expect(stopBtn).toHaveClass('btn-danger');
+
+    await fireEvent.click(startBtn);
+    await waitFor(() => expect(calls).toContain('POST /api/gateway/start'));
+
+    await fireEvent.click(screen.getByRole('button', { name: /停止网关/ }));
+    expect(
+      await screen.findByRole('heading', { name: '取消冷启动延迟并停止网关' }),
+    ).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: '确认停止' }));
+    await waitFor(() => expect(calls).toContain('POST /api/gateway/stop'));
+  });
+
+  test('renders backoff_retry failure banner, inFlight state, retry and stop confirmation', async () => {
+    const calls = [];
+    let inFlight = false;
+    mountOverview(
+      vi.fn(async (url, init) => {
+        const method = init?.method || 'GET';
+        calls.push(`${method} ${url}`);
+        if (url === '/api/gateway/stop') {
+          return jsonResponse({
+            lifecycle: 'stopped',
+            message: 'Gateway stopped (cancelled automatic recovery)',
+            networkCaptureActive: false,
+            restartedSingBox: false,
+          });
+        }
+        return jsonResponse(
+          makeGatewayStatus({
+            lifecycle: 'error',
+            lastError: 'dial tcp timeout',
+            singBoxPid: undefined,
+            networkCaptureActive: false,
+            recovery: {
+              mode: 'backoff_retry',
+              startupDelaySecs: 10,
+              inFlight,
+              consecutiveFailures: 3,
+              lastAttemptAt: new Date(Date.now() - 10000).toISOString(),
+              nextAttemptAt: new Date(Date.now() + 20000).toISOString(),
+              lastTrigger: 'boot_failure',
+            },
+          }),
+        );
+      }),
+    );
+
+    expect(await screen.findByText(/自动退避恢复中/)).toBeInTheDocument();
+    expect(screen.getByText(/冷启动失败/)).toBeInTheDocument();
+    expect(screen.getByText(/倒计时/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /重试启动/ })).toHaveClass('btn-primary');
+    expect(screen.getByRole('button', { name: /停止网关/ })).toHaveClass('btn-danger');
+
+    // inFlight message renders when an automatic retry attempt is active
+    inFlight = true;
+    await fireEvent.click(screen.getByRole('button', { name: /刷新状态/ }));
+    expect(await screen.findByText(/正在自动重试拉起 sing-box/)).toBeInTheDocument();
+
+    // Stop cancels unattended retries through Confirm Modal
+    await fireEvent.click(screen.getByRole('button', { name: /停止网关/ }));
+    expect(
+      await screen.findByRole('heading', { name: '停止自动恢复并停止网关' }),
+    ).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: '确认停止' }));
+    await waitFor(() => expect(calls).toContain('POST /api/gateway/stop'));
+  });
+
+  test('tightens polling to 3s and countdown clock to 1s while recovery is active and restores 10s when idle', async () => {
+    vi.useFakeTimers();
+    try {
+      const baseMs = Date.parse('2026-12-29T12:00:00Z');
+      vi.setSystemTime(baseMs);
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+
+      let statusCalls = 0;
+      let mode = 'backoff_retry';
+      mountOverview(
+        vi.fn(async (url) => {
+          if (url === '/api/gateway/status') {
+            statusCalls += 1;
+            return jsonResponse(
+              mode === 'backoff_retry'
+                ? makeGatewayStatus({
+                    lifecycle: 'error',
+                    lastError: 'boot fail',
+                    singBoxPid: undefined,
+                    networkCaptureActive: false,
+                    recovery: {
+                      mode: 'backoff_retry',
+                      startupDelaySecs: 0,
+                      inFlight: false,
+                      consecutiveFailures: 2,
+                      lastAttemptAt: '2026-12-29T11:59:55Z',
+                      nextAttemptAt: '2026-12-29T12:00:15Z',
+                      lastTrigger: 'boot_failure',
+                    },
+                  })
+                : makeGatewayStatus({
+                    lifecycle: 'running',
+                    recovery: {
+                      mode: 'idle',
+                      startupDelaySecs: 0,
+                      inFlight: false,
+                      consecutiveFailures: 0,
+                    },
+                  }),
+            );
+          }
+          return jsonResponse({}, 404);
+        }),
+      );
+
+      await vi.waitFor(() => expect(screen.getByText('15s')).toBeInTheDocument());
+      const baselineCalls = statusCalls;
+
+      // 1s tick refreshes countdown immediately without waiting 15s
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(screen.getByText('14s')).toBeInTheDocument();
+
+      // 3s poll cadence fires while recovery is active
+      await vi.advanceTimersByTimeAsync(2100);
+      await vi.waitFor(() => expect(statusCalls).toBe(baselineCalls + 1));
+
+      // Transition back to idle restores 10s poll interval
+      mode = 'idle';
+      await vi.advanceTimersByTimeAsync(3100);
+      await vi.waitFor(() => expect(screen.getByText('运行中')).toBeInTheDocument());
+      const idleStartCalls = statusCalls;
+
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(statusCalls).toBe(idleStartCalls);
+
+      await vi.advanceTimersByTimeAsync(6500);
+      await vi.waitFor(() => expect(statusCalls).toBe(idleStartCalls + 1));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('GatewayLogsView SSE streaming', () => {

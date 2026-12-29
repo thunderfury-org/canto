@@ -144,21 +144,39 @@ fn find_in_path(name: &Path) -> Option<PathBuf> {
     None
 }
 
+pub(crate) fn run_command_output_retry_busy(
+    cmd: &mut std::process::Command,
+) -> std::io::Result<std::process::Output> {
+    const MAX_RETRIES: usize = 5;
+    let mut attempt = 0;
+    loop {
+        match cmd.output() {
+            Ok(out) => return Ok(out),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < MAX_RETRIES =>
+            {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Runs `<binary> version` and parses the output line and optional SemVer version.
 pub fn probe_binary_version(binary: &Path) -> Result<BinaryProbe> {
-    let output = std::process::Command::new(binary)
-        .arg("version")
-        .output()
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                CantoError::SingBoxNotFound(binary.to_path_buf())
-            } else {
-                CantoError::Process(format!(
-                    "failed to execute sing-box binary '{}': {e}",
-                    binary.display()
-                ))
-            }
-        })?;
+    let mut cmd = std::process::Command::new(binary);
+    cmd.arg("version");
+    let output = run_command_output_retry_busy(&mut cmd).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            CantoError::SingBoxNotFound(binary.to_path_buf())
+        } else {
+            CantoError::Process(format!(
+                "failed to execute sing-box binary '{}': {e}",
+                binary.display()
+            ))
+        }
+    })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

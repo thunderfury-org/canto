@@ -760,4 +760,119 @@ describe('GatewayConfigView layered editor, security, and bootstrap info', () =>
     expect(screen.getByLabelText(/源地址/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /保存配置/ })).not.toBeDisabled();
   });
+
+  test('exposes startupDelaySecs under advanced config, validates 0-3600, saves as Tier-0 without confirm modal, and omits it from wizard', async () => {
+    let savedConfig = makeApiConfig({
+      enabled: true,
+      startupDelaySecs: 10,
+      singbox: { source: 'https://studio.example.com/sub/tok_a' },
+    });
+    const putBodies = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init) => {
+        const method = init?.method || 'GET';
+        if (url === '/api/auth/capabilities') {
+          return jsonResponse({
+            studioEnabled: false,
+            gatewayEnabled: true,
+            setupRequired: false,
+            passwordEnvLocked: false,
+            wanAccess: false,
+          });
+        }
+        if (url === '/api/auth/verify') {
+          return jsonResponse({ authenticated: true, message: 'ok' });
+        }
+        if (url === '/api/status') {
+          return jsonResponse({
+            status: 'ok',
+            studioEnabled: false,
+            gatewayEnabled: true,
+            setupRequired: false,
+            passwordEnvLocked: false,
+            wanAccess: false,
+            bootstrap: { workDir: '/data', listen: '127.0.0.1:5800' },
+          });
+        }
+        if (url === '/api/gateway/status') {
+          return jsonResponse(
+            makeGatewayStatus({
+              lifecycle: 'running',
+              networkCaptureActive: true,
+              singBoxPid: 999,
+            }),
+          );
+        }
+        if (url === '/api/gateway/config' && method === 'GET') {
+          return jsonResponse({ initialized: true, config: savedConfig });
+        }
+        if (url === '/api/gateway/config' && method === 'PUT') {
+          const parsed = JSON.parse(init.body);
+          putBodies.push(parsed);
+          savedConfig = parsed;
+          return jsonResponse({
+            updatedNft: false,
+            restartedSingBox: false,
+            rolledBack: false,
+            warnings: [],
+            config: savedConfig,
+            message: 'Metadata updated',
+            lifecycle: 'running',
+          });
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    window.location.hash = '#/gateway/config';
+    store.currentTab = 'gateway';
+    gatewayStore.section = 'config';
+    render(App);
+
+    // Collapsed by default inside 高级配置
+    expect(await screen.findByLabelText(/源地址/)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/冷启动延迟（秒）/)).not.toBeInTheDocument();
+
+    // Expand advanced panel and verify validation + discard + Tier-0 save without confirm modal
+    await fireEvent.click(screen.getByRole('button', { name: /高级配置/ }));
+    const delayInput = await screen.findByLabelText(/冷启动延迟（秒）/);
+    expect(delayInput).toHaveValue(10);
+
+    await fireEvent.input(delayInput, { target: { value: '3601' } });
+    expect(await screen.findByText('有未保存修改')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: /保存并应用/ }));
+    expect((await screen.findAllByText(/0–3600 之间的整数/)).length).toBeGreaterThanOrEqual(1);
+    expect(delayInput).toHaveFocus();
+    expect(putBodies).toHaveLength(0);
+
+    // Discard restores saved value (10)
+    await fireEvent.click(screen.getByRole('button', { name: /放弃修改/ }));
+    await fireEvent.click(await screen.findByRole('button', { name: '确认放弃' }));
+    await waitFor(() => expect(delayInput).toHaveValue(10));
+
+    // Valid Tier-0 edit saves directly without opening a confirm modal
+    await fireEvent.input(delayInput, { target: { value: '45' } });
+    await fireEvent.click(screen.getByRole('button', { name: /保存并应用/ }));
+    await waitFor(() => expect(putBodies).toHaveLength(1));
+    expect(putBodies[0].startupDelaySecs).toBe(45);
+    expect(screen.queryByRole('heading', { name: /确认更新网络规则/ })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: /确认保存并应用（将重启 sing-box）/ }),
+    ).not.toBeInTheDocument();
+
+    // Confirm Init Wizard does not contain 冷启动延迟（秒）
+    cleanup();
+    gatewayStore.reset();
+    gatewayStore.wizardActive = true;
+    gatewayStore.gatewayStatus = makeGatewayStatus({ lifecycle: 'uninitialized' });
+    gatewayStore.gatewayConfigDraft = makeApiConfig();
+    window.location.hash = '#/gateway';
+    store.currentTab = 'gateway';
+    gatewayStore.section = 'overview';
+    render(App);
+    expect(await screen.findByRole('heading', { name: '网关初始化向导' })).toBeInTheDocument();
+    expect(screen.queryByLabelText(/冷启动延迟（秒）/)).not.toBeInTheDocument();
+  });
 });

@@ -1,6 +1,7 @@
 pub mod lifecycle;
 pub mod logs;
 pub mod protocol;
+pub mod recovery;
 pub mod schedule;
 pub mod singbox;
 pub mod state;
@@ -11,9 +12,14 @@ pub use logs::{DEFAULT_LOG_CAPACITY, LogEntry, LogFilter, LogRingBuffer, LogSour
 pub use protocol::{
     CONTROL_SOCKET_FILE, CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, ConfigChangeTier,
     ControlRequest, ControlResponse, GatewayActionResponse, GatewayLifecycleState,
-    GatewayStatusSnapshot, RefreshTrigger, RefreshTriggerResponse, ScheduleMode,
-    SingBoxObservabilitySnapshot, SingBoxOperation, SingBoxUpdateResponse, SingBoxUpdateStatus,
-    SourceObservabilitySnapshot, control_socket_path,
+    GatewayStatusSnapshot, RecoveryMode, RecoveryObservabilitySnapshot, RecoveryTrigger,
+    RefreshTrigger, RefreshTriggerResponse, ScheduleMode, SingBoxObservabilitySnapshot,
+    SingBoxOperation, SingBoxUpdateResponse, SingBoxUpdateStatus, SourceObservabilitySnapshot,
+    control_socket_path,
+};
+pub use recovery::{
+    AutoRecoveryGuard, DEFAULT_RECOVERY_BACKOFF_STEPS, DEFAULT_RECOVERY_STABILITY_WINDOW,
+    RecoveryPolicy, RecoverySchedule,
 };
 pub use schedule::{
     BACKOFF_STEPS_SECS, OVERDUE_STARTUP_BUFFER, RefreshSchedule, SourceRefreshSchedule,

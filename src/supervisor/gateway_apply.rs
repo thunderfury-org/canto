@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::process::Child;
 use tokio::select;
+use tokio::time::Instant;
 use tracing::warn;
 
 use crate::config::{
@@ -11,7 +12,7 @@ use crate::config::{
 };
 use crate::control::{
     ConfigChangeTier, GatewayLifecycleState, InitialCnIpStatusConfig, InitialSingBoxStatusConfig,
-    LifecycleOpGuard, StandbyInstallOverrides, classify_config_change,
+    LifecycleOpGuard, RecoveryTrigger, StandbyInstallOverrides, classify_config_change,
 };
 use crate::error::{CantoError, Result};
 use crate::network::{NetworkGuard, NetworkReconfigureInput, resolve_cn_ip_urls};
@@ -38,6 +39,8 @@ impl GatewayRuntime {
         self.handle.reconfigure_cn_ip_observability(cn_ip);
         self.handle.replace_sing_box_observability(sing_box);
         self.handle.set_clash_api_ui_url(ui_url);
+        self.handle
+            .set_recovery_startup_delay_secs(config.map(|c| c.startup_delay_secs).unwrap_or(0));
     }
 
     pub(super) async fn handle_apply_config_standby(
@@ -77,6 +80,7 @@ impl GatewayRuntime {
             return;
         }
 
+        self.handle.cancel_recovery();
         self.publish_standby_observability(Some(&next));
         self.handle
             .set_lifecycle_state(GatewayLifecycleState::Stopped, None, false);
@@ -199,6 +203,8 @@ impl GatewayRuntime {
                     .update_sing_box_policy(&next.singbox.update, &state.binary_paths);
                 self.handle
                     .set_clash_api_ui_url(next.clash_api_ui_url.clone());
+                self.handle
+                    .set_recovery_startup_delay_secs(next.startup_delay_secs);
                 self.handle.log_event(
                     "info",
                     "gateway config applied (tier0 metadata updated without restart)",
@@ -316,6 +322,8 @@ impl GatewayRuntime {
         self.handle.reconfigure_cn_ip_observability(cn_cfg);
         self.handle
             .set_clash_api_ui_url(next.clash_api_ui_url.clone());
+        self.handle
+            .set_recovery_startup_delay_secs(next.startup_delay_secs);
         self.handle
             .set_lifecycle_state(GatewayLifecycleState::Running, None, next_apply_network);
         self.handle.log_event(
@@ -517,6 +525,9 @@ impl GatewayRuntime {
             ));
         self.handle
             .set_clash_api_ui_url(next.clash_api_ui_url.clone());
+        self.handle
+            .set_recovery_startup_delay_secs(next.startup_delay_secs);
+        self.handle.on_recovery_entered_running(Instant::now());
         self.handle.set_sing_box_pid(next_child.id());
         self.handle
             .set_lifecycle_state(GatewayLifecycleState::Running, None, next_apply_network);
@@ -627,7 +638,7 @@ impl GatewayRuntime {
         drop(state.network_guard);
         let msg =
             format!("config apply failed ({apply_err}) and rollback failed ({rollback_detail})");
-        self.enter_error_state(msg.clone());
+        self.enter_error_for_mode(msg.clone(), RecoveryTrigger::RuntimeFailure);
         guard.complete(Err(CantoError::Process(msg)));
         RuntimePhase::Standby
     }

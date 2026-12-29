@@ -44,6 +44,10 @@ async fn test_gateway_status_config_preview_and_test_source_zero_disk_writes() {
     assert_eq!(code, StatusCode::OK);
     assert_eq!(status["lifecycle"], "uninitialized");
     assert_eq!(status["clashApiUiUrl"], "http://192.168.1.1:9090/ui");
+    assert_eq!(status["recovery"]["mode"], "idle");
+    assert_eq!(status["recovery"]["startupDelaySecs"], 0);
+    assert_eq!(status["recovery"]["inFlight"], false);
+    assert_eq!(status["recovery"]["consecutiveFailures"], 0);
     assert!(status["source"]["locator"].is_string());
     assert!(status["cnIp"]["enabled"].is_boolean());
     assert!(status["singBox"]["versionSpec"].is_string());
@@ -65,7 +69,28 @@ async fn test_gateway_status_config_preview_and_test_source_zero_disk_writes() {
     .await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(cfg_resp["initialized"], false);
+    assert_eq!(cfg_resp["config"]["startupDelaySecs"], 0);
     assert!(cfg_resp["config"]["network"].is_object());
+
+    // PUT /api/gateway/config rejects startupDelaySecs > 3600
+    let mut bad_delay_cfg = cfg_resp["config"].clone();
+    bad_delay_cfg["startupDelaySecs"] = json!(3601);
+    let (code, _) = read_json(
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/gateway/config")
+                    .header(header::AUTHORIZATION, "Bearer secret123")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(bad_delay_cfg.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
 
     // preview-nft returns ruleset without creating gateway.json
     let mut net_dto = cfg_resp["config"]["network"].clone();

@@ -15,6 +15,10 @@ import {
   summarizeWizardCaptureIntent,
   validateWizardSourceStep,
   isExternalHttpUrl,
+  formatRecoveryTrigger,
+  formatCountdownCompact,
+  getRecoveryTiming,
+  summarizeRecoveryState,
 } from '../src/data/gatewayView.js';
 
 test('getLifecycleBadge maps all 4 states to light-slate console tones', () => {
@@ -220,4 +224,83 @@ test('validateWizardSourceStep and summarizeWizardCaptureIntent format wizard he
     }),
     '启用（LAN/本机 · TCP/UDP · 绕过大陆 IP）',
   );
+});
+
+test('formatRecoveryTrigger, formatCountdownCompact, and summarizeRecoveryState cover all recovery modes', () => {
+  assert.equal(formatRecoveryTrigger('startup_delay'), '冷启动延迟');
+  assert.equal(formatRecoveryTrigger('boot_failure'), '冷启动失败');
+  assert.equal(formatRecoveryTrigger('child_exit'), '进程异常退出');
+  assert.equal(formatRecoveryTrigger('runtime_failure'), '运行期切换失败');
+  assert.equal(formatRecoveryTrigger(null), '暂无');
+  assert.equal(formatRecoveryTrigger('other'), 'other');
+
+  const now = Date.parse('2026-12-29T12:00:00Z');
+  assert.equal(formatCountdownCompact('2026-12-29T12:00:14.200Z', now), '15s');
+  assert.equal(formatCountdownCompact('2026-12-29T11:59:50Z', now), '0s');
+  assert.equal(formatCountdownCompact('', now), '');
+  assert.equal(formatCountdownCompact('bad-ts', now), '');
+
+  const idle = summarizeRecoveryState({ lifecycle: 'running' }, now);
+  assert.equal(idle.mode, 'idle');
+  assert.equal(idle.active, false);
+  assert.equal(idle.countdownLabel, '');
+  assert.equal(idle.pollIntervalMs, 10000);
+  assert.equal(idle.clockIntervalMs, 15000);
+  assert.deepEqual(getRecoveryTiming({ recovery: { mode: 'unknown_mode' } }), {
+    mode: 'idle',
+    active: false,
+    pollIntervalMs: 10000,
+    clockIntervalMs: 15000,
+  });
+  assert.deepEqual(getRecoveryTiming({ recovery: { mode: 'backoff_retry' } }), {
+    mode: 'backoff_retry',
+    active: true,
+    pollIntervalMs: 3000,
+    clockIntervalMs: 1000,
+  });
+
+  const delay = summarizeRecoveryState(
+    {
+      lifecycle: 'stopped',
+      recovery: {
+        mode: 'startup_delay',
+        startupDelaySecs: 30,
+        inFlight: false,
+        consecutiveFailures: 0,
+        nextAttemptAt: '2026-12-29T12:00:25Z',
+        lastTrigger: 'startup_delay',
+      },
+    },
+    now,
+  );
+  assert.equal(delay.isStartupDelay, true);
+  assert.equal(delay.isBackoffRetry, false);
+  assert.equal(delay.countdownLabel, '25s');
+  assert.equal(delay.triggerLabel, '冷启动延迟');
+  assert.equal(delay.pollIntervalMs, 3000);
+  assert.equal(delay.clockIntervalMs, 1000);
+
+  const backoff = summarizeRecoveryState(
+    {
+      lifecycle: 'error',
+      recovery: {
+        mode: 'backoff_retry',
+        startupDelaySecs: 10,
+        inFlight: true,
+        consecutiveFailures: 3,
+        lastAttemptAt: '2026-12-29T11:59:55Z',
+        nextAttemptAt: '2026-12-29T12:01:05Z',
+        lastTrigger: 'child_exit',
+      },
+    },
+    now,
+  );
+  assert.equal(backoff.isBackoffRetry, true);
+  assert.equal(backoff.inFlight, true);
+  assert.equal(backoff.consecutiveFailures, 3);
+  assert.equal(backoff.lastAttemptLabel, '2026-12-29 11:59:55');
+  assert.equal(backoff.countdownLabel, '1m 5s');
+  assert.equal(backoff.triggerLabel, '进程异常退出');
+  assert.equal(backoff.pollIntervalMs, 3000);
+  assert.equal(backoff.clockIntervalMs, 1000);
 });

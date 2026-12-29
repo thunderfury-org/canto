@@ -216,6 +216,11 @@ fn test_classify_config_change_tiers() {
     let base = GatewayConfig::default_for_work_dir(&dir);
 
     let mut tier0 = base.clone();
+    tier0.startup_delay_secs = 45;
+    assert_eq!(
+        classify_config_change(&base, &tier0),
+        ConfigChangeTier::Tier0Metadata
+    );
     tier0.clash_api_ui_url = Some("http://192.168.1.1:9090/ui".to_string());
     tier0.singbox.refresh_interval_secs = 3600;
     tier0.network.cn_ip_refresh_interval_secs = 86400;

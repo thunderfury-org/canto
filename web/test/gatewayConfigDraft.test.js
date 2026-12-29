@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  MAX_STARTUP_DELAY_SECS,
   buildGatewayConfigConfirmOptions,
   classifyGatewayConfigChange,
   configToDraft,
@@ -13,10 +14,12 @@ import {
   resolveStudioSubscriptionUrl,
   validateGatewayDraft,
   validatePasswordPair,
+  validateStartupDelaySecs,
 } from '../src/data/gatewayConfigDraft.js';
 
 const sampleApiConfig = {
   enabled: true,
+  startupDelaySecs: 15,
   clashApiUiUrl: 'http://192.168.1.1:9090/ui',
   singbox: {
     binary: '/usr/bin/sing-box',
@@ -63,6 +66,7 @@ const sampleApiConfig = {
 test('createDefaultGatewayDraft matches backend defaults', () => {
   const draft = createDefaultGatewayDraft();
   assert.equal(draft.enabled, false);
+  assert.equal(draft.startupDelaySecs, 0);
   assert.equal(draft.singbox.binary, 'sing-box');
   assert.equal(draft.singbox.source, '');
   assert.equal(draft.singbox.refreshIntervalSecs, 86400);
@@ -322,4 +326,38 @@ test('parseListenPort and validateGatewayDraft validate clashApiListen and integ
   });
   assert.equal(tier1Opts.tone, 'warning');
   assert.match(tier1Opts.title, /更新网络规则/);
+});
+
+test('startupDelaySecs validates 0-3600 integers, tracks dirty state, and classifies as Tier-0', () => {
+  assert.equal(MAX_STARTUP_DELAY_SECS, 3600);
+  assert.equal(validateStartupDelaySecs(0), '');
+  assert.equal(validateStartupDelaySecs(3600), '');
+  assert.ok(validateStartupDelaySecs(-1));
+  assert.ok(validateStartupDelaySecs(3601));
+  assert.ok(validateStartupDelaySecs(1.5));
+  assert.ok(validateStartupDelaySecs(''));
+  assert.ok(validateStartupDelaySecs('   '));
+  assert.ok(validateStartupDelaySecs(null));
+
+  const saved = configToDraft(sampleApiConfig);
+  assert.equal(saved.startupDelaySecs, 15);
+  assert.equal(draftToApiConfig(saved).startupDelaySecs, 15);
+
+  const sparse = configToDraft({ enabled: false });
+  assert.equal(sparse.startupDelaySecs, 0);
+  assert.equal(draftToApiConfig(sparse).startupDelaySecs, 0);
+
+  const changed = { ...saved, startupDelaySecs: 60 };
+  assert.equal(isGatewayDraftDirty(changed, saved), true);
+  assert.deepEqual(validateGatewayDraft(changed), {});
+  const impact = classifyGatewayConfigChange(saved, changed);
+  assert.equal(impact.requiresConfirm, false);
+  assert.equal(impact.summaryItems.length, 0);
+
+  const invalid = { ...saved, startupDelaySecs: 3601 };
+  assert.equal(isGatewayDraftDirty(invalid, saved), true);
+  assert.ok(validateGatewayDraft(invalid).startupDelaySecs);
+  const blank = { ...saved, startupDelaySecs: '' };
+  assert.equal(isGatewayDraftDirty(blank, saved), true);
+  assert.ok(validateGatewayDraft(blank).startupDelaySecs);
 });
