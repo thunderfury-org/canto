@@ -83,6 +83,15 @@ test('leave copy names whichever drafts are actually unsaved', () => {
   assert.match(leavePrompt(allThree).body, /配置模板/);
   assert.match(leavePrompt(allThree).body, /节点源/);
 
+  assert.equal(unsavedKind({ gateway: true }), 'gateway');
+  assert.equal(leavePrompt('gateway').title, '还有未保存的网关配置');
+  assert.match(leavePrompt('gateway').body, /网关配置/);
+
+  const gwAndTpl = unsavedKind({ template: true, gateway: true });
+  assert.equal(leavePrompt(gwAndTpl).title, '还有未保存的修改');
+  assert.match(leavePrompt(gwAndTpl).body, /配置模板/);
+  assert.match(leavePrompt(gwAndTpl).body, /网关配置/);
+
   assert.equal(leavePrompt('none').title, '');
   assert.equal(leavePrompt('none').body, '');
 });

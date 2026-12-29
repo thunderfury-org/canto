@@ -8,11 +8,13 @@
     getLifecycleBadge,
   } from '../data/gatewayView.js';
   import GatewayDiagnosticsPanel from '../components/GatewayDiagnosticsPanel.svelte';
+  import GatewayInitWizard from '../components/GatewayInitWizard.svelte';
   import GatewayOpsCards from '../components/GatewayOpsCards.svelte';
   import SkeletonBlock from '../components/SkeletonBlock.svelte';
   import Activity from 'lucide-svelte/icons/activity';
   import AlertCircle from 'lucide-svelte/icons/alert-circle';
   import AlertTriangle from 'lucide-svelte/icons/alert-triangle';
+  import ListChecks from 'lucide-svelte/icons/list-checks';
   import Play from 'lucide-svelte/icons/play';
   import Square from 'lucide-svelte/icons/square';
   import RotateCw from 'lucide-svelte/icons/rotate-cw';
@@ -64,6 +66,17 @@
   let showSkeleton = $derived(
     gatewayStore.gatewayStatusLoading && !status && !gatewayStore.gatewayStatusError,
   );
+  let showWizard = $derived(Boolean(gatewayStore.wizardActive));
+
+  $effect(() => {
+    if (
+      status?.lifecycle === 'uninitialized' &&
+      !gatewayStore.wizardDismissed &&
+      !gatewayStore.wizardActive
+    ) {
+      gatewayStore.wizardActive = true;
+    }
+  });
 
   async function handleStart() {
     const res = await gatewayStore.startGateway();
@@ -123,19 +136,27 @@
         </span>
       {/if}
     </div>
-    <button
-      type="button"
-      onclick={() => gatewayStore.loadGatewayStatus()}
-      disabled={gatewayStore.gatewayStatusLoading}
-      class="btn btn-secondary"
-    >
-      <RefreshCw
-        size={13}
-        class={gatewayStore.gatewayStatusLoading ? 'animate-spin' : ''}
-        aria-hidden="true"
-      />
-      <span>刷新状态</span>
-    </button>
+    <div class="flex flex-wrap items-center gap-2">
+      {#if !showWizard}
+        <button type="button" onclick={() => gatewayStore.openWizard()} class="btn btn-secondary">
+          <ListChecks size={13} aria-hidden="true" />
+          <span>初始化向导</span>
+        </button>
+      {/if}
+      <button
+        type="button"
+        onclick={() => gatewayStore.loadGatewayStatus()}
+        disabled={gatewayStore.gatewayStatusLoading}
+        class="btn btn-secondary"
+      >
+        <RefreshCw
+          size={13}
+          class={gatewayStore.gatewayStatusLoading ? 'animate-spin' : ''}
+          aria-hidden="true"
+        />
+        <span>刷新状态</span>
+      </button>
+    </div>
   </div>
 
   {#if gatewayStore.gatewayStatusError}
@@ -182,6 +203,8 @@
   {#if showSkeleton}
     <SkeletonBlock variant="stats" />
     <SkeletonBlock variant="list" rows={3} />
+  {:else if status && showWizard}
+    <GatewayInitWizard />
   {:else if status}
     <!-- Runtime Card -->
     <section

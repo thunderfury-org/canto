@@ -2,8 +2,8 @@
   import { store } from '../data/store.svelte.js';
   import { gatewayStore } from '../data/gatewayStore.svelte.js';
   import GatewayOverviewView from './GatewayOverviewView.svelte';
+  import GatewayConfigView from './GatewayConfigView.svelte';
   import GatewayLogsView from './GatewayLogsView.svelte';
-  import EmptyState from '../components/EmptyState.svelte';
   import Activity from 'lucide-svelte/icons/activity';
   import SlidersHorizontal from 'lucide-svelte/icons/sliders-horizontal';
   import ScrollText from 'lucide-svelte/icons/scroll-text';
@@ -39,6 +39,14 @@
         >
           <Icon size={13} class="shrink-0" aria-hidden="true" />
           <span>{item.label}</span>
+          {#if item.key === 'config' && gatewayStore.hasDirtyConfig}
+            <span
+              class="h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0"
+              title="有未保存的网关配置草稿"
+              aria-hidden="true"
+            ></span>
+            <span class="sr-only">（有未保存修改）</span>
+          {/if}
         </a>
       {/each}
     </nav>
@@ -47,19 +55,7 @@
   {#if activeSection === 'overview'}
     <GatewayOverviewView />
   {:else if activeSection === 'config'}
-    <div class="space-y-4">
-      <div class="flex items-center justify-between">
-        <h1 class="text-lg font-semibold text-slate-900 tracking-tight">网关配置</h1>
-      </div>
-      <EmptyState
-        icon={SlidersHorizontal}
-        title="网关配置暂未接入"
-        description="网关配置编辑器将在下一阶段接入，当前可先在概览页查看运行态、诊断与执行运维刷新。"
-        actionLabel="返回概览"
-        actionVariant="secondary"
-        onAction={() => store.navigate('gateway', { gatewaySection: 'overview' })}
-      />
-    </div>
+    <GatewayConfigView />
   {:else if activeSection === 'logs'}
     <GatewayLogsView />
   {/if}

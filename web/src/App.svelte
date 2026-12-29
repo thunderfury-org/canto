@@ -19,7 +19,13 @@
   onMount(() => {
     const cleanup = initRouter(store);
     const onBeforeUnload = (event) => {
-      if (!store.hasDirtyTemplates && !store.hasDirtySources && !store.hasDirtySubscription) return;
+      if (
+        !store.hasDirtyTemplates &&
+        !store.hasDirtySources &&
+        !store.hasDirtySubscription &&
+        !gatewayStore.hasDirtyConfig
+      )
+        return;
       event.preventDefault();
       event.returnValue = '';
     };
