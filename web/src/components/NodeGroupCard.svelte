@@ -58,7 +58,7 @@
 
 <div
   class="rounded-lg border transition-all duration-150 {isDragOver
-    ? 'border-blue-500 bg-blue-50/40 ring-1 ring-blue-500/30'
+    ? 'border-brand-500 bg-brand-50/40 ring-1 ring-brand-500/30'
     : isExpanded
       ? 'border-slate-400 bg-white ring-1 ring-slate-300/60'
       : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/60'} {isDragging

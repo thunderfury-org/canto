@@ -381,7 +381,7 @@ async fn test_cn_ip_failover_304_force_singleflight_and_backoff_via_uds() {
 
             // Mirror 1 returns 503 -> falls back to mirror 2 -> Applied without restarting sing-box.
             let applied = client.refresh_cn_ip(false).await.unwrap();
-            assert_eq!(applied.status, RefreshStatus::Applied);
+            assert_eq!(applied.status, RefreshStatus::Applied, "{applied:?}");
             assert!(applied.updated_nft);
             assert_eq!(applied.cidr_count, 1);
             assert_eq!(applied.active_source_url.as_deref(), Some(u2_c.as_str()));
@@ -400,7 +400,7 @@ async fn test_cn_ip_failover_304_force_singleflight_and_backoff_via_uds() {
                 s.body = "1.1.8.0/23\n".to_string();
             }
             let unchanged = client.refresh_cn_ip(true).await.unwrap();
-            assert_eq!(unchanged.status, RefreshStatus::Unchanged);
+            assert_eq!(unchanged.status, RefreshStatus::Unchanged, "{unchanged:?}");
             assert!(!unchanged.updated_nft);
             assert_eq!(nft_applies.load(Ordering::SeqCst), 1);
             assert_eq!(fs::metadata(cn_ip_path(&work_dir)).unwrap().ino(), txt_ino);
@@ -410,7 +410,7 @@ async fn test_cn_ip_failover_304_force_singleflight_and_backoff_via_uds() {
 
             // Second call returns HTTP 304 with zero disk writes.
             let not_mod = client.refresh_cn_ip(false).await.unwrap();
-            assert_eq!(not_mod.status, RefreshStatus::NotModified);
+            assert_eq!(not_mod.status, RefreshStatus::NotModified, "{not_mod:?}");
             assert_eq!(fs::metadata(cn_ip_path(&work_dir)).unwrap().ino(), txt_ino);
             assert_eq!(
                 fs::metadata(cn_ip_meta_path(&work_dir)).unwrap().ino(),
@@ -447,8 +447,8 @@ async fn test_cn_ip_failover_304_force_singleflight_and_backoff_via_uds() {
             let r1 = req1.await.unwrap().unwrap();
             let r2 = req2.await.unwrap().unwrap();
             assert_eq!(m1_hits.load(Ordering::SeqCst) - hits_before, 1);
-            assert_eq!(r1.status, RefreshStatus::Applied);
-            assert_eq!(r2.status, RefreshStatus::Applied);
+            assert_eq!(r1.status, RefreshStatus::Applied, "{r1:?}");
+            assert_eq!(r2.status, RefreshStatus::Applied, "{r2:?}");
             assert_eq!(client.status().await.unwrap().sing_box_pid, Some(pid1));
 
             // Manual failure when all mirrors fail preserves state and does NOT enter backoff.
@@ -457,7 +457,7 @@ async fn test_cn_ip_failover_304_force_singleflight_and_backoff_via_uds() {
                 m2_c.lock().unwrap().status = StatusCode::BAD_GATEWAY;
             }
             let failed = client.refresh_cn_ip(false).await.unwrap();
-            assert_eq!(failed.status, RefreshStatus::Failed);
+            assert_eq!(failed.status, RefreshStatus::Failed, "{failed:?}");
             let st = client.status().await.unwrap();
             assert_eq!(st.cn_ip.schedule_mode, ScheduleMode::Periodic);
             assert_eq!(st.cn_ip.consecutive_failures, 0);
@@ -576,7 +576,11 @@ async fn test_cn_ip_sighup_reload_and_overdue_startup_catch_up() {
 
             // After manual edit + SIGHUP, refresh_cn_ip(false) ignores stale ETag due to hash drift.
             let stale_refreshed = client.refresh_cn_ip(false).await.unwrap();
-            assert_eq!(stale_refreshed.status, RefreshStatus::Applied);
+            assert_eq!(
+                stale_refreshed.status,
+                RefreshStatus::Applied,
+                "{stale_refreshed:?}"
+            );
             assert_eq!(stale_refreshed.cidr_count, 1);
 
             // Second SIGHUP with unchanged file records Unchanged and skips nft apply.

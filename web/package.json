@@ -10,8 +10,8 @@
     "check": "svelte-check --fail-on-warnings",
     "test": "node --test test/*.test.js",
     "test:ui": "vitest run",
-    "format": "prettier --write .",
-    "format:check": "prettier --check .",
+    "format": "prettier --log-level warn --write .",
+    "format:check": "prettier --log-level warn --check .",
     "verify": "npm run format:check && npm run check && npm test && npm run test:ui && npm run build"
   },
   "devDependencies": {

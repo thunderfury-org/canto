@@ -735,7 +735,11 @@ async fn test_stop_and_apply_cancel_backoff_and_inflight_conflict() {
 
         wait_running_settled(&client, Duration::from_secs(3)).await;
         let refresh_res = client.refresh_source(false).await.unwrap();
-        assert_eq!(refresh_res.status, RefreshStatus::Unchanged);
+        assert_eq!(
+            refresh_res.status,
+            RefreshStatus::Unchanged,
+            "{refresh_res:?}"
+        );
 
         // Break binary and trigger RestartSingBox failure -> backoff_retry, then StopGateway cancels.
         let bin = dir.join("slow-bin");
