@@ -4,6 +4,7 @@ set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
+bash -n scripts/*.sh
 cargo fmt --all -- --check
 npm --prefix web run format:check
 npm --prefix web run check

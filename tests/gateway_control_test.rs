@@ -294,7 +294,7 @@ async fn test_url_source_control_304_apply_singleflight_and_sighup() {
 
             // 304 Not Modified keeps the same sing-box PID.
             let res_304 = client.refresh_source(false).await.unwrap();
-            assert_eq!(res_304.status, RefreshStatus::NotModified);
+            assert_eq!(res_304.status, RefreshStatus::NotModified, "{res_304:?}");
             assert!(!res_304.restarted_sing_box);
             assert_eq!(res_304.sing_box_pid, Some(pid1));
 
@@ -331,8 +331,8 @@ async fn test_url_source_control_304_apply_singleflight_and_sighup() {
             let r1 = req1.await.unwrap().unwrap();
             let r2 = req2.await.unwrap().unwrap();
             assert_eq!(hits.load(Ordering::SeqCst) - hits_before, 1);
-            assert_eq!(r1.status, RefreshStatus::Applied);
-            assert_eq!(r2.status, RefreshStatus::Applied);
+            assert_eq!(r1.status, RefreshStatus::Applied, "{r1:?}");
+            assert_eq!(r2.status, RefreshStatus::Applied, "{r2:?}");
             assert!(r1.restarted_sing_box);
             let pid2 = r1.sing_box_pid.unwrap();
             assert_ne!(pid2, pid1);
@@ -379,7 +379,7 @@ async fn test_local_file_source_manual_refresh_and_error_preserves_pid() {
             assert_eq!(st.source.schedule_mode, ScheduleMode::Disabled);
 
             let unchanged = client.refresh_source(false).await.unwrap();
-            assert_eq!(unchanged.status, RefreshStatus::Unchanged);
+            assert_eq!(unchanged.status, RefreshStatus::Unchanged, "{unchanged:?}");
             assert_eq!(unchanged.sing_box_pid, Some(pid1));
 
             fs::write(
@@ -388,14 +388,14 @@ async fn test_local_file_source_manual_refresh_and_error_preserves_pid() {
             )
             .unwrap();
             let applied = client.refresh_source(false).await.unwrap();
-            assert_eq!(applied.status, RefreshStatus::Applied);
+            assert_eq!(applied.status, RefreshStatus::Applied, "{applied:?}");
             assert!(applied.restarted_sing_box);
             let pid2 = applied.sing_box_pid.unwrap();
             assert_ne!(pid2, pid1);
 
             fs::write(&source_for_test, "{invalid json").unwrap();
             let failed = client.refresh_source(false).await.unwrap();
-            assert_eq!(failed.status, RefreshStatus::Failed);
+            assert_eq!(failed.status, RefreshStatus::Failed, "{failed:?}");
             assert!(!failed.restarted_sing_box);
             assert_eq!(client.status().await.unwrap().sing_box_pid, Some(pid2));
         },

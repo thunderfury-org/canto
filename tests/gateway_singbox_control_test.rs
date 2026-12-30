@@ -487,7 +487,7 @@ async fn test_two_phase_online_update_nonblocking_conflict_idempotent_and_force(
             *gate.lock().unwrap() = None;
             let _ = release_tx.send(true);
             let res = up_task.await.unwrap().unwrap();
-            assert_eq!(res.status, SingBoxUpdateStatus::Applied);
+            assert_eq!(res.status, SingBoxUpdateStatus::Applied, "{res:?}");
             assert_eq!(res.previous_version.as_deref(), Some("1.14.8"));
             assert_eq!(res.current_version.as_deref(), Some("1.14.9"));
             assert!(res.restarted_sing_box);
@@ -506,7 +506,7 @@ async fn test_two_phase_online_update_nonblocking_conflict_idempotent_and_force(
                 .unwrap()
                 .ino();
             let up2 = client.update_sing_box(None, false).await.unwrap();
-            assert_eq!(up2.status, SingBoxUpdateStatus::UpToDate);
+            assert_eq!(up2.status, SingBoxUpdateStatus::UpToDate, "{up2:?}");
             assert!(!up2.restarted_sing_box);
             assert_eq!(up2.sing_box_pid, Some(pid2));
             assert_eq!(dl_hits.load(Ordering::SeqCst), dl_before);
@@ -519,7 +519,7 @@ async fn test_two_phase_online_update_nonblocking_conflict_idempotent_and_force(
 
             // --force re-downloads and swaps even on the same version.
             let forced = client.update_sing_box(None, true).await.unwrap();
-            assert_eq!(forced.status, SingBoxUpdateStatus::Applied);
+            assert_eq!(forced.status, SingBoxUpdateStatus::Applied, "{forced:?}");
             assert!(forced.restarted_sing_box);
             assert_eq!(dl_hits.load(Ordering::SeqCst), dl_before + 1);
         },
@@ -561,7 +561,7 @@ async fn test_health_window_crash_rolls_back_automatically_without_writing_meta(
         move |client, work_dir| async move {
             let _pid1 = wait_for_pid(&client).await;
             let res = client.update_sing_box(None, false).await.unwrap();
-            assert_eq!(res.status, SingBoxUpdateStatus::RolledBack);
+            assert_eq!(res.status, SingBoxUpdateStatus::RolledBack, "{res:?}");
             assert_eq!(res.current_version.as_deref(), Some("1.14.8"));
             assert_eq!(res.target_version.as_deref(), Some("1.14.9"));
             let restored_pid = res.sing_box_pid.unwrap();
@@ -619,7 +619,7 @@ async fn test_keep_backup_and_online_rollback_cleans_backup_and_prevents_loop() 
         move |client, work_dir| async move {
             let _pid1 = wait_for_pid(&client).await;
             let up = client.update_sing_box(None, false).await.unwrap();
-            assert_eq!(up.status, SingBoxUpdateStatus::Applied);
+            assert_eq!(up.status, SingBoxUpdateStatus::Applied, "{up:?}");
             assert!(work_dir.join("bin").join("sing-box.prev").exists());
             let st_after_up = client.status().await.unwrap();
             assert!(st_after_up.sing_box.has_backup);
@@ -629,7 +629,7 @@ async fn test_keep_backup_and_online_rollback_cleans_backup_and_prevents_loop() 
             );
 
             let rb = client.rollback_sing_box().await.unwrap();
-            assert_eq!(rb.status, SingBoxUpdateStatus::Applied);
+            assert_eq!(rb.status, SingBoxUpdateStatus::Applied, "{rb:?}");
             assert_eq!(rb.current_version.as_deref(), Some("1.14.8"));
             assert!(!work_dir.join("bin").join("sing-box.prev").exists());
             assert!(!work_dir.join("bin").join("sing-box.rollback-old").exists());
@@ -644,7 +644,7 @@ async fn test_keep_backup_and_online_rollback_cleans_backup_and_prevents_loop() 
 
             // Second rollback fails because the broken/rolled-back target was removed.
             let rb2 = client.rollback_sing_box().await.unwrap();
-            assert_eq!(rb2.status, SingBoxUpdateStatus::Failed);
+            assert_eq!(rb2.status, SingBoxUpdateStatus::Failed, "{rb2:?}");
         },
     )
     .await;

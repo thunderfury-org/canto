@@ -74,3 +74,16 @@ test('top-level creation actions use primary CTA style for clear visual focus', 
   assert.match(tplGrid, /onclick=\{\(\)\s*=>\s*onCreateTemplate\(\)\}[\s\S]*?btn-primary/);
   assert.match(profiles, /onclick=\{openCreate\}[^>]*class="[^"]*btn-primary/);
 });
+
+test('console surface restricts Tailwind color utilities to approved semantic palette families', () => {
+  const disallowed =
+    /\b(?:bg|text|border|ring|outline|divide|fill|stroke|accent|from|to|via)-(?:sky|blue|indigo|cyan|violet|purple|fuchsia|pink|orange|lime|teal|yellow|green|red|gray|zinc|neutral|stone)-/;
+  const hits = sourceFiles(srcRoot).flatMap((path) => {
+    const lines = readFileSync(path, 'utf8').split('\n');
+    return lines.flatMap((line, index) =>
+      disallowed.test(line) ? [`${relative(srcRoot, path)}:${index + 1}: ${line.trim()}`] : [],
+    );
+  });
+
+  assert.deepEqual(hits, []);
+});

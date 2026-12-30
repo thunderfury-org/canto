@@ -8,7 +8,7 @@
 # From macOS / OrbStack:
 #   docker run --rm --privileged -e CARGO_TARGET_DIR=/tmp/canto-target \
 #     -v "$PWD":/src -w /src rust:bookworm bash scripts/netns-check.sh
-set -euo pipefail
+set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORKDIR="${WORKDIR:-/tmp/canto-netns-check}"
@@ -39,6 +39,15 @@ SING_BOX=""
 log() { printf '==> %s\n' "$*" >&2; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 pass() { printf 'PASS: %s\n' "$*" >&2; }
+
+on_err() {
+    local status="$1" line="$2" cmd="$3"
+    printf 'FAIL: netns-check aborted (exit %s) at line %s: %s\n' "$status" "$line" "$cmd" >&2
+    if [[ -s "${WORKDIR:-}/canto.log" ]]; then
+        echo '--- canto.log (tail) ---' >&2
+        tail -n 120 "$WORKDIR/canto.log" >&2 || true
+    fi
+}
 
 need_linux() {
     if [[ "$(uname -s)" != "Linux" ]]; then
@@ -507,6 +516,7 @@ install_deps
 mkdir -p "$WORKDIR"
 cleanup || true
 trap cleanup EXIT
+trap 'on_err "$?" "$LINENO" "$BASH_COMMAND"' ERR
 
 CANTO_BIN="$(ensure_canto)"
 [[ -x "$CANTO_BIN" ]] || fail "canto binary not executable: $CANTO_BIN"

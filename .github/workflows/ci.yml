@@ -30,6 +30,9 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Check shell script syntax
+        run: bash -n scripts/*.sh
+
       - name: Check file line budgets
         run: ./scripts/check-file-lines.sh
 
