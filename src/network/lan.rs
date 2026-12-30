@@ -71,13 +71,21 @@ pub fn resolve_lan_cidrs_strict(configured: &[String]) -> Result<Vec<String>> {
 }
 
 fn resolve_lan_cidrs_inner(configured: &[String], strict: bool) -> Result<Vec<String>> {
+    resolve_lan_cidrs_with_probe(configured, strict, || detect_lan_links(true))
+}
+
+fn resolve_lan_cidrs_with_probe(
+    configured: &[String],
+    strict: bool,
+    probe: impl FnOnce() -> Result<Vec<LanLink>>,
+) -> Result<Vec<String>> {
     if !configured.is_empty() {
         let cidrs = validate_ipv4_cidrs(configured, "network.lan_cidrs")?;
         info!("Using configured LAN CIDRs: {}", cidrs.join(", "));
         return Ok(cidrs);
     }
 
-    match detect_lan_links(true) {
+    match probe() {
         Ok(links) if !links.is_empty() => {
             let cidrs = unique_cidrs(&links);
             info!("Detected LAN CIDRs: {}", cidrs.join(", "));
@@ -116,6 +124,14 @@ pub fn resolve_lan_ipv6_cidrs_strict(configured: &[String]) -> Result<Vec<String
 }
 
 fn resolve_lan_ipv6_cidrs_inner(configured: &[String], strict: bool) -> Result<Vec<String>> {
+    resolve_lan_ipv6_cidrs_with_probe(configured, strict, detect_lan_ipv6_cidrs)
+}
+
+fn resolve_lan_ipv6_cidrs_with_probe(
+    configured: &[String],
+    strict: bool,
+    probe: impl FnOnce() -> Result<Vec<String>>,
+) -> Result<Vec<String>> {
     let mut cidrs = baseline_lan_ipv6_cidrs();
     if !configured.is_empty() {
         let extras = validate_ipv6_cidrs(configured, "network.lan_ipv6_cidrs")?;
@@ -131,7 +147,7 @@ fn resolve_lan_ipv6_cidrs_inner(configured: &[String], strict: bool) -> Result<V
         return Ok(cidrs);
     }
 
-    match detect_lan_ipv6_cidrs() {
+    match probe() {
         Ok(detected) => {
             for cidr in detected {
                 let canonical = canonicalize_cidr(&cidr);
@@ -493,5 +509,32 @@ fe80::/64 dev docker0 proto kernel metric 256 pref medium
 
         let table = "2408:0826:0000:0000::/64 dev br-lan proto static metric 1024\n";
         assert_eq!(parse_ipv6_lan_cidrs(table), vec!["2408:826::/64"]);
+
+        // Valid empty global IPv6 probe reverts cleanly to baseline.
+        let reverted = resolve_lan_ipv6_cidrs_with_probe(&[], true, || Ok(Vec::new())).unwrap();
+        assert_eq!(reverted, baseline_lan_ipv6_cidrs());
+
+        // On Linux, strict live-refresh propagates route command failures instead of falling back.
+        #[cfg(target_os = "linux")]
+        {
+            let v4_err = resolve_lan_cidrs_with_probe(&[], true, || {
+                Err(CantoError::Network("ip -4 route boom".to_string()))
+            })
+            .unwrap_err();
+            assert!(v4_err.to_string().contains("ip -4 route boom"));
+
+            let v6_err = resolve_lan_ipv6_cidrs_with_probe(&[], true, || {
+                Err(CantoError::Network("ip -6 route boom".to_string()))
+            })
+            .unwrap_err();
+            assert!(v6_err.to_string().contains("ip -6 route boom"));
+        }
+
+        // Non-strict startup resolution still falls back cleanly.
+        let v4_fb = resolve_lan_cidrs_with_probe(&[], false, || {
+            Err(CantoError::Network("ip -4 route boom".to_string()))
+        })
+        .unwrap();
+        assert_eq!(v4_fb, fallback_lan_cidrs());
     }
 }

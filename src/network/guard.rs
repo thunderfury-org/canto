@@ -95,17 +95,32 @@ pub fn plan_topology_refresh(
     }
 }
 
+/// Error returned by `refresh_topology_snapshot`, preserving whether policy routing
+/// was already repaired before a subsequent failure (e.g. `nft -f -`).
+#[derive(Debug)]
+pub struct TopologyRefreshFailure {
+    pub error: CantoError,
+    pub policy_route_repaired: bool,
+}
+
 /// Executes a strict live network topology check and repairs policy routing / `table inet canto`
 /// as needed without writing to disk or restarting `sing-box`.
 pub fn refresh_topology_snapshot(
     snapshot: &NetworkTopologySnapshot,
     force: bool,
-) -> Result<NetworkTopologyApplyOutcome> {
-    let next_ipv4 = resolve_lan_cidrs_strict(&snapshot.settings.lan_cidrs)?;
-    let next_ipv6 = resolve_lan_ipv6_cidrs_strict(&snapshot.settings.lan_ipv6_cidrs)?;
-    let table_exists = NftablesManager::table_exists()?;
+) -> std::result::Result<NetworkTopologyApplyOutcome, TopologyRefreshFailure> {
+    let fail = |error, policy_route_repaired| TopologyRefreshFailure {
+        error,
+        policy_route_repaired,
+    };
+    let next_ipv4 =
+        resolve_lan_cidrs_strict(&snapshot.settings.lan_cidrs).map_err(|e| fail(e, false))?;
+    let next_ipv6 = resolve_lan_ipv6_cidrs_strict(&snapshot.settings.lan_ipv6_cidrs)
+        .map_err(|e| fail(e, false))?;
+    let table_exists = NftablesManager::table_exists().map_err(|e| fail(e, false))?;
     let policy_intact =
-        check_policy_routing(snapshot.settings.fwmark, snapshot.settings.rule_priority)?;
+        check_policy_routing(snapshot.settings.fwmark, snapshot.settings.rule_priority)
+            .map_err(|e| fail(e, false))?;
 
     let plan = plan_topology_refresh(
         &snapshot.assets.lan_ipv4,
@@ -133,7 +148,8 @@ pub fn refresh_topology_snapshot(
 
     let mut policy_route_repaired = false;
     if plan.need_route_repair {
-        setup_policy_routing(snapshot.settings.fwmark, snapshot.settings.rule_priority)?;
+        setup_policy_routing(snapshot.settings.fwmark, snapshot.settings.rule_priority)
+            .map_err(|e| fail(e, false))?;
         policy_route_repaired = true;
     }
 
@@ -148,7 +164,8 @@ pub fn refresh_topology_snapshot(
         next_assets.lan_ipv6 = next_ipv6;
         NftablesManager::new(&snapshot.settings)
             .with_assets(&next_assets)
-            .apply()?;
+            .apply()
+            .map_err(|e| fail(e, policy_route_repaired))?;
         active_ipv4 = next_assets.lan_ipv4.clone();
         active_ipv6 = next_assets.lan_ipv6.clone();
         updated_assets = Some(next_assets);
@@ -286,15 +303,6 @@ impl NetworkGuard {
 
     pub fn commit_topology_assets(&mut self, next_assets: ResolvedNetworkAssets) {
         self.assets = next_assets;
-    }
-
-    /// Refreshes LAN CIDR sets, `table inet canto`, and `table 167` policy routing in place.
-    pub fn refresh_topology(&mut self, force: bool) -> Result<NetworkTopologyRefreshReport> {
-        let outcome = refresh_topology_snapshot(&self.topology_snapshot(), force)?;
-        if let Some(next_assets) = outcome.updated_assets {
-            self.assets = next_assets;
-        }
-        Ok(outcome.report)
     }
 
     /// Atomically reconfigures policy routing and `table inet canto` for updated

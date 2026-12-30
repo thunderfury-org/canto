@@ -20,7 +20,7 @@ use crate::singbox::{
 };
 use crate::supervisor::gateway_apply::{build_cn_ip_config, wait_health_window};
 use crate::supervisor::gateway_loop::{GatewayRuntime, RunningState, RuntimePhase};
-use crate::supervisor::network_watch::{NetworkWatcherState, network_disabled_reason};
+use crate::supervisor::network_watch::{NetworkWatcherState, publish_network_capture_state};
 use crate::supervisor::process::ProcessSupervisor;
 use crate::time::now_unix_secs;
 
@@ -369,21 +369,12 @@ impl GatewayRuntime {
         self.handle.set_sing_box_pid(child.id());
         self.handle
             .set_lifecycle_state(GatewayLifecycleState::Running, None, apply_network);
-        if apply_network && let Some(net_guard) = network_guard.as_ref() {
-            self.handle.set_network_capture_active(
-                true,
-                net_guard.current_lan_ipv4().to_vec(),
-                net_guard.current_lan_ipv6().to_vec(),
-                None,
-            );
-        } else {
-            self.handle.set_network_capture_active(
-                false,
-                Vec::new(),
-                Vec::new(),
-                Some(network_disabled_reason(self.opts.no_network)),
-            );
-        }
+        publish_network_capture_state(
+            &self.handle,
+            apply_network,
+            network_guard.as_ref(),
+            self.opts.no_network,
+        );
 
         let Some(health_res) = wait_or_shutdown(
             wait_health_window(&mut child, self.opts.start_health_window),

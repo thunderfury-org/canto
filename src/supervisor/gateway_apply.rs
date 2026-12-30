@@ -270,6 +270,9 @@ impl GatewayRuntime {
             )
             .await
         {
+            state
+                .network_watcher
+                .suppress_after_mutation(Instant::now());
             guard.complete(Err(err));
             return RuntimePhase::Running(Box::new(state));
         }
@@ -330,7 +333,6 @@ impl GatewayRuntime {
             .set_recovery_startup_delay_secs(next.startup_delay_secs);
         self.handle
             .set_lifecycle_state(GatewayLifecycleState::Running, None, next_apply_network);
-        state.apply_network = next_apply_network;
         sync_network_after_reconfigure(&mut state, self.opts.no_network, &self.handle);
         self.handle.log_event(
             "info",
@@ -427,6 +429,9 @@ impl GatewayRuntime {
             ) {
                 warn!("Failed to restore runtime config after network error: {restore_err}");
             }
+            state
+                .network_watcher
+                .suppress_after_mutation(Instant::now());
             guard.complete(Err(err));
             return RuntimePhase::Running(Box::new(state));
         }
@@ -620,6 +625,7 @@ impl GatewayRuntime {
                 let pid = prev_child.id();
                 state.child = prev_child;
                 self.handle.set_sing_box_pid(pid);
+                sync_network_after_reconfigure(&mut state, self.opts.no_network, &self.handle);
                 self.handle.log_event(
                     "warn",
                     format!("tier2 config apply rolled back to previous config ({apply_err})"),

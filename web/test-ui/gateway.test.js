@@ -1005,7 +1005,9 @@ describe('GatewayLogsView SSE streaming', () => {
     unmount();
     expect(activeEs.closed).toBe(true);
   });
+});
 
+describe('GatewayDiagnosticsPanel network refresh', () => {
   test('renders Netlink watcher status, topology drift warning, and refreshes network rules', async () => {
     const statusPayload = {
       lifecycle: 'running',

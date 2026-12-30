@@ -44,12 +44,6 @@ impl GatewayControlHandle {
         lock_unpoisoned(&self.inner).snapshot.network.watcher_active = active;
     }
 
-    pub fn set_network_applied_cidrs(&self, applied_ipv4: Vec<String>, applied_ipv6: Vec<String>) {
-        let mut inner = lock_unpoisoned(&self.inner);
-        inner.snapshot.network.applied_lan_ipv4_cidrs = applied_ipv4;
-        inner.snapshot.network.applied_lan_ipv6_cidrs = applied_ipv6;
-    }
-
     pub fn reset_network_standby(&self, disabled_reason: Option<String>) {
         self.set_network_capture_active(false, Vec::new(), Vec::new(), disabled_reason);
     }

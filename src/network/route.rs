@@ -10,7 +10,7 @@ pub const ROUTING_TABLE_ID: u32 = 167;
 const MAX_RULE_DELETE_ATTEMPTS: usize = 16;
 
 #[cfg(target_os = "linux")]
-fn run_ip_command(args: &[&str]) -> Result<()> {
+fn run_ip_command_output(args: &[&str]) -> Result<String> {
     let out = std::process::Command::new("ip")
         .args(args)
         .output()
@@ -25,6 +25,12 @@ fn run_ip_command(args: &[&str]) -> Result<()> {
             stderr: stderr.to_string(),
         });
     }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn run_ip_command(args: &[&str]) -> Result<()> {
+    let _ = run_ip_command_output(args)?;
     Ok(())
 }
 
@@ -171,14 +177,13 @@ pub fn parse_fwmark_token(token: &str) -> Option<(u32, Option<u32>)> {
 }
 
 fn rule_line_matches_fwmark(tokens: &[&str], expected_fwmark: u32) -> bool {
-    let Some(token) = tokens
-        .windows(2)
-        .find(|pair| pair[0] == "fwmark")
-        .map(|pair| pair[1])
-    else {
+    let Some(pos) = tokens.windows(2).position(|pair| pair[0] == "fwmark") else {
         return false;
     };
-    let Some((val, mask)) = parse_fwmark_token(token) else {
+    if pos > 0 && tokens[pos - 1] == "not" {
+        return false;
+    }
+    let Some((val, mask)) = parse_fwmark_token(tokens[pos + 1]) else {
         return false;
     };
     match mask {
@@ -251,43 +256,13 @@ pub fn policy_route_table_intact(route_show_output: &str) -> bool {
 pub fn check_policy_routing(fwmark: u32, priority: u32) -> Result<bool> {
     #[cfg(target_os = "linux")]
     {
-        let rule_out = std::process::Command::new("ip")
-            .args(["-4", "rule", "show"])
-            .output()
-            .map_err(|e| {
-                CantoError::Network(format!("Failed to execute 'ip -4 rule show': {e}"))
-            })?;
-        if !rule_out.status.success() {
-            let stderr = String::from_utf8_lossy(&rule_out.stderr);
-            return Err(CantoError::CommandFailed {
-                command: "ip -4 rule show".to_string(),
-                code: rule_out.status.code().unwrap_or(-1),
-                stderr: stderr.to_string(),
-            });
-        }
-        let rules_stdout = String::from_utf8_lossy(&rule_out.stdout);
+        let rules_stdout = run_ip_command_output(&["-4", "rule", "show"])?;
         if !policy_rules_intact(&rules_stdout, fwmark, priority) {
             return Ok(false);
         }
 
         let table_str = ROUTING_TABLE_ID.to_string();
-        let route_out = std::process::Command::new("ip")
-            .args(["-4", "route", "show", "table", &table_str])
-            .output()
-            .map_err(|e| {
-                CantoError::Network(format!(
-                    "Failed to execute 'ip -4 route show table {table_str}': {e}"
-                ))
-            })?;
-        if !route_out.status.success() {
-            let stderr = String::from_utf8_lossy(&route_out.stderr);
-            return Err(CantoError::CommandFailed {
-                command: format!("ip -4 route show table {table_str}"),
-                code: route_out.status.code().unwrap_or(-1),
-                stderr: stderr.to_string(),
-            });
-        }
-        let route_stdout = String::from_utf8_lossy(&route_out.stdout);
+        let route_stdout = run_ip_command_output(&["-4", "route", "show", "table", &table_str])?;
         Ok(policy_route_table_intact(&route_stdout))
     }
 
@@ -355,6 +330,12 @@ mod tests {
 1000:\tfrom all fwmark 0x67891 lookup 167
 ";
         assert!(!policy_rules_intact(partial_mask, 0x67891, 1000));
+
+        let negated_rule = "\
+999:\tfrom all not fwmark 0x67891 lookup main suppress_prefixlength 0
+1000:\tfrom all not fwmark 0x67891 lookup 167
+";
+        assert!(!policy_rules_intact(negated_rule, 0x67891, 1000));
     }
 
     #[test]

@@ -144,6 +144,9 @@
           尝试：{netSummary.lastAttemptLabel}
         </span>
         <span class="font-mono text-slate-600 tabular-nums">
+          成功：{netSummary.lastSuccessLabel}
+        </span>
+        <span class="font-mono text-slate-600 tabular-nums">
           应用：{netSummary.lastAppliedLabel}
         </span>
         <span class="text-slate-600">

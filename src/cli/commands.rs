@@ -79,33 +79,22 @@ pub async fn handle_refresh(args: RefreshArgs, settings: Settings) -> Result<()>
             let result = client.refresh_network(args.force).await?;
             let v4 = result.lan_ipv4_cidrs.join(", ");
             let v6 = result.lan_ipv6_cidrs.join(", ");
-            match result.status {
-                RefreshStatus::Applied => {
-                    info!(
-                        "network refresh applied (updated_nft={}, policy_route_repaired={}, lan_ipv4=[{v4}], lan_ipv6=[{v6}]): {}",
-                        result.updated_nft, result.policy_route_repaired, result.message
-                    );
-                    Ok(())
+            let label = match result.status {
+                RefreshStatus::Applied => "applied",
+                RefreshStatus::NotModified => "skipped (not modified)",
+                RefreshStatus::Unchanged => "unchanged",
+                RefreshStatus::Failed => {
+                    return Err(CantoError::Config(format!(
+                        "network refresh failed (kept current rules and sing-box running): {}",
+                        result.message
+                    )));
                 }
-                RefreshStatus::NotModified => {
-                    info!(
-                        "network refresh skipped (not modified, updated_nft={}, policy_route_repaired={}, lan_ipv4=[{v4}], lan_ipv6=[{v6}]): {}",
-                        result.updated_nft, result.policy_route_repaired, result.message
-                    );
-                    Ok(())
-                }
-                RefreshStatus::Unchanged => {
-                    info!(
-                        "network refresh unchanged (updated_nft={}, policy_route_repaired={}, lan_ipv4=[{v4}], lan_ipv6=[{v6}]): {}",
-                        result.updated_nft, result.policy_route_repaired, result.message
-                    );
-                    Ok(())
-                }
-                RefreshStatus::Failed => Err(CantoError::Config(format!(
-                    "network refresh failed (kept current rules and sing-box running): {}",
-                    result.message
-                ))),
-            }
+            };
+            info!(
+                "network refresh {label} (updated_nft={}, policy_route_repaired={}, lan_ipv4=[{v4}], lan_ipv6=[{v6}]): {}",
+                result.updated_nft, result.policy_route_repaired, result.message
+            );
+            Ok(())
         }
     }
 }

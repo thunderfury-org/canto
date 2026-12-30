@@ -357,6 +357,7 @@ export function summarizeNetworkStatus(network, diagnostics) {
     watcherLabel,
     inFlight: Boolean(net.inFlight),
     lastAttemptLabel: formatGatewayTimestamp(net.lastAttemptAt),
+    lastSuccessLabel: formatGatewayTimestamp(net.lastSuccessAt),
     lastAppliedLabel: formatGatewayTimestamp(net.lastAppliedAt),
     lastTriggerLabel: formatRefreshTrigger(net.lastTrigger),
     lastOutcome: formatRefreshOutcome(net.lastOutcome),

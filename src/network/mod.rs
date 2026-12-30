@@ -20,8 +20,8 @@ pub use diagnostics::{
 };
 pub use guard::{
     NetworkGuard, NetworkReconfigureInput, NetworkTopologyApplyOutcome,
-    NetworkTopologyRefreshReport, NetworkTopologySnapshot, TopologyRefreshPlan,
-    plan_topology_refresh, protected_web_port, refresh_topology_snapshot,
+    NetworkTopologyRefreshReport, NetworkTopologySnapshot, TopologyRefreshFailure,
+    TopologyRefreshPlan, plan_topology_refresh, protected_web_port, refresh_topology_snapshot,
 };
 pub use host::{
     BridgeNetfilterState, build_bridge_nf_tproxy_warning, build_fw4_syn_flood_warning,

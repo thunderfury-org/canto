@@ -91,7 +91,7 @@ impl NetlinkDebouncer {
     }
 
     /// Clears pending events and ignores incoming Netlink events until `until`.
-    pub fn suppress_until(&mut self, until: Instant) {
+    fn suppress_until(&mut self, until: Instant) {
         self.first_pending_at = None;
         self.last_event_at = None;
         self.suppressed_until = Some(
@@ -193,7 +193,10 @@ mod linux {
                         return Err(NetlinkRecvError::Overflow);
                     }
                     Ok(Err(err)) if err.kind() == io::ErrorKind::Interrupted => continue,
-                    Ok(Err(_)) => return Err(NetlinkRecvError::Fatal),
+                    Ok(Err(err)) => {
+                        tracing::warn!("Netlink socket recv failed: {err}");
+                        return Err(NetlinkRecvError::Fatal);
+                    }
                     Err(_would_block) => continue,
                 }
             }

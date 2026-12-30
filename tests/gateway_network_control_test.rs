@@ -123,8 +123,10 @@ async fn test_network_refresh_single_flight_force_and_lifecycle_mutex() {
         lan_ipv6_cidrs: vec!["fe80::/10".to_string(), "fc00::/7".to_string()],
     }));
 
-    assert_eq!(t1.await.unwrap().unwrap().status, RefreshStatus::Unchanged);
-    assert_eq!(t2.await.unwrap().unwrap().status, RefreshStatus::Unchanged);
+    let res1 = t1.await.unwrap().unwrap();
+    assert_eq!(res1.status, RefreshStatus::Unchanged, "{res1:?}");
+    let res2 = t2.await.unwrap().unwrap();
+    assert_eq!(res2.status, RefreshStatus::Unchanged, "{res2:?}");
 
     // Now the waiting --force request dispatches its own forced refresh.
     let cmd2 = tokio::time::timeout(Duration::from_secs(2), rx.recv())
@@ -153,7 +155,7 @@ async fn test_network_refresh_single_flight_force_and_lifecycle_mutex() {
     }));
 
     let forced_res = t_force.await.unwrap().unwrap();
-    assert_eq!(forced_res.status, RefreshStatus::Applied);
+    assert_eq!(forced_res.status, RefreshStatus::Applied, "{forced_res:?}");
     assert!(forced_res.updated_nft);
     assert!(forced_res.policy_route_repaired);
     assert!(!handle.snapshot().network.in_flight);
@@ -290,7 +292,7 @@ async fn test_uds_and_http_network_refresh_contracts_and_states() {
     });
 
     let uds_res = client.refresh_network(true).await.unwrap();
-    assert_eq!(uds_res.status, RefreshStatus::Applied);
+    assert_eq!(uds_res.status, RefreshStatus::Applied, "{uds_res:?}");
     assert!(uds_res.updated_nft);
     assert!(uds_res.policy_route_repaired);
     responder.await.unwrap();
@@ -323,7 +325,11 @@ async fn test_uds_and_http_network_refresh_contracts_and_states() {
         )
         .await
         .unwrap();
-    assert_eq!(standby_resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        standby_resp.status(),
+        StatusCode::CONFLICT,
+        "{standby_resp:?}"
+    );
 
     let (disabled_handle, _disabled_rx) = make_handle(GatewayLifecycleState::Running, false);
     let disabled_app = create_app(WebState::with_gateway(
@@ -342,7 +348,11 @@ async fn test_uds_and_http_network_refresh_contracts_and_states() {
         )
         .await
         .unwrap();
-    assert_eq!(disabled_resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        disabled_resp.status(),
+        StatusCode::BAD_REQUEST,
+        "{disabled_resp:?}"
+    );
 
     let status_app = create_app(WebState::with_gateway(web, dir.clone(), Some(handle)));
     let status_resp = status_app
@@ -356,7 +366,7 @@ async fn test_uds_and_http_network_refresh_contracts_and_states() {
         )
         .await
         .unwrap();
-    assert_eq!(status_resp.status(), StatusCode::OK);
+    assert_eq!(status_resp.status(), StatusCode::OK, "{status_resp:?}");
     let bytes = axum::body::to_bytes(status_resp.into_body(), usize::MAX)
         .await
         .unwrap();

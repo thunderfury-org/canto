@@ -121,14 +121,13 @@ pub(super) fn network_disabled_reason(no_network: bool) -> String {
     }
 }
 
-pub(super) fn sync_network_after_reconfigure(
-    state: &mut RunningState,
-    no_network: bool,
+pub(super) fn publish_network_capture_state(
     handle: &GatewayControlHandle,
+    apply_network: bool,
+    network_guard: Option<&crate::network::NetworkGuard>,
+    no_network: bool,
 ) {
-    if state.apply_network
-        && let Some(net_guard) = state.network_guard.as_ref()
-    {
+    if apply_network && let Some(net_guard) = network_guard {
         handle.set_network_capture_active(
             true,
             net_guard.current_lan_ipv4().to_vec(),
@@ -143,12 +142,52 @@ pub(super) fn sync_network_after_reconfigure(
             Some(network_disabled_reason(no_network)),
         );
     }
+}
+
+pub(super) fn sync_network_after_reconfigure(
+    state: &mut RunningState,
+    no_network: bool,
+    handle: &GatewayControlHandle,
+) {
+    publish_network_capture_state(
+        handle,
+        state.apply_network,
+        state.network_guard.as_ref(),
+        no_network,
+    );
     state
         .network_watcher
         .reconcile_active(state.apply_network, handle);
     state
         .network_watcher
         .suppress_after_mutation(Instant::now());
+}
+
+fn record_and_build_failure(
+    handle: &GatewayControlHandle,
+    trigger: RefreshTrigger,
+    reason: String,
+    policy_route_repaired: bool,
+    lan_ipv4_cidrs: Vec<String>,
+    lan_ipv6_cidrs: Vec<String>,
+) -> NetworkRefreshTriggerResponse {
+    let record = NetworkRefreshOutcomeRecord {
+        status: RefreshStatus::Failed,
+        reason: reason.clone(),
+        updated_nft: false,
+        policy_route_repaired,
+        lan_ipv4_cidrs: lan_ipv4_cidrs.clone(),
+        lan_ipv6_cidrs: lan_ipv6_cidrs.clone(),
+    };
+    handle.record_network_outcome(trigger, &record, now_unix_secs());
+    NetworkRefreshTriggerResponse {
+        status: RefreshStatus::Failed,
+        message: reason,
+        updated_nft: false,
+        policy_route_repaired,
+        lan_ipv4_cidrs,
+        lan_ipv6_cidrs,
+    }
 }
 
 /// Executes a network topology & policy-routing refresh on the blocking pool so
@@ -162,24 +201,12 @@ pub(super) async fn execute_network_refresh_for_state(
     no_network: bool,
 ) {
     let Some(snapshot) = state.network_guard.as_ref().map(|g| g.topology_snapshot()) else {
-        let reason = network_disabled_reason(no_network);
-        let record = NetworkRefreshOutcomeRecord {
-            status: RefreshStatus::Failed,
-            reason: format!("Network refresh unavailable: {reason}"),
-            updated_nft: false,
-            policy_route_repaired: false,
-            lan_ipv4_cidrs: Vec::new(),
-            lan_ipv6_cidrs: Vec::new(),
-        };
-        handle.record_network_outcome(trigger, &record, now_unix_secs());
-        guard.complete(Ok(NetworkRefreshTriggerResponse {
-            status: RefreshStatus::Failed,
-            message: record.reason,
-            updated_nft: false,
-            policy_route_repaired: false,
-            lan_ipv4_cidrs: Vec::new(),
-            lan_ipv6_cidrs: Vec::new(),
-        }));
+        let reason = format!(
+            "Network refresh unavailable: {}",
+            network_disabled_reason(no_network)
+        );
+        let resp = record_and_build_failure(handle, trigger, reason, false, Vec::new(), Vec::new());
+        guard.complete(Ok(resp));
         return;
     };
 
@@ -224,48 +251,30 @@ pub(super) async fn execute_network_refresh_for_state(
                 lan_ipv6_cidrs: outcome.report.lan_ipv6_cidrs,
             }
         }
-        Ok(Err(err)) => {
-            let reason =
-                format!("Network refresh failed (kept current rules and sing-box running): {err}");
-            warn!("{reason}");
-            let record = NetworkRefreshOutcomeRecord {
-                status: RefreshStatus::Failed,
-                reason: reason.clone(),
-                updated_nft: false,
-                policy_route_repaired: false,
-                lan_ipv4_cidrs: current_ipv4.clone(),
-                lan_ipv6_cidrs: current_ipv6.clone(),
-            };
-            handle.record_network_outcome(trigger, &record, now_unix_secs());
-            NetworkRefreshTriggerResponse {
-                status: RefreshStatus::Failed,
-                message: reason,
-                updated_nft: false,
-                policy_route_repaired: false,
-                lan_ipv4_cidrs: current_ipv4,
-                lan_ipv6_cidrs: current_ipv6,
+        Ok(Err(failure)) => {
+            if failure.policy_route_repaired {
+                state
+                    .network_watcher
+                    .suppress_after_mutation(Instant::now());
             }
+            let reason = format!(
+                "Network refresh failed (kept current rules and sing-box running): {}",
+                failure.error
+            );
+            warn!("{reason}");
+            record_and_build_failure(
+                handle,
+                trigger,
+                reason,
+                failure.policy_route_repaired,
+                current_ipv4,
+                current_ipv6,
+            )
         }
         Err(join_err) => {
             let reason = format!("Network refresh task panicked: {join_err}");
             warn!("{reason}");
-            let record = NetworkRefreshOutcomeRecord {
-                status: RefreshStatus::Failed,
-                reason: reason.clone(),
-                updated_nft: false,
-                policy_route_repaired: false,
-                lan_ipv4_cidrs: current_ipv4.clone(),
-                lan_ipv6_cidrs: current_ipv6.clone(),
-            };
-            handle.record_network_outcome(trigger, &record, now_unix_secs());
-            NetworkRefreshTriggerResponse {
-                status: RefreshStatus::Failed,
-                message: reason,
-                updated_nft: false,
-                policy_route_repaired: false,
-                lan_ipv4_cidrs: current_ipv4,
-                lan_ipv6_cidrs: current_ipv6,
-            }
+            record_and_build_failure(handle, trigger, reason, false, current_ipv4, current_ipv6)
         }
     };
 

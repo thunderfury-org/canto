@@ -324,6 +324,7 @@ test('detectTopologyDrift and summarizeNetworkStatus flag live-vs-applied drift 
       lastOutcome: 'unchanged',
       lastTrigger: 'netlink',
       lastAttemptAt: '2026-12-30T01:02:03Z',
+      lastSuccessAt: '2026-12-30T01:02:04Z',
       lastNftUpdated: false,
       lastPolicyRouteRepaired: false,
     },
@@ -334,6 +335,7 @@ test('detectTopologyDrift and summarizeNetworkStatus flag live-vs-applied drift 
   );
   assert.equal(aligned.watcherLabel, 'Netlink: 监听中');
   assert.equal(aligned.lastTriggerLabel, 'Netlink');
+  assert.equal(aligned.lastSuccessLabel, '2026-12-30 01:02:04');
   assert.equal(aligned.lastOutcome.label, '内容未变');
   assert.equal(aligned.drift.drifted, false);
 
