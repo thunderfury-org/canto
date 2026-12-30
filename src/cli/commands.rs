@@ -74,6 +74,28 @@ pub async fn handle_refresh(args: RefreshArgs, settings: Settings) -> Result<()>
                 ))),
             }
         }
+        RefreshTarget::Network => {
+            let client = ControlClient::new(control_socket_path(&settings.canto.work_dir));
+            let result = client.refresh_network(args.force).await?;
+            let v4 = result.lan_ipv4_cidrs.join(", ");
+            let v6 = result.lan_ipv6_cidrs.join(", ");
+            let label = match result.status {
+                RefreshStatus::Applied => "applied",
+                RefreshStatus::NotModified => "skipped (not modified)",
+                RefreshStatus::Unchanged => "unchanged",
+                RefreshStatus::Failed => {
+                    return Err(CantoError::Config(format!(
+                        "network refresh failed (kept current rules and sing-box running): {}",
+                        result.message
+                    )));
+                }
+            };
+            info!(
+                "network refresh {label} (updated_nft={}, policy_route_repaired={}, lan_ipv4=[{v4}], lan_ipv6=[{v6}]): {}",
+                result.updated_nft, result.policy_route_repaired, result.message
+            );
+            Ok(())
+        }
     }
 }
 

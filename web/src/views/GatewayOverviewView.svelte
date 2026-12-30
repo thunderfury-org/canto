@@ -452,6 +452,8 @@
     <!-- Diagnostics Panel -->
     <GatewayDiagnosticsPanel
       diagnostics={status.diagnostics}
+      network={status.network}
+      lifecycle={status.lifecycle}
       clashApiUiUrl={status.clashApiUiUrl}
     />
   {/if}

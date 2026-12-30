@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::config::GatewayConfig;
 use crate::control::protocol::{
     CnIpRefreshTriggerResponse, GatewayActionResponse, GatewayStatusSnapshot,
-    RefreshTriggerResponse, SingBoxUpdateResponse,
+    NetworkRefreshTriggerResponse, RefreshTriggerResponse, SingBoxUpdateResponse,
 };
 #[cfg(unix)]
 use crate::control::protocol::{ControlRequest, ControlResponse};
@@ -24,6 +24,9 @@ const REFRESH_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// (3 * 15s + 3 * 15s + nft apply + slack).
 #[cfg(unix)]
 const CN_IP_REFRESH_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+/// Covers worst-case `--force` network topology refresh waiting behind an in-flight pass.
+#[cfg(unix)]
+const NETWORK_REFRESH_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 /// Covers worst-case online **sing-box binary** update (API + 240s download + extract + check +
 /// graceful stop + 10s health window + rollback slack).
 #[cfg(unix)]
@@ -347,6 +350,15 @@ async fn handle_connection(
                     message: e.to_string(),
                 },
             },
+            Ok(ControlRequest::RefreshNetwork { force }) => {
+                match handle.refresh_network(force).await {
+                    Ok(result) => ControlResponse::NetworkRefreshResult { result },
+                    Err(CantoError::Conflict(message)) => ControlResponse::Conflict { message },
+                    Err(e) => ControlResponse::Error {
+                        message: e.to_string(),
+                    },
+                }
+            }
             Ok(ControlRequest::UpdateSingBox { version, force }) => {
                 match handle.update_sing_box(version, force).await {
                     Ok(result) => ControlResponse::SingBoxUpdateResult { result },
@@ -490,6 +502,38 @@ impl ControlClient {
                 )),
                 None => Err(CantoError::Process(format!(
                     "canto gateway is not running (control socket '{}' unavailable); start `canto run` or use `canto config update-cn-ip` for offline update",
+                    self.socket_path.display()
+                ))),
+            }
+        }
+
+        #[cfg(not(unix))]
+        {
+            let _ = force;
+            Err(CantoError::Process(
+                "Control socket refresh is only supported on Unix platforms".to_string(),
+            ))
+        }
+    }
+
+    pub async fn refresh_network(&self, force: bool) -> Result<NetworkRefreshTriggerResponse> {
+        #[cfg(unix)]
+        {
+            match self
+                .send_request(
+                    &ControlRequest::RefreshNetwork { force },
+                    NETWORK_REFRESH_READ_TIMEOUT,
+                )
+                .await?
+            {
+                Some(ControlResponse::NetworkRefreshResult { result }) => Ok(result),
+                Some(ControlResponse::Conflict { message }) => Err(CantoError::Conflict(message)),
+                Some(ControlResponse::Error { message }) => Err(CantoError::Process(message)),
+                Some(_) => Err(CantoError::Process(
+                    "Unexpected control socket response for network refresh request".to_string(),
+                )),
+                None => Err(CantoError::Process(format!(
+                    "canto gateway is not running (control socket '{}' unavailable); start `canto run` before refreshing network rules",
                     self.socket_path.display()
                 ))),
             }

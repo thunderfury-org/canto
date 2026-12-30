@@ -516,6 +516,35 @@ impl<'a> NftablesManager<'a> {
         }
     }
 
+    /// Read-only existence check for `table inet canto`.
+    /// Returns `Ok(false)` when the table was externally deleted, and `Err` on command failure.
+    pub fn table_exists() -> Result<bool> {
+        #[cfg(target_os = "linux")]
+        {
+            let output = Command::new("nft")
+                .args(["list", "table", TABLE_FAMILY, TABLE_NAME])
+                .output()
+                .map_err(|e| CantoError::Network(format!("Failed to execute nft command: {e}")))?;
+            if output.status.success() {
+                return Ok(true);
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("No such file or directory") || stderr.contains("does not exist") {
+                return Ok(false);
+            }
+            Err(CantoError::CommandFailed {
+                command: format!("nft list table {TABLE_FAMILY} {TABLE_NAME}"),
+                code: output.status.code().unwrap_or(-1),
+                stderr: stderr.to_string(),
+            })
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            Ok(true)
+        }
+    }
+
     /// Flushes and removes the canto table from nftables.
     pub fn flush(&self) -> Result<()> {
         #[cfg(target_os = "linux")]

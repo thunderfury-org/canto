@@ -17,7 +17,7 @@ canto 对源配置的改写，使入站、路由标记、宿主本地 `hosts` DN
 _Avoid_: 合并, 补丁, 转换
 
 **刷新**:
-网关运行中重新取得源配置或 `cn_ip.txt`，并在必要时再次覆盖或原子更新网关网络规则。
+网关运行中重新取得源配置或 `cn_ip.txt`，或重新探测宿主机网络拓扑并自检 `table 167` 策略路由与 `table inet canto`，在必要时再次覆盖或原子更新网关网络规则（零写盘、不重启 `sing-box`）。
 _Avoid_: 热更新, 订阅更新, reload
 
 **运行时配置引擎 (Runtime Config Engine)**:

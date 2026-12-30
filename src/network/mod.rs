@@ -3,6 +3,7 @@ pub mod diagnostics;
 pub mod guard;
 pub mod host;
 pub mod lan;
+pub mod netlink;
 pub mod nftables;
 pub mod route;
 
@@ -17,7 +18,11 @@ pub use diagnostics::{
     CaptureIntentSummary, DiagnosticWarning, GatewayDiagnosticsInput, GatewayDiagnosticsSnapshot,
     collect_gateway_diagnostics, missing_sniff_diagnostic,
 };
-pub use guard::{NetworkGuard, NetworkReconfigureInput, protected_web_port};
+pub use guard::{
+    NetworkGuard, NetworkReconfigureInput, NetworkTopologyApplyOutcome,
+    NetworkTopologyRefreshReport, NetworkTopologySnapshot, TopologyRefreshFailure,
+    TopologyRefreshPlan, plan_topology_refresh, protected_web_port, refresh_topology_snapshot,
+};
 pub use host::{
     BridgeNetfilterState, build_bridge_nf_tproxy_warning, build_fw4_syn_flood_warning,
     check_bridge_nf_tproxy_diagnostic, check_bridge_nf_tproxy_warning,
@@ -26,7 +31,15 @@ pub use host::{
     should_relax_rp_filter,
 };
 pub use lan::{
-    baseline_lan_ipv6_cidrs, fallback_lan_cidrs, parse_ipv6_lan_cidrs, parse_scope_link_cidrs,
-    resolve_lan_cidrs, resolve_lan_ipv6_cidrs,
+    baseline_lan_ipv6_cidrs, canonicalize_cidr, canonicalize_cidrs, cidr_sets_equal,
+    fallback_lan_cidrs, parse_ipv6_lan_cidrs, parse_scope_link_cidrs, resolve_lan_cidrs,
+    resolve_lan_cidrs_strict, resolve_lan_ipv6_cidrs, resolve_lan_ipv6_cidrs_strict,
+};
+pub use netlink::{
+    NETLINK_DEBOUNCE_DELAY, NETLINK_MAX_WAIT, NETLINK_SUPPRESS_COOLDOWN, NetlinkDebouncer,
+    NetlinkRecvError, NetlinkWatcher,
 };
 pub use nftables::{NftablesManager, ResolvedNetworkAssets};
+pub use route::{
+    check_policy_routing, parse_fwmark_token, policy_route_table_intact, policy_rules_intact,
+};

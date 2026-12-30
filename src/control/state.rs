@@ -13,7 +13,8 @@ use crate::control::lifecycle::LifecycleOpGuard;
 use crate::control::logs::{LogRingBuffer, LogSource};
 use crate::control::protocol::{
     CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, GatewayLifecycleState,
-    GatewayStatusSnapshot, RecoveryObservabilitySnapshot, RefreshTrigger, RefreshTriggerResponse,
+    GatewayStatusSnapshot, NetworkObservabilitySnapshot, NetworkRefreshTriggerResponse,
+    RecoveryObservabilitySnapshot, RefreshTrigger, RefreshTriggerResponse,
     SourceObservabilitySnapshot,
 };
 use crate::control::recovery::{RecoveryPolicy, RecoverySchedule};
@@ -26,7 +27,7 @@ use crate::network::{matched_cn_ip_source_url, read_cn_ip_file, refresh_cn_ip};
 use crate::time::{format_unix_utc, now_unix_secs};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ControlRefreshError {
+pub(crate) enum ControlRefreshError {
     Process(String),
     Config(String),
 }
@@ -46,6 +47,7 @@ type RefreshReplyRx<R> = watch::Receiver<Option<RefreshReplyResult<R>>>;
 
 pub type SourceInflightGuard = InflightGuard<RefreshTriggerResponse>;
 pub type CnIpInflightGuard = InflightGuard<CnIpRefreshTriggerResponse>;
+pub type NetworkInflightGuard = InflightGuard<NetworkRefreshTriggerResponse>;
 
 #[derive(Debug, Clone, Default)]
 pub struct StandbyInstallOverrides {
@@ -82,6 +84,10 @@ pub enum GatewayCommand {
     RefreshCnIp {
         force: bool,
         guard: CnIpInflightGuard,
+    },
+    RefreshNetwork {
+        force: bool,
+        guard: NetworkInflightGuard,
     },
     UpdateSingBox {
         version: Option<String>,
@@ -141,15 +147,34 @@ impl RefreshSlotResponse for CnIpRefreshTriggerResponse {
     }
 }
 
+impl RefreshSlotResponse for NetworkRefreshTriggerResponse {
+    fn slot_mut(inner: &mut ControlInner) -> (&mut Option<InflightEntry<Self>>, &mut bool) {
+        (
+            &mut inner.network_inflight,
+            &mut inner.snapshot.network.in_flight,
+        )
+    }
+
+    fn slot_ref(inner: &ControlInner) -> Option<&InflightEntry<Self>> {
+        inner.network_inflight.as_ref()
+    }
+
+    fn into_command(force: bool, guard: InflightGuard<Self>) -> GatewayCommand {
+        GatewayCommand::RefreshNetwork { force, guard }
+    }
+}
+
 pub struct ControlInner {
     pub(crate) source_schedule: RefreshSchedule,
     pub(crate) cn_ip_schedule: RefreshSchedule,
     pub(crate) recovery: RecoverySchedule,
     pub(crate) lifecycle_free_notify: Arc<tokio::sync::Notify>,
     pub(crate) cn_ip_disabled_reason: Option<String>,
+    pub(crate) network_disabled_reason: Option<String>,
     pub(crate) snapshot: GatewayStatusSnapshot,
     pub(crate) source_inflight: Option<InflightEntry<RefreshTriggerResponse>>,
     pub(crate) cn_ip_inflight: Option<InflightEntry<CnIpRefreshTriggerResponse>>,
+    pub(crate) network_inflight: Option<InflightEntry<NetworkRefreshTriggerResponse>>,
     pub(crate) sing_box_inflight: Option<u64>,
     pub(crate) lifecycle_inflight: Option<u64>,
 }
@@ -160,6 +185,7 @@ impl ControlInner {
             || self.sing_box_inflight.is_some()
             || self.source_inflight.is_some()
             || self.cn_ip_inflight.is_some()
+            || self.network_inflight.is_some()
     }
 
     pub(crate) fn release_lifecycle_slot(&mut self, generation: u64) {
@@ -384,6 +410,7 @@ impl GatewayControlHandle {
             started_at: now.clone(),
             sing_box_pid: None,
             recovery: RecoveryObservabilitySnapshot::default(),
+            network: NetworkObservabilitySnapshot::default(),
             source: SourceObservabilitySnapshot {
                 locator: cfg.locator.to_string(),
                 kind: cfg.locator.kind(),
@@ -411,9 +438,11 @@ impl GatewayControlHandle {
                 recovery: RecoverySchedule::new(RecoveryPolicy::default(), 0),
                 lifecycle_free_notify: Arc::new(tokio::sync::Notify::new()),
                 cn_ip_disabled_reason,
+                network_disabled_reason: None,
                 snapshot,
                 source_inflight: None,
                 cn_ip_inflight: None,
+                network_inflight: None,
                 sing_box_inflight: None,
                 lifecycle_inflight: None,
             })),
@@ -478,7 +507,7 @@ impl GatewayControlHandle {
         Some(guard)
     }
 
-    fn start_inflight<R: RefreshSlotResponse>(
+    pub(crate) fn start_inflight<R: RefreshSlotResponse>(
         &self,
         inner: &mut ControlInner,
         force: bool,
@@ -522,7 +551,7 @@ impl GatewayControlHandle {
                     .source_schedule
                     .on_manual_outcome(status, now_instant, now_unix);
             }
-            RefreshTrigger::Sighup => {}
+            RefreshTrigger::Sighup | RefreshTrigger::Netlink => {}
         }
         let consecutive_failures = inner.source_schedule.consecutive_failures();
         let schedule_mode = inner.source_schedule.mode();
@@ -576,7 +605,7 @@ impl GatewayControlHandle {
                     .cn_ip_schedule
                     .on_manual_outcome(record.status, now_instant, now_unix);
             }
-            RefreshTrigger::Sighup => {}
+            RefreshTrigger::Sighup | RefreshTrigger::Netlink => {}
         }
         let consecutive_failures = inner.cn_ip_schedule.consecutive_failures();
         let schedule_mode = inner.cn_ip_schedule.mode();
@@ -639,7 +668,7 @@ impl GatewayControlHandle {
             .await
     }
 
-    async fn trigger_refresh<R: RefreshSlotResponse>(&self, force: bool) -> Result<R> {
+    pub(crate) async fn trigger_refresh<R: RefreshSlotResponse>(&self, force: bool) -> Result<R> {
         enum Registration<R: RefreshSlotResponse> {
             Join(RefreshReplyRx<R>),
             WaitThenRetry(RefreshReplyRx<R>),

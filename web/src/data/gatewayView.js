@@ -103,6 +103,7 @@ const REFRESH_TRIGGERS = {
   periodic: '定时',
   manual: '手动',
   sighup: 'SIGHUP',
+  netlink: 'Netlink',
 };
 
 export function formatRefreshTrigger(trigger) {
@@ -288,5 +289,83 @@ export function summarizeRecoveryState(status, nowMs = Date.now()) {
     triggerLabel: formatRecoveryTrigger(rec.lastTrigger),
     pollIntervalMs: timing.pollIntervalMs,
     clockIntervalMs: timing.clockIntervalMs,
+  };
+}
+
+function normalizeCidrList(list) {
+  if (!Array.isArray(list)) return [];
+  const unique = new Set();
+  for (const item of list) {
+    const trimmed = String(item ?? '')
+      .trim()
+      .toLowerCase();
+    if (trimmed) unique.add(trimmed);
+  }
+  return Array.from(unique).sort();
+}
+
+function stringArraysEqual(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export function detectTopologyDrift(network, diagnostics) {
+  const enabled = Boolean(network?.enabled);
+  const liveIpv4 = normalizeCidrList(diagnostics?.lanIpv4Cidrs);
+  const appliedIpv4 = normalizeCidrList(network?.appliedLanIpv4Cidrs);
+  const liveIpv6 = normalizeCidrList(diagnostics?.lanIpv6Cidrs);
+  const appliedIpv6 = normalizeCidrList(network?.appliedLanIpv6Cidrs);
+  if (!enabled || !diagnostics || typeof diagnostics !== 'object') {
+    return {
+      drifted: false,
+      ipv4Drifted: false,
+      ipv6Drifted: false,
+      liveIpv4,
+      appliedIpv4,
+      liveIpv6,
+      appliedIpv6,
+    };
+  }
+  const ipv4Drifted = !stringArraysEqual(liveIpv4, appliedIpv4);
+  const ipv6Drifted = !stringArraysEqual(liveIpv6, appliedIpv6);
+  return {
+    drifted: ipv4Drifted || ipv6Drifted,
+    ipv4Drifted,
+    ipv6Drifted,
+    liveIpv4,
+    appliedIpv4,
+    liveIpv6,
+    appliedIpv6,
+  };
+}
+
+export function summarizeNetworkStatus(network, diagnostics) {
+  const net = network && typeof network === 'object' ? network : {};
+  const enabled = Boolean(net.enabled);
+  const watcherActive = Boolean(net.watcherActive);
+  const watcherLabel = !enabled
+    ? 'Netlink: 未启用'
+    : watcherActive
+      ? 'Netlink: 监听中'
+      : 'Netlink: 不可用';
+  return {
+    enabled,
+    watcherActive,
+    watcherLabel,
+    inFlight: Boolean(net.inFlight),
+    lastAttemptLabel: formatGatewayTimestamp(net.lastAttemptAt),
+    lastSuccessLabel: formatGatewayTimestamp(net.lastSuccessAt),
+    lastAppliedLabel: formatGatewayTimestamp(net.lastAppliedAt),
+    lastTriggerLabel: formatRefreshTrigger(net.lastTrigger),
+    lastOutcome: formatRefreshOutcome(net.lastOutcome),
+    lastReason: formatGatewayReason(net.lastReason),
+    lastNftUpdated: Boolean(net.lastNftUpdated),
+    lastPolicyRouteRepaired: Boolean(net.lastPolicyRouteRepaired),
+    appliedIpv4: normalizeCidrList(net.appliedLanIpv4Cidrs),
+    appliedIpv6: normalizeCidrList(net.appliedLanIpv6Cidrs),
+    drift: detectTopologyDrift(net, diagnostics),
   };
 }

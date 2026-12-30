@@ -831,4 +831,154 @@ start_canto
 pass "canto started from last-good cache while URL was down"
 stop_canto
 
+log "checking dynamic network topology refresh (Netlink IPv6 PD rotation, route repair, table rebuild)"
+source_json info >"$WORKDIR/source.json"
+write_cn_ip
+cat >"$WORKDIR/canto.toml" <<EOF
+[canto]
+work_dir = "$WORKDIR/run"
+
+[web]
+enabled = false
+EOF
+cat >"$WORKDIR/run/gateway.json" <<EOF
+{
+  "enabled": true,
+  "singbox": {
+    "binary": "$SING_BOX",
+    "source": "$WORKDIR/source.json",
+    "config_path": "$WORKDIR/run/config.json",
+    "hosts_paths": ["$WORKDIR/test.hosts"]
+  },
+  "network": {
+    "enabled": true,
+    "tproxy_port": 7893,
+    "dns_port": 1053,
+    "mixed_port": 7890,
+    "fwmark": 424081,
+    "routing_mark": 424080,
+    "udp": false
+  }
+}
+EOF
+ip netns exec "$NS_GW" bash -c "
+    ip link add br-lan type bridge
+    ip link set br-lan up
+    ip link set br-lan type bridge nf_call_iptables 0 2>/dev/null || true
+    ip link set veth-lan-gw master br-lan
+    ip addr flush dev veth-lan-gw
+    ip -6 addr flush dev veth-lan-gw scope global 2>/dev/null || true
+    ip addr add ${LAN_GW}/24 dev br-lan
+    ip -6 addr add fd00:100::1/64 dev br-lan nodad
+    ip -6 addr add 2408:8266:1111::1/64 dev br-lan nodad
+"
+ip netns exec "$NS_LAN" bash -c "
+    ip -6 addr add 2408:8266:1111::2/64 dev veth-lan nodad
+"
+start_canto
+if ! wait_for_gateway_settled; then
+    sed -n '1,160p' "$WORKDIR/canto.log" >&2 || true
+    fail "canto status did not settle before dynamic network refresh checks"
+fi
+status_net="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" status 2>&1)"
+if ! grep -F -q "watcher_active=true" <<<"$status_net"; then
+    printf '%s\n' "$status_net" >&2
+    fail "Netlink watcher did not report watcher_active=true on Linux"
+fi
+lan_v6_initial="$(ip netns exec "$NS_GW" nft list set inet canto lan_ipv6)"
+if ! grep -q "2408:8266:1111::/64" <<<"$lan_v6_initial"; then
+    printf '%s\n' "$lan_v6_initial" >&2
+    fail "initial auto-detected @lan_ipv6 missing 2408:8266:1111::/64"
+fi
+sb_pid_dyn="$(pgrep -P "$CANTO_PID" | head -n1 || true)"
+[[ -n "$sb_pid_dyn" ]] || fail "could not determine sing-box PID for dynamic network checks"
+
+# (4) No-op refresh returns unchanged with unchanged sing-box PID
+net_noop_out="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" refresh network 2>&1)"
+if ! grep -F -q "network refresh unchanged" <<<"$net_noop_out" \
+    || ! grep -F -q "updated_nft=false" <<<"$net_noop_out" \
+    || ! grep -F -q "policy_route_repaired=false" <<<"$net_noop_out"; then
+    printf '%s\n' "$net_noop_out" >&2
+    fail "no-op canto refresh network did not report unchanged"
+fi
+[[ "$sb_pid_dyn" == "$(pgrep -P "$CANTO_PID" | head -n1 || true)" ]] \
+    || fail "no-op canto refresh network restarted sing-box"
+pass "no-op canto refresh network returned unchanged without restarting sing-box"
+
+# (1) Dynamic global unicast IPv6 PD prefix rotation via Netlink
+ip netns exec "$NS_GW" bash -c "
+    ip -6 addr del 2408:8266:1111::1/64 dev br-lan
+    ip -6 addr add 2408:8266:2222::1/64 dev br-lan nodad
+"
+ip netns exec "$NS_LAN" bash -c "
+    ip -6 addr del 2408:8266:1111::2/64 dev veth-lan
+    ip -6 addr add 2408:8266:2222::2/64 dev veth-lan nodad
+"
+pd_rotated=0
+lan_v6_after=""
+for _ in $(seq 1 40); do
+    lan_v6_after="$(ip netns exec "$NS_GW" nft list set inet canto lan_ipv6 2>/dev/null || true)"
+    if grep -q "2408:8266:2222::/64" <<<"$lan_v6_after" \
+        && ! grep -q "2408:8266:1111::/64" <<<"$lan_v6_after"; then
+        pd_rotated=1
+        break
+    fi
+    sleep 0.5
+done
+if [[ "$pd_rotated" -ne 1 ]]; then
+    printf '%s\n' "$lan_v6_after" >&2
+    sed -n '1,160p' "$WORKDIR/canto.log" >&2 || true
+    fail "Netlink watcher did not rotate @lan_ipv6 from 2408:8266:1111::/64 to 2408:8266:2222::/64"
+fi
+if ! query_dns_a "2408:8266:2222::1" "canto-local.test" "192.168.100.42"; then
+    sed -n '1,160p' "$WORKDIR/canto.log" >&2 || true
+    fail "IPv6 :53 DNS from rotated prefix 2408:8266:2222::/64 was not hijacked"
+fi
+[[ "$sb_pid_dyn" == "$(pgrep -P "$CANTO_PID" | head -n1 || true)" ]] \
+    || fail "Netlink IPv6 PD rotation restarted sing-box"
+pass "Netlink watcher rotated @lan_ipv6 and hijacked DNS on new prefix without restarting sing-box"
+
+# (2) Delete table 167 policy rule/route and repair via canto refresh network
+ip netns exec "$NS_GW" ip -4 rule del pref 1000
+ip netns exec "$NS_GW" ip -4 route del local default dev lo table 167
+net_route_out="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" refresh network 2>&1)"
+if ! grep -F -q "network refresh applied" <<<"$net_route_out" \
+    || ! grep -F -q "policy_route_repaired=true" <<<"$net_route_out"; then
+    printf '%s\n' "$net_route_out" >&2
+    fail "canto refresh network did not repair deleted table 167 policy rule/route"
+fi
+if ! ip netns exec "$NS_GW" ip -4 rule show | grep -q "^1000:.*lookup 167"; then
+    fail "table 167 pref 1000 rule still missing after repair"
+fi
+if ! ip netns exec "$NS_GW" ip -4 route show table 167 | grep -q "^local default dev lo"; then
+    fail "table 167 local default dev lo route still missing after repair"
+fi
+[[ "$sb_pid_dyn" == "$(pgrep -P "$CANTO_PID" | head -n1 || true)" ]] \
+    || fail "policy route repair restarted sing-box"
+pass "canto refresh network repaired table 167 policy rule/route without restarting sing-box"
+
+# (3) Delete table inet canto externally and rebuild via canto refresh network
+ip netns exec "$NS_GW" nft delete table inet canto
+if nft_canto_present; then
+    fail "failed to delete table inet canto for rebuild test"
+fi
+net_rebuild_out="$(ip netns exec "$NS_GW" "$CANTO_BIN" --config "$WORKDIR/canto.toml" refresh network 2>&1)"
+if ! grep -F -q "network refresh applied" <<<"$net_rebuild_out" \
+    || ! grep -F -q "updated_nft=true" <<<"$net_rebuild_out"; then
+    printf '%s\n' "$net_rebuild_out" >&2
+    fail "canto refresh network did not rebuild deleted table inet canto"
+fi
+if ! nft_canto_present; then
+    fail "table inet canto still missing after rebuild"
+fi
+lan_v6_rebuilt="$(ip netns exec "$NS_GW" nft list set inet canto lan_ipv6)"
+if ! grep -q "2408:8266:2222::/64" <<<"$lan_v6_rebuilt"; then
+    printf '%s\n' "$lan_v6_rebuilt" >&2
+    fail "rebuilt @lan_ipv6 missing 2408:8266:2222::/64"
+fi
+[[ "$sb_pid_dyn" == "$(pgrep -P "$CANTO_PID" | head -n1 || true)" ]] \
+    || fail "table inet canto rebuild restarted sing-box"
+pass "canto refresh network rebuilt deleted table inet canto without restarting sing-box"
+
+stop_canto
 log "all netns checks passed"
