@@ -7,10 +7,10 @@ use crate::config::{
 };
 use crate::control::{
     CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, ConfigChangeTier, GatewayActionResponse,
-    GatewayLifecycleState, GatewayStatusSnapshot, RecoveryMode, RecoveryObservabilitySnapshot,
-    RecoveryTrigger, RefreshTrigger, RefreshTriggerResponse, ScheduleMode,
-    SingBoxObservabilitySnapshot, SingBoxOperation, SingBoxUpdateResponse, SingBoxUpdateStatus,
-    SourceObservabilitySnapshot,
+    GatewayLifecycleState, GatewayStatusSnapshot, NetworkObservabilitySnapshot,
+    NetworkRefreshTriggerResponse, RecoveryMode, RecoveryObservabilitySnapshot, RecoveryTrigger,
+    RefreshTrigger, RefreshTriggerResponse, ScheduleMode, SingBoxObservabilitySnapshot,
+    SingBoxOperation, SingBoxUpdateResponse, SingBoxUpdateStatus, SourceObservabilitySnapshot,
 };
 use crate::network::{DiagnosticWarning, GatewayDiagnosticsSnapshot};
 use crate::singbox::SingBoxCheckReport;
@@ -28,6 +28,8 @@ pub struct GatewayHttpStatusResponse {
     pub network_capture_active: bool,
     #[serde(default)]
     pub recovery: RecoveryObservabilityDto,
+    #[serde(default)]
+    pub network: NetworkObservabilityDto,
     pub source: SourceObservabilityDto,
     pub cn_ip: CnIpObservabilityDto,
     pub sing_box: SingBoxObservabilityDto,
@@ -49,6 +51,7 @@ impl GatewayHttpStatusResponse {
             sing_box_pid: snap.sing_box_pid,
             network_capture_active: snap.network_capture_active,
             recovery: snap.recovery.into(),
+            network: snap.network.into(),
             source: snap.source.into(),
             cn_ip: snap.cn_ip.into(),
             sing_box: snap.sing_box.into(),
@@ -83,6 +86,74 @@ impl From<RecoveryObservabilitySnapshot> for RecoveryObservabilityDto {
             last_attempt_at: s.last_attempt_at,
             next_attempt_at: s.next_attempt_at,
             last_trigger: s.last_trigger,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NetworkObservabilityDto {
+    pub enabled: bool,
+    pub watcher_active: bool,
+    pub applied_lan_ipv4_cidrs: Vec<String>,
+    pub applied_lan_ipv6_cidrs: Vec<String>,
+    pub in_flight: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_attempt_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_trigger: Option<RefreshTrigger>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_success_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_applied_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_outcome: Option<RefreshStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reason: Option<String>,
+    pub last_nft_updated: bool,
+    pub last_policy_route_repaired: bool,
+}
+
+impl From<NetworkObservabilitySnapshot> for NetworkObservabilityDto {
+    fn from(s: NetworkObservabilitySnapshot) -> Self {
+        Self {
+            enabled: s.enabled,
+            watcher_active: s.watcher_active,
+            applied_lan_ipv4_cidrs: s.applied_lan_ipv4_cidrs,
+            applied_lan_ipv6_cidrs: s.applied_lan_ipv6_cidrs,
+            in_flight: s.in_flight,
+            last_attempt_at: s.last_attempt_at,
+            last_trigger: s.last_trigger,
+            last_success_at: s.last_success_at,
+            last_applied_at: s.last_applied_at,
+            last_outcome: s.last_outcome,
+            last_reason: s.last_reason,
+            last_nft_updated: s.last_nft_updated,
+            last_policy_route_repaired: s.last_policy_route_repaired,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshNetworkDto {
+    pub status: RefreshStatus,
+    pub message: String,
+    pub updated_nft: bool,
+    pub policy_route_repaired: bool,
+    pub lan_ipv4_cidrs: Vec<String>,
+    pub lan_ipv6_cidrs: Vec<String>,
+}
+
+impl From<NetworkRefreshTriggerResponse> for RefreshNetworkDto {
+    fn from(r: NetworkRefreshTriggerResponse) -> Self {
+        Self {
+            status: r.status,
+            message: r.message,
+            updated_nft: r.updated_nft,
+            policy_route_repaired: r.policy_route_repaired,
+            lan_ipv4_cidrs: r.lan_ipv4_cidrs,
+            lan_ipv6_cidrs: r.lan_ipv6_cidrs,
         }
     }
 }

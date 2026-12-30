@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import App from '../src/App.svelte';
+import GatewayDiagnosticsPanel from '../src/components/GatewayDiagnosticsPanel.svelte';
 import GatewayLogsView from '../src/views/GatewayLogsView.svelte';
 import ToastContainer from '../src/components/ToastContainer.svelte';
 import { store } from '../src/data/store.svelte.js';
@@ -1003,5 +1004,124 @@ describe('GatewayLogsView SSE streaming', () => {
     expect(activeEs.closed).toBe(false);
     unmount();
     expect(activeEs.closed).toBe(true);
+  });
+
+  test('renders Netlink watcher status, topology drift warning, and refreshes network rules', async () => {
+    const statusPayload = {
+      lifecycle: 'running',
+      gatewayPid: 100,
+      singBoxPid: 200,
+      startedAt: '2026-12-30T00:00:00Z',
+      networkCaptureActive: true,
+      recovery: { mode: 'idle', startupDelaySecs: 0, inFlight: false, consecutiveFailures: 0 },
+      network: {
+        enabled: true,
+        watcherActive: true,
+        appliedLanIpv4Cidrs: ['192.168.1.0/24'],
+        appliedLanIpv6Cidrs: ['fe80::/10', 'fc00::/7', '2408:1111::/64'],
+        inFlight: false,
+        lastAttemptAt: '2026-12-30T01:00:00Z',
+        lastTrigger: 'netlink',
+        lastAppliedAt: '2026-12-30T01:00:00Z',
+        lastOutcome: 'applied',
+        lastReason: 'LAN IPv6 CIDRs changed',
+        lastNftUpdated: true,
+        lastPolicyRouteRepaired: false,
+      },
+      source: {
+        locator: '/etc/canto/source.json',
+        kind: 'file',
+        startupSource: 'file',
+        refreshIntervalSecs: 0,
+        inFlight: false,
+        consecutiveFailures: 0,
+        scheduleMode: 'disabled',
+      },
+      cnIp: {
+        enabled: true,
+        cidrCount: 5000,
+        configuredSources: [],
+        refreshIntervalSecs: 86400,
+        inFlight: false,
+        consecutiveFailures: 0,
+        scheduleMode: 'periodic',
+      },
+      singBox: {
+        binaryPath: '/usr/bin/sing-box',
+        managed: false,
+        installedVersion: '1.14.9',
+        versionSpec: '1.14',
+        assetTarget: 'linux-amd64',
+        keepBackup: true,
+        hasBackup: false,
+        inFlight: false,
+      },
+      diagnostics: {
+        nftAvailable: true,
+        ipAvailable: true,
+        lanIpv4Cidrs: ['192.168.1.0/24'],
+        lanIpv6Cidrs: ['fe80::/10', 'fc00::/7', '2408:2222::/64'],
+        dnsBypassGids: [],
+        fakeipIpv4: [],
+        clashApiProtected: false,
+        webPortProtected: true,
+        captureIntent: {
+          enabled: true,
+          lan: true,
+          local: true,
+          docker: false,
+          tcp: true,
+          udp: false,
+          ports: 'common',
+          bypassCn: true,
+        },
+      },
+    };
+
+    const calls = [];
+    globalThis.fetch = vi.fn(async (url, init) => {
+      calls.push({ url, method: init?.method || 'GET', body: init?.body });
+      if (url === '/api/gateway/refresh/network') {
+        return new Response(
+          JSON.stringify({
+            status: 'applied',
+            message: 'Network rules refreshed',
+            updatedNft: true,
+            policyRouteRepaired: false,
+            lanIpv4Cidrs: ['192.168.1.0/24'],
+            lanIpv6Cidrs: ['fe80::/10', 'fc00::/7', '2408:2222::/64'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify(statusPayload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    render(GatewayDiagnosticsPanel, {
+      props: {
+        diagnostics: statusPayload.diagnostics,
+        network: statusPayload.network,
+        lifecycle: statusPayload.lifecycle,
+        clashApiUiUrl: '',
+      },
+    });
+    expect(await screen.findByText('Netlink: 监听中')).toBeInTheDocument();
+    const driftNotice = screen.getByRole('status');
+    expect(
+      within(driftNotice).getByText('检测到宿主机网络拓扑与当前生效规则存在漂移'),
+    ).toBeInTheDocument();
+    expect(within(driftNotice).getByText(/2408:2222::\/64/)).toBeInTheDocument();
+    expect(screen.getByText(/触发：Netlink/)).toBeInTheDocument();
+
+    const btn = screen.getByRole('button', { name: '刷新网络规则' });
+    await fireEvent.click(btn);
+    await waitFor(() => {
+      expect(
+        calls.some((c) => c.url === '/api/gateway/refresh/network' && c.method === 'POST'),
+      ).toBe(true);
+    });
   });
 });

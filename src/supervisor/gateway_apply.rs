@@ -23,6 +23,7 @@ use crate::singbox::{
 use crate::supervisor::gateway_loop::{
     GatewayRuntime, RunningState, RuntimePhase, cleanup_running_tasks,
 };
+use crate::supervisor::network_watch::sync_network_after_reconfigure;
 use crate::supervisor::process::ProcessSupervisor;
 
 impl GatewayRuntime {
@@ -38,6 +39,8 @@ impl GatewayRuntime {
         );
         self.handle.reconfigure_cn_ip_observability(cn_ip);
         self.handle.replace_sing_box_observability(sing_box);
+        self.handle
+            .reset_network_standby(Some("gateway is not running".to_string()));
         self.handle.set_clash_api_ui_url(ui_url);
         self.handle
             .set_recovery_startup_delay_secs(config.map(|c| c.startup_delay_secs).unwrap_or(0));
@@ -285,6 +288,7 @@ impl GatewayRuntime {
                     "Tier-1 rollback of network rules failed after config save error: {rollback_err}"
                 );
             }
+            sync_network_after_reconfigure(&mut state, self.opts.no_network, &self.handle);
             guard.complete(Err(err));
             return RuntimePhase::Running(Box::new(state));
         }
@@ -326,6 +330,8 @@ impl GatewayRuntime {
             .set_recovery_startup_delay_secs(next.startup_delay_secs);
         self.handle
             .set_lifecycle_state(GatewayLifecycleState::Running, None, next_apply_network);
+        state.apply_network = next_apply_network;
+        sync_network_after_reconfigure(&mut state, self.opts.no_network, &self.handle);
         self.handle.log_event(
             "info",
             if updated_nft {
@@ -543,6 +549,7 @@ impl GatewayRuntime {
         state.resolved_cn_ip_urls = next_urls;
         state.config = next.clone();
         self.active_config = Some(next);
+        sync_network_after_reconfigure(&mut state, self.opts.no_network, &self.handle);
         guard.complete(Ok(self.action_response(
             "Gateway configuration applied and sing-box restarted".to_string(),
             true,

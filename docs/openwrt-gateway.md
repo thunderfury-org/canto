@@ -34,6 +34,7 @@ mkdir -p /etc/canto/run
 install -m 0600 deploy/openwrt/canto.toml.example /etc/canto/canto.toml
 install -m 0755 deploy/openwrt/canto.init /etc/init.d/canto
 install -m 0644 deploy/openwrt/90-canto.nft /usr/share/nftables.d/chain-pre/input/90-canto.nft
+install -m 0755 deploy/openwrt/95-canto.hotplug /etc/hotplug.d/iface/95-canto
 fw4 reload
 ```
 
@@ -97,9 +98,10 @@ canto --config /etc/canto/canto.toml status
 除页面按钮外，仍可通过 CLI 执行自动化/离线运维（统一读取 `/etc/canto/run/gateway.json`）：
 
 ```sh
-# 源配置与大陆 IP 列表即时刷新
+# 源配置、大陆 IP 列表与网络拓扑/策略路由自检刷新
 canto --config /etc/canto/canto.toml refresh source [--force]
 canto --config /etc/canto/canto.toml refresh cn-ip [--force]
+canto --config /etc/canto/canto.toml refresh network [--force]
 
 # 离线更新 cn_ip.txt + SIGHUP 零写盘重载
 canto --config /etc/canto/canto.toml config update-cn-ip [--force]
@@ -114,6 +116,8 @@ canto --config /etc/canto/canto.toml singbox rollback [--offline]
 
 `deploy/openwrt/canto.init` 已配置 `term_timeout 10` 并在 `service_stopped()` 等待旧实例完全退出后再执行 `clean-network`，避免 `restart` 时误删新实例规则，同时保留强杀后的兜底清理。
 
+`deploy/openwrt/95-canto.hotplug`（安装至 `/etc/hotplug.d/iface/95-canto`）作为进程内 Linux Netlink 监听的互补兜底：在 `ifup` / `ifupdate` / `ifdown`（跳过 `loopback`）且控制 socket 存在时异步后台触发 `canto refresh network`，并立即以 `0` 退出，绝不阻塞 `netifd`。如将 `work_dir` 改为非默认路径，同步调整脚本中的 `SOCK` 变量。
+
 ## 6. 一键回滚到 ShellCrash
 
 ```sh
@@ -127,6 +131,6 @@ canto --config /etc/canto/canto.toml clean-network
 如需一并移除静态 `fw4` 片段：
 
 ```sh
-rm -f /usr/share/nftables.d/chain-pre/input/90-canto.nft
+rm -f /usr/share/nftables.d/chain-pre/input/90-canto.nft /etc/hotplug.d/iface/95-canto
 fw4 reload
 ```

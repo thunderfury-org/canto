@@ -1,25 +1,51 @@
 <script>
+  import { store } from '../data/store.svelte.js';
+  import { gatewayStore } from '../data/gatewayStore.svelte.js';
   import {
     buildCaptureIntentChips,
     buildDiagnosticWarnings,
     isExternalHttpUrl,
+    summarizeNetworkStatus,
   } from '../data/gatewayView.js';
   import DiagnosticWarningsList from './DiagnosticWarningsList.svelte';
+  import AlertTriangle from 'lucide-svelte/icons/alert-triangle';
   import ExternalLink from 'lucide-svelte/icons/external-link';
+  import RefreshCw from 'lucide-svelte/icons/refresh-cw';
   import ShieldCheck from 'lucide-svelte/icons/shield-check';
   import Wrench from 'lucide-svelte/icons/wrench';
 
-  let { diagnostics = null, clashApiUiUrl = '' } = $props();
+  let {
+    diagnostics = null,
+    network = null,
+    lifecycle = 'uninitialized',
+    clashApiUiUrl = '',
+  } = $props();
 
   let warnings = $derived(buildDiagnosticWarnings(diagnostics));
   let intentChips = $derived(buildCaptureIntentChips(diagnostics?.captureIntent));
   let showExternalUi = $derived(isExternalHttpUrl(clashApiUiUrl));
+  let netSummary = $derived(summarizeNetworkStatus(network, diagnostics));
+  let isRunning = $derived(lifecycle === 'running');
+  let isBusy = $derived(Boolean(gatewayStore.actionBusy));
+  let isRefreshing = $derived(gatewayStore.actionBusy === 'network' || netSummary.inFlight);
+  let refreshDisabledTitle = $derived(
+    !isRunning ? '需在网关运行态刷新' : !netSummary.enabled ? '未启用流量捕获' : undefined,
+  );
 
   function chipToneClass(tone) {
     if (tone === 'emerald') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
     if (tone === 'brand') return 'bg-brand-50 text-brand-700 border-brand-200';
     if (tone === 'amber') return 'bg-amber-50 text-amber-800 border-amber-200';
     return 'bg-slate-100 text-slate-700 border-slate-200';
+  }
+
+  async function handleRefreshNetwork() {
+    const res = await gatewayStore.refreshGatewayNetwork(false);
+    if (res.ok) {
+      store.notify(res.data?.message || '已完成网络规则自检刷新');
+    } else {
+      store.notify(res.error || '刷新网络规则失败', 'error');
+    }
   }
 </script>
 
@@ -35,6 +61,15 @@
       <h2 class="text-sm font-semibold text-slate-900">宿主机与网络诊断</h2>
     </div>
     <div class="flex flex-wrap items-center gap-2 text-[11px]">
+      <span
+        class="px-2 py-0.5 rounded border font-medium {netSummary.watcherActive
+          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+          : netSummary.enabled
+            ? 'bg-amber-50 text-amber-800 border-amber-200'
+            : 'bg-slate-100 text-slate-600 border-slate-200'}"
+      >
+        {netSummary.watcherLabel}
+      </span>
       <span
         class="px-2 py-0.5 rounded border font-mono {diagnostics?.nftAvailable
           ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
@@ -56,10 +91,75 @@
       >
         控制台端口{diagnostics?.webPortProtected ? '已保护' : '未保护'}
       </span>
+      <button
+        type="button"
+        onclick={handleRefreshNetwork}
+        disabled={!isRunning || !netSummary.enabled || isBusy || netSummary.inFlight}
+        title={refreshDisabledTitle}
+        class="btn btn-secondary shrink-0"
+      >
+        <RefreshCw size={12} class={isRefreshing ? 'animate-spin' : ''} aria-hidden="true" />
+        <span>{isRefreshing ? '刷新中…' : '刷新网络规则'}</span>
+      </button>
     </div>
   </div>
 
   <div class="p-5 space-y-5">
+    {#if netSummary.drift.drifted}
+      <div
+        role="status"
+        class="rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2"
+      >
+        <AlertTriangle size={15} class="text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+        <div class="space-y-1 min-w-0 leading-relaxed">
+          <div class="font-medium">检测到宿主机网络拓扑与当前生效规则存在漂移</div>
+          {#if netSummary.drift.ipv4Drifted}
+            <div class="font-mono text-[11px] break-all">
+              IPv4 探测: [{netSummary.drift.liveIpv4.join(', ') || '空'}] / 生效: [{netSummary.drift.appliedIpv4.join(
+                ', ',
+              ) || '空'}]
+            </div>
+          {/if}
+          {#if netSummary.drift.ipv6Drifted}
+            <div class="font-mono text-[11px] break-all">
+              IPv6 探测: [{netSummary.drift.liveIpv6.join(', ') || '空'}] / 生效: [{netSummary.drift.appliedIpv6.join(
+                ', ',
+              ) || '空'}]
+            </div>
+          {/if}
+        </div>
+      </div>
+    {/if}
+
+    {#if network}
+      <div
+        class="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs"
+      >
+        <span class="font-medium text-slate-700">最近网络刷新</span>
+        <span class="font-medium {netSummary.lastOutcome.className}">
+          {netSummary.lastOutcome.label}
+        </span>
+        <span class="text-slate-600">触发：{netSummary.lastTriggerLabel}</span>
+        <span class="font-mono text-slate-600 tabular-nums">
+          尝试：{netSummary.lastAttemptLabel}
+        </span>
+        <span class="font-mono text-slate-600 tabular-nums">
+          应用：{netSummary.lastAppliedLabel}
+        </span>
+        <span class="text-slate-600">
+          nft 更新：{netSummary.lastNftUpdated ? '是' : '否'}
+        </span>
+        <span class="text-slate-600">
+          策略路由修复：{netSummary.lastPolicyRouteRepaired ? '是' : '否'}
+        </span>
+        {#if netSummary.lastReason}
+          <span class="text-[11px] text-slate-500 break-words w-full">
+            说明：{netSummary.lastReason}
+          </span>
+        {/if}
+      </div>
+    {/if}
+
     {#if warnings.length > 0}
       <div class="space-y-2.5">
         <div class="text-xs font-medium text-slate-700">诊断告警 ({warnings.length})</div>

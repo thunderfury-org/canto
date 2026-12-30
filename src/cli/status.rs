@@ -11,8 +11,8 @@ use crate::control::{
 };
 use crate::error::Result;
 use crate::network::{
-    GatewayDiagnosticsInput, cn_ip_meta_path, cn_ip_path, collect_gateway_diagnostics,
-    read_cn_ip_file, read_cn_ip_meta,
+    GatewayDiagnosticsInput, cidr_sets_equal, cn_ip_meta_path, cn_ip_path,
+    collect_gateway_diagnostics, read_cn_ip_file, read_cn_ip_meta,
 };
 use crate::singbox::probe_version_label;
 use crate::supervisor::ProcessSupervisor;
@@ -43,9 +43,16 @@ pub async fn handle_status(settings: Settings) -> Result<()> {
     let client = ControlClient::new(control_socket_path(&settings.canto.work_dir));
     let mut live_status_shown = false;
     let mut live_capture_active = None;
+    let mut live_applied_lan: Option<(Vec<String>, Vec<String>)> = None;
     match client.status_if_running().await {
         Ok(Some(snapshot)) => {
             live_capture_active = Some(snapshot.network_capture_active);
+            if snapshot.network.enabled {
+                live_applied_lan = Some((
+                    snapshot.network.applied_lan_ipv4_cidrs.clone(),
+                    snapshot.network.applied_lan_ipv6_cidrs.clone(),
+                ));
+            }
             log_live_gateway_status(&snapshot);
             live_status_shown = true;
         }
@@ -93,6 +100,7 @@ pub async fn handle_status(settings: Settings) -> Result<()> {
         &settings.web,
         &supervisor,
         live_capture_active.unwrap_or(gateway.network.enabled),
+        live_applied_lan.as_ref(),
     );
     Ok(())
 }
@@ -129,6 +137,7 @@ fn log_gateway_diagnostics(
     web_settings: &WebSettings,
     supervisor: &ProcessSupervisor,
     network_capture_active: bool,
+    live_applied_lan: Option<&(Vec<String>, Vec<String>)>,
 ) {
     let runtime_json = if gateway.singbox.config_path.exists() {
         info!(
@@ -210,6 +219,22 @@ fn log_gateway_diagnostics(
     );
     info!("LAN CIDRs: {}", diag.lan_ipv4_cidrs.join(", "));
     info!("LAN IPv6 CIDRs: {}", diag.lan_ipv6_cidrs.join(", "));
+    if let Some((applied_v4, applied_v6)) = live_applied_lan {
+        if !cidr_sets_equal(&diag.lan_ipv4_cidrs, applied_v4) {
+            warn!(
+                "LAN IPv4 topology drift detected: live=[{}], applied=[{}]; run `canto refresh network` to reconcile",
+                diag.lan_ipv4_cidrs.join(", "),
+                applied_v4.join(", ")
+            );
+        }
+        if !cidr_sets_equal(&diag.lan_ipv6_cidrs, applied_v6) {
+            warn!(
+                "LAN IPv6 topology drift detected: live=[{}], applied=[{}]; run `canto refresh network` to reconcile",
+                diag.lan_ipv6_cidrs.join(", "),
+                applied_v6.join(", ")
+            );
+        }
+    }
     info!("dns_bypass_gids: {:?}", diag.dns_bypass_gids);
     if let Some(warning) = diag.missing_sniff_warning {
         warn!("{}", warning.message);
@@ -342,6 +367,35 @@ fn log_live_gateway_status(snapshot: &GatewayStatusSnapshot) {
         );
     } else if let Some(ref reason) = cn.last_reason {
         info!("cn_ip refresh note: {reason}");
+    }
+    let net = &snapshot.network;
+    info!(
+        "network: enabled={}, watcher_active={}, in_flight={}, applied_lan_ipv4=[{}], applied_lan_ipv6=[{}]",
+        net.enabled,
+        net.watcher_active,
+        net.in_flight,
+        net.applied_lan_ipv4_cidrs.join(", "),
+        net.applied_lan_ipv6_cidrs.join(", ")
+    );
+    info!(
+        "network refresh timestamps: last_attempt={}, last_trigger={}, last_success={}, last_applied={}, nft_updated={}, policy_route_repaired={}",
+        net.last_attempt_at.as_deref().unwrap_or("none"),
+        net.last_trigger
+            .map(RefreshTrigger::as_str)
+            .unwrap_or("none"),
+        net.last_success_at.as_deref().unwrap_or("none"),
+        net.last_applied_at.as_deref().unwrap_or("none"),
+        net.last_nft_updated,
+        net.last_policy_route_repaired
+    );
+    if let Some(outcome) = net.last_outcome {
+        info!(
+            "network refresh last outcome: {} ({})",
+            outcome.as_str(),
+            net.last_reason.as_deref().unwrap_or("")
+        );
+    } else if let Some(ref reason) = net.last_reason {
+        info!("network refresh note: {reason}");
     }
     log_live_sing_box_status(&snapshot.sing_box);
 }

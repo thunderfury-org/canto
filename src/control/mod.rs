@@ -1,5 +1,6 @@
 pub mod lifecycle;
 pub mod logs;
+pub mod network;
 pub mod protocol;
 pub mod recovery;
 pub mod schedule;
@@ -9,13 +10,14 @@ pub mod uds;
 
 pub use lifecycle::{InitialLifecycleConfig, LifecycleOpGuard, classify_config_change};
 pub use logs::{DEFAULT_LOG_CAPACITY, LogEntry, LogFilter, LogRingBuffer, LogSource};
+pub use network::NetworkRefreshOutcomeRecord;
 pub use protocol::{
     CONTROL_SOCKET_FILE, CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, ConfigChangeTier,
     ControlRequest, ControlResponse, GatewayActionResponse, GatewayLifecycleState,
-    GatewayStatusSnapshot, RecoveryMode, RecoveryObservabilitySnapshot, RecoveryTrigger,
-    RefreshTrigger, RefreshTriggerResponse, ScheduleMode, SingBoxObservabilitySnapshot,
-    SingBoxOperation, SingBoxUpdateResponse, SingBoxUpdateStatus, SourceObservabilitySnapshot,
-    control_socket_path,
+    GatewayStatusSnapshot, NetworkObservabilitySnapshot, NetworkRefreshTriggerResponse,
+    RecoveryMode, RecoveryObservabilitySnapshot, RecoveryTrigger, RefreshTrigger,
+    RefreshTriggerResponse, ScheduleMode, SingBoxObservabilitySnapshot, SingBoxOperation,
+    SingBoxUpdateResponse, SingBoxUpdateStatus, SourceObservabilitySnapshot, control_socket_path,
 };
 pub use recovery::{
     AutoRecoveryGuard, DEFAULT_RECOVERY_BACKOFF_STEPS, DEFAULT_RECOVERY_STABILITY_WINDOW,
@@ -30,8 +32,8 @@ pub use singbox::{
 };
 pub use state::{
     CnIpInflightGuard, CnIpRefreshOutcomeRecord, GatewayCommand, GatewayControlHandle,
-    InflightGuard, InitialCnIpStatusConfig, InitialStatusConfig, PendingRefreshReply,
-    SourceInflightGuard, StandbyInstallOverrides, execute_cn_ip_refresh,
+    InflightGuard, InitialCnIpStatusConfig, InitialStatusConfig, NetworkInflightGuard,
+    PendingRefreshReply, SourceInflightGuard, StandbyInstallOverrides, execute_cn_ip_refresh,
     execute_cn_ip_sighup_reload, execute_source_refresh,
 };
 pub use uds::{

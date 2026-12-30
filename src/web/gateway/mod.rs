@@ -38,9 +38,9 @@ use crate::singbox::{GitHubReleaseClient, check_sing_box, resolve_binary_paths};
 use crate::web::gateway::dto::{
     ApplyGatewayConfigResponse, GatewayActionDto, GatewayConfigDto, GatewayConfigResponse,
     GatewayHttpStatusResponse, LogsQuery, LogsResponse, OptionalForceRequest, PreviewNftRequest,
-    PreviewNftResponse, RefreshCnIpDto, RefreshSourceDto, SingBoxCheckDto, SingBoxCheckRequest,
-    SingBoxInstallRequest, SingBoxUpdateDto, SingBoxUpdateRequest, TestSourceRequest,
-    TestSourceResponse,
+    PreviewNftResponse, RefreshCnIpDto, RefreshNetworkDto, RefreshSourceDto, SingBoxCheckDto,
+    SingBoxCheckRequest, SingBoxInstallRequest, SingBoxUpdateDto, SingBoxUpdateRequest,
+    TestSourceRequest, TestSourceResponse,
 };
 use crate::web::state::WebState;
 
@@ -55,6 +55,7 @@ pub fn gateway_router() -> Router<WebState> {
         .route("/restart", post(restart_sing_box))
         .route("/refresh/source", post(refresh_source))
         .route("/refresh/cn-ip", post(refresh_cn_ip))
+        .route("/refresh/network", post(refresh_network))
         .route("/singbox/check", post(singbox_check))
         .route("/singbox/install", post(singbox_install))
         .route("/singbox/update", post(singbox_update))
@@ -387,6 +388,23 @@ async fn refresh_cn_ip(State(state): State<WebState>, body: Bytes) -> Response {
     };
     match handle.refresh_cn_ip(req.force).await {
         Ok(resp) => (StatusCode::OK, Json(RefreshCnIpDto::from(resp))).into_response(),
+        Err(err) => canto_error_response(err),
+    }
+}
+
+async fn refresh_network(State(state): State<WebState>, body: Bytes) -> Response {
+    let Some(handle) = require_gateway(&state) else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "gateway control handle unavailable",
+        );
+    };
+    let req: OptionalForceRequest = match parse_optional_json(&body) {
+        Ok(r) => r,
+        Err(err) => return canto_error_response(err),
+    };
+    match handle.refresh_network(req.force).await {
+        Ok(resp) => (StatusCode::OK, Json(RefreshNetworkDto::from(resp))).into_response(),
         Err(err) => canto_error_response(err),
     }
 }

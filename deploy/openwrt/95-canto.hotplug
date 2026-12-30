@@ -1,0 +1,24 @@
+#!/bin/sh
+
+# OpenWrt iface hotplug hook for canto (install to /etc/hotplug.d/iface/95-canto).
+# Triggers an asynchronous topology/policy-route check without blocking netifd.
+
+[ "$INTERFACE" = "loopback" ] && exit 0
+
+case "$ACTION" in
+	ifup|ifupdate|ifdown)
+		;;
+	*)
+		exit 0
+		;;
+esac
+
+BIN=/usr/bin/canto
+CONF=/etc/canto/canto.toml
+SOCK=/etc/canto/run/canto.sock
+
+if [ -x "$BIN" ] && [ -f "$CONF" ] && [ -S "$SOCK" ]; then
+	"$BIN" --config "$CONF" refresh network >/dev/null 2>&1 &
+fi
+
+exit 0

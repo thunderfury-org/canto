@@ -1,5 +1,6 @@
 pub mod gateway_apply;
 pub mod gateway_loop;
+pub(crate) mod network_watch;
 pub mod process;
 pub(crate) mod recovery;
 pub mod switch;

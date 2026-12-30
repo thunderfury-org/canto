@@ -30,11 +30,47 @@ pub fn baseline_lan_ipv6_cidrs() -> Vec<String> {
         .collect()
 }
 
+/// Normalizes a CIDR string (RFC 5952 canonicalization for IPv6 prefixes).
+pub fn canonicalize_cidr(cidr: &str) -> String {
+    let trimmed = cidr.trim();
+    if let Some((ip_str, prefix_str)) = trimmed.split_once('/')
+        && let Ok(addr) = ip_str.parse::<Ipv6Addr>()
+        && let Ok(prefix) = prefix_str.parse::<u8>()
+        && prefix <= 128
+    {
+        return format!("{addr}/{prefix}");
+    }
+    trimmed.to_string()
+}
+
+/// Canonicalizes, sorts, and deduplicates a CIDR list for order-independent comparison.
+pub fn canonicalize_cidrs(cidrs: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = cidrs.iter().map(|c| canonicalize_cidr(c)).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Returns true if two CIDR lists represent the exact same canonical set.
+pub fn cidr_sets_equal(a: &[String], b: &[String]) -> bool {
+    canonicalize_cidrs(a) == canonicalize_cidrs(b)
+}
+
 /// Resolves LAN CIDRs used as the nftables source allowlist.
 ///
 /// Non-empty `configured` values win. Otherwise Linux auto-detects
 /// `scope link` routes; other platforms and detection failures fall back to RFC1918.
 pub fn resolve_lan_cidrs(configured: &[String]) -> Result<Vec<String>> {
+    resolve_lan_cidrs_inner(configured, false)
+}
+
+/// Strict variant for live topology refresh: propagates `ip -4 route` failures
+/// instead of silently falling back to RFC1918 so active `@lan_ipv4` is preserved.
+pub fn resolve_lan_cidrs_strict(configured: &[String]) -> Result<Vec<String>> {
+    resolve_lan_cidrs_inner(configured, true)
+}
+
+fn resolve_lan_cidrs_inner(configured: &[String], strict: bool) -> Result<Vec<String>> {
     if !configured.is_empty() {
         let cidrs = validate_ipv4_cidrs(configured, "network.lan_cidrs")?;
         info!("Using configured LAN CIDRs: {}", cidrs.join(", "));
@@ -52,6 +88,11 @@ pub fn resolve_lan_cidrs(configured: &[String]) -> Result<Vec<String>> {
             Ok(fallback_lan_cidrs())
         }
         Err(e) => {
+            #[cfg(target_os = "linux")]
+            if strict {
+                return Err(e);
+            }
+            let _ = strict;
             warn!("LAN CIDR detection failed ({e}); falling back to RFC1918");
             Ok(fallback_lan_cidrs())
         }
@@ -64,25 +105,48 @@ pub fn resolve_lan_cidrs(configured: &[String]) -> Result<Vec<String>> {
 /// are validated and merged onto the baseline; otherwise direct global unicast LAN prefixes
 /// are auto-detected from `ip -6 route show` (excluding `via` gateway routes).
 pub fn resolve_lan_ipv6_cidrs(configured: &[String]) -> Result<Vec<String>> {
+    resolve_lan_ipv6_cidrs_inner(configured, false)
+}
+
+/// Strict variant for live topology refresh: propagates `ip -6 route` failures
+/// instead of silently reverting `@lan_ipv6` to baseline. A valid route table with
+/// no global unicast prefix legitimately reverts to `fe80::/10, fc00::/7`.
+pub fn resolve_lan_ipv6_cidrs_strict(configured: &[String]) -> Result<Vec<String>> {
+    resolve_lan_ipv6_cidrs_inner(configured, true)
+}
+
+fn resolve_lan_ipv6_cidrs_inner(configured: &[String], strict: bool) -> Result<Vec<String>> {
     let mut cidrs = baseline_lan_ipv6_cidrs();
     if !configured.is_empty() {
         let extras = validate_ipv6_cidrs(configured, "network.lan_ipv6_cidrs")?;
         for cidr in extras {
-            if !is_covered_by_baseline_ipv6(&cidr)
-                && !cidrs.iter().any(|existing| existing == &cidr)
+            let canonical = canonicalize_cidr(&cidr);
+            if !is_covered_by_baseline_ipv6(&canonical)
+                && !cidrs.iter().any(|existing| existing == &canonical)
             {
-                cidrs.push(cidr);
+                cidrs.push(canonical);
             }
         }
         info!("Using LAN IPv6 CIDRs: {}", cidrs.join(", "));
         return Ok(cidrs);
     }
 
-    if let Ok(detected) = detect_lan_ipv6_cidrs() {
-        for cidr in detected {
-            if !cidrs.iter().any(|existing| existing == &cidr) {
-                cidrs.push(cidr);
+    match detect_lan_ipv6_cidrs() {
+        Ok(detected) => {
+            for cidr in detected {
+                let canonical = canonicalize_cidr(&cidr);
+                if !cidrs.iter().any(|existing| existing == &canonical) {
+                    cidrs.push(canonical);
+                }
             }
+        }
+        Err(e) => {
+            #[cfg(target_os = "linux")]
+            if strict {
+                return Err(e);
+            }
+            let _ = strict;
+            warn!("LAN IPv6 CIDR detection failed ({e}); using baseline prefixes only");
         }
     }
     info!("Resolved LAN IPv6 CIDRs: {}", cidrs.join(", "));
@@ -151,8 +215,9 @@ pub fn parse_ipv6_lan_cidrs(route_table: &str) -> Vec<String> {
         if is_skipped_iface(iface, true) || is_covered_by_baseline_ipv6(first) {
             continue;
         }
-        if !cidrs.iter().any(|existing: &String| existing == first) {
-            cidrs.push(first.to_string());
+        let canonical = canonicalize_cidr(first);
+        if !cidrs.iter().any(|existing: &String| existing == &canonical) {
+            cidrs.push(canonical);
         }
     }
     cidrs
@@ -389,5 +454,44 @@ fe80::/64 dev docker0 proto kernel metric 256 pref medium
             resolve_lan_ipv6_cidrs(&["2408::/32".to_string(), "fd12::/48".to_string()]).unwrap();
         assert_eq!(configured, vec!["fe80::/10", "fc00::/7", "2408::/32"]);
         assert!(resolve_lan_ipv6_cidrs(&["192.168.5.0/24".to_string()]).is_err());
+    }
+
+    #[test]
+    fn test_canonicalize_cidr_and_order_independent_equality() {
+        assert_eq!(
+            canonicalize_cidr("2408:0826:0000:0000::/64"),
+            "2408:826::/64"
+        );
+        assert_eq!(
+            canonicalize_cidr("2001:0DB8:0001:0000::/64"),
+            "2001:db8:1::/64"
+        );
+        assert_eq!(canonicalize_cidr(" 192.168.1.0/24 "), "192.168.1.0/24");
+
+        let a = vec![
+            "2408:0826:0000:0000::/64".to_string(),
+            "fc00::/7".to_string(),
+            "fe80::/10".to_string(),
+            "fe80::/10".to_string(),
+        ];
+        let b = vec![
+            "fe80::/10".to_string(),
+            "2408:826::/64".to_string(),
+            "fc00::/7".to_string(),
+        ];
+        assert!(cidr_sets_equal(&a, &b));
+        assert!(!cidr_sets_equal(&a, &["fe80::/10".to_string()]));
+    }
+
+    #[test]
+    fn test_strict_resolve_preserves_explicit_config_and_canonicalizes_ipv6() {
+        let v4 = resolve_lan_cidrs_strict(&[" 10.20.0.0/16 ".to_string()]).unwrap();
+        assert_eq!(v4, vec!["10.20.0.0/16"]);
+
+        let v6 = resolve_lan_ipv6_cidrs_strict(&["2408:0826:0000::/48".to_string()]).unwrap();
+        assert_eq!(v6, vec!["fe80::/10", "fc00::/7", "2408:826::/48"]);
+
+        let table = "2408:0826:0000:0000::/64 dev br-lan proto static metric 1024\n";
+        assert_eq!(parse_ipv6_lan_cidrs(table), vec!["2408:826::/64"]);
     }
 }

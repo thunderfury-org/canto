@@ -295,6 +295,15 @@ class GatewayStore {
     );
   }
 
+  refreshGatewayNetwork(force = false) {
+    return this.runAction(
+      'network',
+      '/api/gateway/refresh/network',
+      { force: Boolean(force) },
+      { failureStatuses: ['failed'] },
+    );
+  }
+
   /** @param {string | { version?: string, binary?: string, apiBaseUrl?: string, target?: string }} [input] */
   async checkSingBoxUpdate(input = '') {
     this.singBoxChecking = true;

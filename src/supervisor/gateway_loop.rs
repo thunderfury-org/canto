@@ -19,9 +19,10 @@ use crate::control::{
     execute_source_refresh, spawn_sing_box_update_staging,
 };
 use crate::error::{CantoError, Result};
-use crate::network::{CN_IP_CANDIDATE_TIMEOUT, NetworkGuard};
+use crate::network::{CN_IP_CANDIDATE_TIMEOUT, NetlinkRecvError, NetworkGuard};
 use crate::singbox::{GitHubReleaseClient, SingBoxBinaryPaths};
 use crate::supervisor::gateway_apply::{build_initial_status_parts, wait_health_window};
+use crate::supervisor::network_watch::{NetworkWatcherState, execute_network_refresh_for_state};
 use crate::supervisor::process::{DEFAULT_HEALTH_WINDOW, ProcessSupervisor};
 use crate::supervisor::recovery::{AutoAttemptSource, BootAction};
 use crate::supervisor::switch::{BinarySwitchPlan, SwitchOutcome, execute_binary_switch};
@@ -63,6 +64,7 @@ pub(super) struct RunningState {
     pub(super) binary_paths: SingBoxBinaryPaths,
     pub(super) config_engine: RuntimeConfigEngine,
     pub(super) network_guard: Option<NetworkGuard>,
+    pub(super) network_watcher: NetworkWatcherState,
     pub(super) apply_network: bool,
     pub(super) cnip_enabled: bool,
     pub(super) resolved_cn_ip_urls: Vec<String>,
@@ -407,6 +409,12 @@ impl GatewayRuntime {
                 )));
                 RuntimePhase::Standby
             }
+            GatewayCommand::RefreshNetwork { guard, .. } => {
+                guard.complete(Err(CantoError::Conflict(
+                    "gateway is not running".to_string(),
+                )));
+                RuntimePhase::Standby
+            }
             GatewayCommand::UpdateSingBox { guard, .. }
             | GatewayCommand::RollbackSingBox { guard } => {
                 guard.complete(Err(CantoError::Conflict(
@@ -432,6 +440,7 @@ impl GatewayRuntime {
         let source_deadline = self.handle.next_source_deadline();
         let cnip_deadline = self.handle.next_cn_ip_deadline();
         let stability_deadline = self.handle.next_recovery_stability_deadline();
+        let netlink_deadline = state.network_watcher.next_deadline();
 
         enum Event {
             ChildExited(std::io::Result<std::process::ExitStatus>),
@@ -441,6 +450,8 @@ impl GatewayRuntime {
             SourceDue,
             CnIpDue,
             StabilityReached,
+            NetlinkChanged(std::result::Result<(), NetlinkRecvError>),
+            NetlinkDue,
         }
 
         let event = {
@@ -455,6 +466,8 @@ impl GatewayRuntime {
                     _ = sleep_until_opt(source_deadline) => Event::SourceDue,
                     _ = sleep_until_opt(cnip_deadline) => Event::CnIpDue,
                     _ = sleep_until_opt(stability_deadline) => Event::StabilityReached,
+                    nl = state.network_watcher.recv_event() => Event::NetlinkChanged(nl),
+                    _ = sleep_until_opt(netlink_deadline) => Event::NetlinkDue,
                 }
             }
             #[cfg(not(unix))]
@@ -466,6 +479,8 @@ impl GatewayRuntime {
                     _ = sleep_until_opt(source_deadline) => Event::SourceDue,
                     _ = sleep_until_opt(cnip_deadline) => Event::CnIpDue,
                     _ = sleep_until_opt(stability_deadline) => Event::StabilityReached,
+                    nl = state.network_watcher.recv_event() => Event::NetlinkChanged(nl),
+                    _ = sleep_until_opt(netlink_deadline) => Event::NetlinkDue,
                 }
             }
         };
@@ -475,6 +490,9 @@ impl GatewayRuntime {
                 ProcessSupervisor::terminate_child(&mut state.child).await;
                 cleanup_running_tasks(&mut state).await;
                 self.handle.set_sing_box_pid(None);
+                state.network_watcher.stop(&self.handle);
+                self.handle
+                    .reset_network_standby(Some("gateway is not running".to_string()));
                 drop(state.network_guard);
                 RuntimePhase::Shutdown(Ok(()))
             }
@@ -482,8 +500,33 @@ impl GatewayRuntime {
                 self.handle.mark_recovery_stable();
                 RuntimePhase::Running(Box::new(state))
             }
+            Event::NetlinkChanged(res) => {
+                state
+                    .network_watcher
+                    .handle_recv_result(res, Instant::now(), &self.handle);
+                RuntimePhase::Running(Box::new(state))
+            }
+            Event::NetlinkDue => {
+                if state.network_watcher.take_if_due(Instant::now())
+                    && let Some(guard) = self.handle.begin_auto_network_refresh()
+                {
+                    execute_network_refresh_for_state(
+                        &mut state,
+                        RefreshTrigger::Netlink,
+                        false,
+                        guard,
+                        &self.handle,
+                        self.opts.no_network,
+                    )
+                    .await;
+                }
+                RuntimePhase::Running(Box::new(state))
+            }
             Event::ChildExited(status) => {
                 cleanup_running_tasks(&mut state).await;
+                state.network_watcher.stop(&self.handle);
+                self.handle
+                    .reset_network_standby(Some("gateway is not running".to_string()));
                 drop(state.network_guard);
                 self.handle.set_sing_box_pid(None);
                 match ProcessSupervisor::map_exit_status(status) {
@@ -716,6 +759,18 @@ impl GatewayRuntime {
                 .await;
                 RuntimePhase::Running(Box::new(state))
             }
+            GatewayCommand::RefreshNetwork { force, guard } => {
+                execute_network_refresh_for_state(
+                    &mut state,
+                    RefreshTrigger::Manual,
+                    force,
+                    guard,
+                    &self.handle,
+                    self.opts.no_network,
+                )
+                .await;
+                RuntimePhase::Running(Box::new(state))
+            }
             GatewayCommand::UpdateSingBox {
                 version,
                 force,
@@ -845,6 +900,9 @@ impl GatewayRuntime {
             Ok(SwitchOutcome::Shutdown) => {
                 cleanup_staging_task(&state.staging_shutdown_tx, &mut state.active_staging_task)
                     .await;
+                state.network_watcher.stop(&self.handle);
+                self.handle
+                    .reset_network_standby(Some("gateway is not running".to_string()));
                 drop(state.network_guard);
                 RuntimePhase::Shutdown(Ok(()))
             }

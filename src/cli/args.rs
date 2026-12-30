@@ -116,6 +116,8 @@ pub enum RefreshTarget {
     Source,
     /// Refresh the CN IP bypass list (cn_ip.txt)
     CnIp,
+    /// Re-probe LAN CIDRs, check table 167 policy routing, and repair nftables rules if needed
+    Network,
 }
 
 #[derive(Subcommand, Debug)]
@@ -178,6 +180,21 @@ mod tests {
             panic!("expected Refresh");
         };
         assert_eq!(args.target, RefreshTarget::CnIp);
+        assert!(args.force);
+
+        let net_refresh = Cli::try_parse_from(["canto", "refresh", "network"]).unwrap();
+        let Commands::Refresh(args) = net_refresh.command else {
+            panic!("expected Refresh");
+        };
+        assert_eq!(args.target, RefreshTarget::Network);
+        assert!(!args.force);
+
+        let net_refresh_force =
+            Cli::try_parse_from(["canto", "refresh", "network", "--force"]).unwrap();
+        let Commands::Refresh(args) = net_refresh_force.command else {
+            panic!("expected Refresh");
+        };
+        assert_eq!(args.target, RefreshTarget::Network);
         assert!(args.force);
 
         let offline_update = Cli::try_parse_from(["canto", "config", "update-cn-ip"]).unwrap();

@@ -11,9 +11,14 @@ use crate::network::host::{
     check_bridge_nf_tproxy_warning, check_fw4_syn_flood_warning, prepare_kernel_tproxy,
     resolve_dns_bypass_gids,
 };
-use crate::network::lan::{resolve_lan_cidrs, resolve_lan_ipv6_cidrs};
+use crate::network::lan::{
+    cidr_sets_equal, resolve_lan_cidrs, resolve_lan_cidrs_strict, resolve_lan_ipv6_cidrs,
+    resolve_lan_ipv6_cidrs_strict,
+};
 use crate::network::nftables::{NftablesManager, ResolvedNetworkAssets};
-use crate::network::route::{remove_policy_rules, setup_policy_routing, teardown_policy_routing};
+use crate::network::route::{
+    check_policy_routing, remove_policy_rules, setup_policy_routing, teardown_policy_routing,
+};
 use crate::time::now_unix_secs;
 
 pub const SING_BOX_TABLE: &str = "sing-box";
@@ -33,6 +38,155 @@ pub struct NetworkReconfigureInput<'a> {
     pub work_dir: &'a Path,
     pub hints: RuntimeNetworkHints,
     pub web_port: Option<u16>,
+}
+
+/// Result of a live network topology and policy-routing self-check/refresh pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkTopologyRefreshReport {
+    pub updated_nft: bool,
+    pub policy_route_repaired: bool,
+    pub lan_ipv4_cidrs: Vec<String>,
+    pub lan_ipv6_cidrs: Vec<String>,
+    pub message: String,
+}
+
+/// Snapshot of a `NetworkGuard`'s enforced state that can be refreshed inside
+/// `tokio::task::spawn_blocking` without moving `NetworkGuard` (and its `Drop`) out of `RunningState`.
+#[derive(Debug, Clone)]
+pub struct NetworkTopologySnapshot {
+    pub settings: NetworkSettings,
+    pub assets: ResolvedNetworkAssets,
+}
+
+/// Outcome returned by `refresh_topology_snapshot` for committing back into `NetworkGuard`.
+#[derive(Debug, Clone)]
+pub struct NetworkTopologyApplyOutcome {
+    pub report: NetworkTopologyRefreshReport,
+    pub updated_assets: Option<ResolvedNetworkAssets>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TopologyRefreshPlan {
+    pub ipv4_changed: bool,
+    pub ipv6_changed: bool,
+    pub need_nft_apply: bool,
+    pub need_route_repair: bool,
+}
+
+/// Computes minimal nftables and policy-routing actions for a topology refresh pass.
+pub fn plan_topology_refresh(
+    current_ipv4: &[String],
+    next_ipv4: &[String],
+    current_ipv6: &[String],
+    next_ipv6: &[String],
+    table_exists: bool,
+    policy_route_intact: bool,
+    force: bool,
+) -> TopologyRefreshPlan {
+    let ipv4_changed = !cidr_sets_equal(current_ipv4, next_ipv4);
+    let ipv6_changed = !cidr_sets_equal(current_ipv6, next_ipv6);
+    let need_nft_apply = force || ipv4_changed || ipv6_changed || !table_exists;
+    let need_route_repair = force || !policy_route_intact;
+    TopologyRefreshPlan {
+        ipv4_changed,
+        ipv6_changed,
+        need_nft_apply,
+        need_route_repair,
+    }
+}
+
+/// Executes a strict live network topology check and repairs policy routing / `table inet canto`
+/// as needed without writing to disk or restarting `sing-box`.
+pub fn refresh_topology_snapshot(
+    snapshot: &NetworkTopologySnapshot,
+    force: bool,
+) -> Result<NetworkTopologyApplyOutcome> {
+    let next_ipv4 = resolve_lan_cidrs_strict(&snapshot.settings.lan_cidrs)?;
+    let next_ipv6 = resolve_lan_ipv6_cidrs_strict(&snapshot.settings.lan_ipv6_cidrs)?;
+    let table_exists = NftablesManager::table_exists()?;
+    let policy_intact =
+        check_policy_routing(snapshot.settings.fwmark, snapshot.settings.rule_priority)?;
+
+    let plan = plan_topology_refresh(
+        &snapshot.assets.lan_ipv4,
+        &next_ipv4,
+        &snapshot.assets.lan_ipv6,
+        &next_ipv6,
+        table_exists,
+        policy_intact,
+        force,
+    );
+
+    if !plan.need_nft_apply && !plan.need_route_repair {
+        return Ok(NetworkTopologyApplyOutcome {
+            report: NetworkTopologyRefreshReport {
+                updated_nft: false,
+                policy_route_repaired: false,
+                lan_ipv4_cidrs: snapshot.assets.lan_ipv4.clone(),
+                lan_ipv6_cidrs: snapshot.assets.lan_ipv6.clone(),
+                message: "Network topology, table inet canto, and policy routing unchanged"
+                    .to_string(),
+            },
+            updated_assets: None,
+        });
+    }
+
+    let mut policy_route_repaired = false;
+    if plan.need_route_repair {
+        setup_policy_routing(snapshot.settings.fwmark, snapshot.settings.rule_priority)?;
+        policy_route_repaired = true;
+    }
+
+    let mut updated_assets = None;
+    let mut updated_nft = false;
+    let mut active_ipv4 = snapshot.assets.lan_ipv4.clone();
+    let mut active_ipv6 = snapshot.assets.lan_ipv6.clone();
+
+    if plan.need_nft_apply {
+        let mut next_assets = snapshot.assets.clone();
+        next_assets.lan_ipv4 = next_ipv4;
+        next_assets.lan_ipv6 = next_ipv6;
+        NftablesManager::new(&snapshot.settings)
+            .with_assets(&next_assets)
+            .apply()?;
+        active_ipv4 = next_assets.lan_ipv4.clone();
+        active_ipv6 = next_assets.lan_ipv6.clone();
+        updated_assets = Some(next_assets);
+        updated_nft = true;
+    }
+
+    let mut reasons = Vec::new();
+    if force {
+        reasons.push("forced refresh");
+    } else {
+        if plan.ipv4_changed {
+            reasons.push("LAN IPv4 CIDRs changed");
+        }
+        if plan.ipv6_changed {
+            reasons.push("LAN IPv6 CIDRs changed");
+        }
+        if !table_exists {
+            reasons.push("table inet canto was missing");
+        }
+        if !policy_intact {
+            reasons.push("table 167 policy routing repaired");
+        }
+    }
+    let message = format!(
+        "Network rules refreshed ({}; nft_updated={updated_nft}, policy_route_repaired={policy_route_repaired})",
+        reasons.join(", ")
+    );
+
+    Ok(NetworkTopologyApplyOutcome {
+        report: NetworkTopologyRefreshReport {
+            updated_nft,
+            policy_route_repaired,
+            lan_ipv4_cidrs: active_ipv4,
+            lan_ipv6_cidrs: active_ipv6,
+            message,
+        },
+        updated_assets,
+    })
 }
 
 pub struct NetworkGuard {
@@ -113,6 +267,34 @@ impl NetworkGuard {
 
     pub fn current_hints(&self) -> &RuntimeNetworkHints {
         &self.assets.hints
+    }
+
+    pub fn current_lan_ipv4(&self) -> &[String] {
+        &self.assets.lan_ipv4
+    }
+
+    pub fn current_lan_ipv6(&self) -> &[String] {
+        &self.assets.lan_ipv6
+    }
+
+    pub fn topology_snapshot(&self) -> NetworkTopologySnapshot {
+        NetworkTopologySnapshot {
+            settings: self.settings.clone(),
+            assets: self.assets.clone(),
+        }
+    }
+
+    pub fn commit_topology_assets(&mut self, next_assets: ResolvedNetworkAssets) {
+        self.assets = next_assets;
+    }
+
+    /// Refreshes LAN CIDR sets, `table inet canto`, and `table 167` policy routing in place.
+    pub fn refresh_topology(&mut self, force: bool) -> Result<NetworkTopologyRefreshReport> {
+        let outcome = refresh_topology_snapshot(&self.topology_snapshot(), force)?;
+        if let Some(next_assets) = outcome.updated_assets {
+            self.assets = next_assets;
+        }
+        Ok(outcome.report)
     }
 
     /// Atomically reconfigures policy routing and `table inet canto` for updated
@@ -388,5 +570,59 @@ mod tests {
                 .to_string()
                 .contains("rule_priority")
         );
+    }
+
+    #[test]
+    fn test_plan_topology_refresh_covers_all_triggers() {
+        let v4 = vec!["192.168.1.0/24".to_string(), "10.0.0.0/24".to_string()];
+        let v4_reordered = vec!["10.0.0.0/24".to_string(), "192.168.1.0/24".to_string()];
+        let v6 = vec![
+            "fe80::/10".to_string(),
+            "fc00::/7".to_string(),
+            "2408:0826:0000::/64".to_string(),
+        ];
+        let v6_canonical = vec![
+            "fe80::/10".to_string(),
+            "fc00::/7".to_string(),
+            "2408:826::/64".to_string(),
+        ];
+        let v6_rotated = vec![
+            "fe80::/10".to_string(),
+            "fc00::/7".to_string(),
+            "2408:9999::/64".to_string(),
+        ];
+
+        // Intact + canonical equal -> no-op
+        let noop = plan_topology_refresh(&v4, &v4_reordered, &v6, &v6_canonical, true, true, false);
+        assert_eq!(
+            noop,
+            TopologyRefreshPlan {
+                ipv4_changed: false,
+                ipv6_changed: false,
+                need_nft_apply: false,
+                need_route_repair: false,
+            }
+        );
+
+        // IPv6 prefix rotated -> rebuild nft only, leave policy routing untouched
+        let rotated = plan_topology_refresh(&v4, &v4, &v6, &v6_rotated, true, true, false);
+        assert!(rotated.ipv6_changed);
+        assert!(rotated.need_nft_apply);
+        assert!(!rotated.need_route_repair);
+
+        // Table missing externally -> rebuild nft even with identical CIDRs
+        let missing_table = plan_topology_refresh(&v4, &v4, &v6, &v6, false, true, false);
+        assert!(missing_table.need_nft_apply);
+        assert!(!missing_table.need_route_repair);
+
+        // Policy route drifted -> repair policy routing without rewriting nft
+        let drifted_route = plan_topology_refresh(&v4, &v4, &v6, &v6, true, false, false);
+        assert!(!drifted_route.need_nft_apply);
+        assert!(drifted_route.need_route_repair);
+
+        // Force -> both unconditionally
+        let forced = plan_topology_refresh(&v4, &v4, &v6, &v6, true, true, true);
+        assert!(forced.need_nft_apply);
+        assert!(forced.need_route_repair);
     }
 }

@@ -33,6 +33,7 @@ pub enum RefreshTrigger {
     Periodic,
     Manual,
     Sighup,
+    Netlink,
 }
 
 impl RefreshTrigger {
@@ -41,6 +42,7 @@ impl RefreshTrigger {
             Self::Periodic => "periodic",
             Self::Manual => "manual",
             Self::Sighup => "sighup",
+            Self::Netlink => "netlink",
         }
     }
 }
@@ -147,6 +149,10 @@ pub enum ControlRequest {
         #[serde(default)]
         force: bool,
     },
+    RefreshNetwork {
+        #[serde(default)]
+        force: bool,
+    },
     UpdateSingBox {
         #[serde(default)]
         version: Option<String>,
@@ -159,13 +165,30 @@ pub enum ControlRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ControlResponse {
-    Status { status: Box<GatewayStatusSnapshot> },
-    LifecycleResult { result: GatewayActionResponse },
-    RefreshResult { result: RefreshTriggerResponse },
-    CnIpRefreshResult { result: CnIpRefreshTriggerResponse },
-    SingBoxUpdateResult { result: SingBoxUpdateResponse },
-    Conflict { message: String },
-    Error { message: String },
+    Status {
+        status: Box<GatewayStatusSnapshot>,
+    },
+    LifecycleResult {
+        result: GatewayActionResponse,
+    },
+    RefreshResult {
+        result: RefreshTriggerResponse,
+    },
+    CnIpRefreshResult {
+        result: CnIpRefreshTriggerResponse,
+    },
+    NetworkRefreshResult {
+        result: NetworkRefreshTriggerResponse,
+    },
+    SingBoxUpdateResult {
+        result: SingBoxUpdateResponse,
+    },
+    Conflict {
+        message: String,
+    },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +235,40 @@ pub struct CnIpRefreshTriggerResponse {
     pub cidr_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_source_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkRefreshTriggerResponse {
+    pub status: RefreshStatus,
+    pub message: String,
+    pub updated_nft: bool,
+    pub policy_route_repaired: bool,
+    pub lan_ipv4_cidrs: Vec<String>,
+    pub lan_ipv6_cidrs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkObservabilitySnapshot {
+    pub enabled: bool,
+    pub watcher_active: bool,
+    pub applied_lan_ipv4_cidrs: Vec<String>,
+    pub applied_lan_ipv6_cidrs: Vec<String>,
+    pub in_flight: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_attempt_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_trigger: Option<RefreshTrigger>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_success_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_applied_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_outcome: Option<RefreshStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reason: Option<String>,
+    pub last_nft_updated: bool,
+    pub last_policy_route_repaired: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -282,6 +339,8 @@ pub struct GatewayStatusSnapshot {
     pub sing_box_pid: Option<u32>,
     #[serde(default)]
     pub recovery: RecoveryObservabilitySnapshot,
+    #[serde(default)]
+    pub network: NetworkObservabilitySnapshot,
     pub source: SourceObservabilitySnapshot,
     pub cn_ip: CnIpObservabilitySnapshot,
     pub sing_box: SingBoxObservabilitySnapshot,

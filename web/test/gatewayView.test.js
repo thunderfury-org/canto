@@ -19,6 +19,8 @@ import {
   formatCountdownCompact,
   getRecoveryTiming,
   summarizeRecoveryState,
+  detectTopologyDrift,
+  summarizeNetworkStatus,
 } from '../src/data/gatewayView.js';
 
 test('getLifecycleBadge maps all 4 states to light-slate console tones', () => {
@@ -81,6 +83,7 @@ test('formatGatewayTimestamp and schedule/outcome/trigger/startup labels stay cr
   assert.equal(formatRefreshTrigger('periodic'), '定时');
   assert.equal(formatRefreshTrigger('manual'), '手动');
   assert.equal(formatRefreshTrigger('sighup'), 'SIGHUP');
+  assert.equal(formatRefreshTrigger('netlink'), 'Netlink');
   assert.equal(formatRefreshTrigger(null), '暂无');
 
   assert.equal(formatStartupSource('live'), '在线拉取');
@@ -303,4 +306,56 @@ test('formatRecoveryTrigger, formatCountdownCompact, and summarizeRecoveryState 
   assert.equal(backoff.triggerLabel, '进程异常退出');
   assert.equal(backoff.pollIntervalMs, 3000);
   assert.equal(backoff.clockIntervalMs, 1000);
+});
+
+test('detectTopologyDrift and summarizeNetworkStatus flag live-vs-applied drift and watcher state', () => {
+  const inactive = detectTopologyDrift(
+    { enabled: false, appliedLanIpv4Cidrs: [], appliedLanIpv6Cidrs: [] },
+    { lanIpv4Cidrs: ['192.168.1.0/24'], lanIpv6Cidrs: ['fe80::/10', 'fc00::/7'] },
+  );
+  assert.equal(inactive.drifted, false);
+
+  const aligned = summarizeNetworkStatus(
+    {
+      enabled: true,
+      watcherActive: true,
+      appliedLanIpv4Cidrs: ['192.168.1.0/24', '10.0.0.0/24'],
+      appliedLanIpv6Cidrs: ['2408:826::/64', 'fc00::/7', 'fe80::/10'],
+      lastOutcome: 'unchanged',
+      lastTrigger: 'netlink',
+      lastAttemptAt: '2026-12-30T01:02:03Z',
+      lastNftUpdated: false,
+      lastPolicyRouteRepaired: false,
+    },
+    {
+      lanIpv4Cidrs: ['10.0.0.0/24', '192.168.1.0/24'],
+      lanIpv6Cidrs: ['fe80::/10', 'fc00::/7', '2408:826::/64'],
+    },
+  );
+  assert.equal(aligned.watcherLabel, 'Netlink: 监听中');
+  assert.equal(aligned.lastTriggerLabel, 'Netlink');
+  assert.equal(aligned.lastOutcome.label, '内容未变');
+  assert.equal(aligned.drift.drifted, false);
+
+  const drifted = summarizeNetworkStatus(
+    {
+      enabled: true,
+      watcherActive: false,
+      appliedLanIpv4Cidrs: ['192.168.1.0/24'],
+      appliedLanIpv6Cidrs: ['fe80::/10', 'fc00::/7', '2408:1111::/64'],
+      lastOutcome: 'failed',
+      lastTrigger: 'netlink',
+      lastReason: 'ip -6 route failed',
+    },
+    {
+      lanIpv4Cidrs: ['192.168.1.0/24'],
+      lanIpv6Cidrs: ['fe80::/10', 'fc00::/7', '2408:2222::/64'],
+    },
+  );
+  assert.equal(drifted.watcherLabel, 'Netlink: 不可用');
+  assert.equal(drifted.drift.drifted, true);
+  assert.equal(drifted.drift.ipv4Drifted, false);
+  assert.equal(drifted.drift.ipv6Drifted, true);
+  assert.deepEqual(drifted.drift.liveIpv6, ['2408:2222::/64', 'fc00::/7', 'fe80::/10']);
+  assert.deepEqual(drifted.drift.appliedIpv6, ['2408:1111::/64', 'fc00::/7', 'fe80::/10']);
 });

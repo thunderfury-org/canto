@@ -462,6 +462,12 @@ fn map_command(cmd: GatewayCommand) -> Option<SupervisorTick> {
             )));
             None
         }
+        GatewayCommand::RefreshNetwork { guard, .. } => {
+            guard.complete(Err(CantoError::Conflict(
+                "network refresh requires GatewayRuntime".to_string(),
+            )));
+            None
+        }
     }
 }
 

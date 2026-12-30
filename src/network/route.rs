@@ -148,3 +148,229 @@ pub(crate) fn teardown_policy_routing(fwmark: u32) -> Result<()> {
         Ok(())
     }
 }
+
+/// Parses an `ip rule show` fwmark token (hex, decimal, or `value/mask`).
+/// Returns `Some((value, mask))` when valid.
+pub fn parse_fwmark_token(token: &str) -> Option<(u32, Option<u32>)> {
+    let parse_num = |s: &str| -> Option<u32> {
+        let trimmed = s.trim();
+        if let Some(hex) = trimmed
+            .strip_prefix("0x")
+            .or_else(|| trimmed.strip_prefix("0X"))
+        {
+            u32::from_str_radix(hex, 16).ok()
+        } else {
+            trimmed.parse::<u32>().ok()
+        }
+    };
+    if let Some((val_str, mask_str)) = token.split_once('/') {
+        Some((parse_num(val_str)?, Some(parse_num(mask_str)?)))
+    } else {
+        Some((parse_num(token)?, None))
+    }
+}
+
+fn rule_line_matches_fwmark(tokens: &[&str], expected_fwmark: u32) -> bool {
+    let Some(token) = tokens
+        .windows(2)
+        .find(|pair| pair[0] == "fwmark")
+        .map(|pair| pair[1])
+    else {
+        return false;
+    };
+    let Some((val, mask)) = parse_fwmark_token(token) else {
+        return false;
+    };
+    match mask {
+        None | Some(u32::MAX) => val == expected_fwmark,
+        Some(_) => false,
+    }
+}
+
+fn rule_line_priority(tokens: &[&str]) -> Option<u32> {
+    let first = tokens.first()?;
+    first.strip_suffix(':')?.parse::<u32>().ok()
+}
+
+fn rule_line_lookup_target<'a>(tokens: &'a [&'a str]) -> Option<&'a str> {
+    tokens
+        .windows(2)
+        .find(|pair| pair[0] == "lookup" || pair[0] == "table")
+        .map(|pair| pair[1])
+}
+
+/// Checks whether `ip -4 rule show` contains both required canto policy rules:
+/// 1. `pref (priority - 1)` `fwmark <mark>` `lookup main suppress_prefixlength 0`
+/// 2. `pref priority` `fwmark <mark>` `lookup 167`
+pub fn policy_rules_intact(rule_show_output: &str, fwmark: u32, priority: u32) -> bool {
+    let suppress_pref = priority.saturating_sub(1);
+    let table_str = ROUTING_TABLE_ID.to_string();
+    let mut has_suppress = false;
+    let mut has_table = false;
+
+    for line in rule_show_output.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let Some(pref) = rule_line_priority(&tokens) else {
+            continue;
+        };
+        if !rule_line_matches_fwmark(&tokens, fwmark) {
+            continue;
+        }
+        let target = rule_line_lookup_target(&tokens);
+        if pref == suppress_pref
+            && target == Some("main")
+            && tokens
+                .windows(2)
+                .any(|pair| pair[0] == "suppress_prefixlength" && pair[1] == "0")
+        {
+            has_suppress = true;
+        }
+        if pref == priority && target == Some(table_str.as_str()) {
+            has_table = true;
+        }
+    }
+
+    has_suppress && has_table
+}
+
+/// Checks whether `ip -4 route show table 167` contains `local default dev lo`
+/// or `local 0.0.0.0/0 dev lo`.
+pub fn policy_route_table_intact(route_show_output: &str) -> bool {
+    route_show_output.lines().any(|line| {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        tokens.len() >= 4
+            && tokens[0] == "local"
+            && (tokens[1] == "default" || tokens[1] == "0.0.0.0/0")
+            && tokens
+                .windows(2)
+                .any(|pair| pair[0] == "dev" && pair[1] == "lo")
+    })
+}
+
+/// Read-only check verifying both `table 167` policy rules and local loopback route.
+pub fn check_policy_routing(fwmark: u32, priority: u32) -> Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        let rule_out = std::process::Command::new("ip")
+            .args(["-4", "rule", "show"])
+            .output()
+            .map_err(|e| {
+                CantoError::Network(format!("Failed to execute 'ip -4 rule show': {e}"))
+            })?;
+        if !rule_out.status.success() {
+            let stderr = String::from_utf8_lossy(&rule_out.stderr);
+            return Err(CantoError::CommandFailed {
+                command: "ip -4 rule show".to_string(),
+                code: rule_out.status.code().unwrap_or(-1),
+                stderr: stderr.to_string(),
+            });
+        }
+        let rules_stdout = String::from_utf8_lossy(&rule_out.stdout);
+        if !policy_rules_intact(&rules_stdout, fwmark, priority) {
+            return Ok(false);
+        }
+
+        let table_str = ROUTING_TABLE_ID.to_string();
+        let route_out = std::process::Command::new("ip")
+            .args(["-4", "route", "show", "table", &table_str])
+            .output()
+            .map_err(|e| {
+                CantoError::Network(format!(
+                    "Failed to execute 'ip -4 route show table {table_str}': {e}"
+                ))
+            })?;
+        if !route_out.status.success() {
+            let stderr = String::from_utf8_lossy(&route_out.stderr);
+            return Err(CantoError::CommandFailed {
+                command: format!("ip -4 route show table {table_str}"),
+                code: route_out.status.code().unwrap_or(-1),
+                stderr: stderr.to_string(),
+            });
+        }
+        let route_stdout = String::from_utf8_lossy(&route_out.stdout);
+        Ok(policy_route_table_intact(&route_stdout))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (fwmark, priority);
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_fwmark_token_hex_decimal_and_masked() {
+        assert_eq!(parse_fwmark_token("0x67891"), Some((0x67891, None)));
+        assert_eq!(parse_fwmark_token("0X67891"), Some((0x67891, None)));
+        assert_eq!(parse_fwmark_token("424081"), Some((424081, None)));
+        assert_eq!(
+            parse_fwmark_token("0x67891/0xffffffff"),
+            Some((0x67891, Some(u32::MAX)))
+        );
+        assert_eq!(
+            parse_fwmark_token("0x67891/0xff0000"),
+            Some((0x67891, Some(0xff0000)))
+        );
+        assert_eq!(parse_fwmark_token("invalid"), None);
+    }
+
+    #[test]
+    fn test_policy_rules_intact_across_formats_and_drift() {
+        let hex_rules = "\
+0:\tfrom all lookup local
+999:\tfrom all fwmark 0x67891 lookup main suppress_prefixlength 0
+1000:\tfrom all fwmark 0x67891 lookup 167
+32766:\tfrom all lookup main
+";
+        assert!(policy_rules_intact(hex_rules, 0x67891, 1000));
+
+        let dec_masked_rules = "\
+999:\tfrom all fwmark 424081 lookup main suppress_prefixlength 0
+1000:\tfrom all fwmark 0x67891/0xffffffff table 167
+";
+        assert!(policy_rules_intact(dec_masked_rules, 0x67891, 1000));
+
+        let missing_suppress = "\
+1000:\tfrom all fwmark 0x67891 lookup 167
+";
+        assert!(!policy_rules_intact(missing_suppress, 0x67891, 1000));
+
+        let missing_table_rule = "\
+999:\tfrom all fwmark 0x67891 lookup main suppress_prefixlength 0
+";
+        assert!(!policy_rules_intact(missing_table_rule, 0x67891, 1000));
+
+        let wrong_mark = "\
+999:\tfrom all fwmark 0x12345 lookup main suppress_prefixlength 0
+1000:\tfrom all fwmark 0x12345 lookup 167
+";
+        assert!(!policy_rules_intact(wrong_mark, 0x67891, 1000));
+
+        let partial_mask = "\
+999:\tfrom all fwmark 0x67891/0xff0000 lookup main suppress_prefixlength 0
+1000:\tfrom all fwmark 0x67891 lookup 167
+";
+        assert!(!policy_rules_intact(partial_mask, 0x67891, 1000));
+    }
+
+    #[test]
+    fn test_policy_route_table_intact() {
+        assert!(policy_route_table_intact(
+            "local default dev lo scope host\n"
+        ));
+        assert!(policy_route_table_intact(
+            "local 0.0.0.0/0 dev lo proto kernel scope host\n"
+        ));
+        assert!(!policy_route_table_intact(""));
+        assert!(!policy_route_table_intact(
+            "default via 192.168.1.1 dev eth0\n"
+        ));
+        assert!(!policy_route_table_intact(
+            "local default dev eth0 scope host\n"
+        ));
+    }
+}
