@@ -6,15 +6,15 @@ use tokio::time::Instant;
 use tracing::{info, warn};
 
 use crate::config::{
-    GatewayConfig, RuntimeConfigEngine, extract_runtime_network_hints, load_gateway_config,
-    save_gateway_config,
+    GatewayConfig, Ipv6Policy, RuntimeConfigEngine, extract_runtime_network_hints,
+    load_gateway_config, save_gateway_config,
 };
 use crate::control::{
     GatewayActionResponse, GatewayLifecycleState, InitialSingBoxStatusConfig, LifecycleOpGuard,
     RecoveryMode, RecoveryTrigger,
 };
 use crate::error::{CantoError, Result};
-use crate::network::{NetworkGuard, resolve_cn_ip_urls};
+use crate::network::{NetworkGuard, resolve_cn_ip_urls, resolve_cn_ipv6_urls};
 use crate::singbox::{
     GitHubReleaseClient, bootstrap_if_missing, probe_version_label, resolve_binary_paths,
 };
@@ -329,10 +329,16 @@ impl GatewayRuntime {
         };
 
         let cnip_enabled = apply_network && config.network.bypass_cn;
+        let cnip_v6_enabled = cnip_enabled && config.network.ipv6 != Ipv6Policy::Passthrough;
         let resolved_cn_ip_urls = if cnip_enabled {
             resolve_cn_ip_urls(&config.network.cn_ip_urls)?
         } else {
             config.network.cn_ip_urls.clone()
+        };
+        let resolved_cn_ipv6_urls = if cnip_v6_enabled {
+            resolve_cn_ipv6_urls(&config.network.cn_ipv6_urls)?
+        } else {
+            config.network.cn_ipv6_urls.clone()
         };
         let source_interval = (config_engine.is_url_source()
             && config.singbox.refresh_interval_secs > 0)
@@ -341,10 +347,15 @@ impl GatewayRuntime {
             .then(|| Duration::from_secs(config.network.cn_ip_refresh_interval_secs));
         let cn_ip_cfg = build_cn_ip_config(
             cnip_enabled,
+            cnip_v6_enabled,
             apply_network,
             self.opts.no_network,
             resolved_cn_ip_urls.clone(),
+            resolved_cn_ipv6_urls.clone(),
             network_guard.as_ref().and_then(NetworkGuard::initial_cnip),
+            network_guard
+                .as_ref()
+                .and_then(NetworkGuard::initial_cnip_ipv6),
             cnip_interval,
         );
         let sing_box_cfg = InitialSingBoxStatusConfig::from_local(
@@ -413,7 +424,9 @@ impl GatewayRuntime {
             network_watcher,
             apply_network,
             cnip_enabled,
+            cnip_v6_enabled,
             resolved_cn_ip_urls,
+            resolved_cn_ipv6_urls,
             child,
             pending_refresh_reply: None,
             active_staging_task: None,

@@ -15,8 +15,8 @@ use crate::control::{
     ConfigChangeTier, DEFAULT_RECOVERY_BACKOFF_STEPS, DEFAULT_RECOVERY_STABILITY_WINDOW,
     GatewayActionResponse, GatewayCommand, GatewayControlHandle, GatewayLifecycleState,
     InitialLifecycleConfig, InitialStatusConfig, PendingRefreshReply, RecoveryMode, RecoveryPolicy,
-    RecoveryTrigger, RefreshTrigger, execute_cn_ip_refresh, execute_cn_ip_sighup_reload,
-    execute_source_refresh, spawn_sing_box_update_staging,
+    RecoveryTrigger, RefreshTrigger, execute_cn_ip_sighup_dual_reload, execute_source_refresh,
+    spawn_sing_box_update_staging,
 };
 use crate::error::{CantoError, Result};
 use crate::network::{CN_IP_CANDIDATE_TIMEOUT, NetlinkRecvError, NetworkGuard};
@@ -67,7 +67,9 @@ pub(super) struct RunningState {
     pub(super) network_watcher: NetworkWatcherState,
     pub(super) apply_network: bool,
     pub(super) cnip_enabled: bool,
+    pub(super) cnip_v6_enabled: bool,
     pub(super) resolved_cn_ip_urls: Vec<String>,
+    pub(super) resolved_cn_ipv6_urls: Vec<String>,
     pub(super) child: Child,
     pub(super) pending_refresh_reply: Option<PendingRefreshReply>,
     pub(super) active_staging_task: Option<tokio::task::JoinHandle<()>>,
@@ -554,9 +556,16 @@ impl GatewayRuntime {
                 if state.cnip_enabled
                     && let Some(ref mut net_guard) = state.network_guard
                 {
-                    execute_cn_ip_sighup_reload(&self.opts.work_dir, &self.handle, |next| {
-                        net_guard.refresh_cnip(next)
-                    });
+                    let cur_v4 = net_guard.current_cnip().to_vec();
+                    let cur_v6 = net_guard.current_cnip_ipv6().to_vec();
+                    execute_cn_ip_sighup_dual_reload(
+                        &self.opts.work_dir,
+                        state.cnip_v6_enabled,
+                        &cur_v4,
+                        &cur_v6,
+                        &self.handle,
+                        |next_v4, next_v6| net_guard.refresh_cnip_dual(next_v4, next_v6),
+                    );
                 }
                 RuntimePhase::Running(Box::new(state))
             }
@@ -584,28 +593,8 @@ impl GatewayRuntime {
             }
             Event::CnIpDue => {
                 if let Some(guard) = self.handle.begin_auto_cn_ip_refresh() {
-                    let current_cidrs = state
-                        .network_guard
-                        .as_ref()
-                        .map(|g| g.current_cnip().to_vec())
-                        .unwrap_or_default();
-                    execute_cn_ip_refresh(
-                        RefreshTrigger::Periodic,
-                        false,
-                        guard,
-                        &self.opts.work_dir,
-                        &state.resolved_cn_ip_urls,
-                        &current_cidrs,
-                        &self.cnip_fetcher,
-                        &self.handle,
-                        |next| {
-                            if let Some(ref mut net_guard) = state.network_guard {
-                                net_guard.refresh_cnip(next.to_vec())?;
-                            }
-                            Ok(())
-                        },
-                    )
-                    .await;
+                    self.run_cn_ip_refresh(&mut state, RefreshTrigger::Periodic, false, guard)
+                        .await;
                 }
                 RuntimePhase::Running(Box::new(state))
             }
@@ -735,28 +724,8 @@ impl GatewayRuntime {
                 RuntimePhase::Running(Box::new(state))
             }
             GatewayCommand::RefreshCnIp { force, guard } => {
-                let current_cidrs = state
-                    .network_guard
-                    .as_ref()
-                    .map(|g| g.current_cnip().to_vec())
-                    .unwrap_or_default();
-                execute_cn_ip_refresh(
-                    RefreshTrigger::Manual,
-                    force,
-                    guard,
-                    &self.opts.work_dir,
-                    &state.resolved_cn_ip_urls,
-                    &current_cidrs,
-                    &self.cnip_fetcher,
-                    &self.handle,
-                    |next| {
-                        if let Some(ref mut net_guard) = state.network_guard {
-                            net_guard.refresh_cnip(next.to_vec())?;
-                        }
-                        Ok(())
-                    },
-                )
-                .await;
+                self.run_cn_ip_refresh(&mut state, RefreshTrigger::Manual, force, guard)
+                    .await;
                 RuntimePhase::Running(Box::new(state))
             }
             GatewayCommand::RefreshNetwork { force, guard } => {

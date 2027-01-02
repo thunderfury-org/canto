@@ -60,8 +60,10 @@
   const COMMON_FIELD_IDS = {
     source: 'gw-source-input',
     refreshIntervalSecs: 'gw-source-refresh',
+    ipv6: 'gw-ipv6-policy',
     customPorts: 'gw-custom-ports',
     cnIpUrls: 'gw-cnip-urls',
+    cnIpv6Urls: 'gw-cnipv6-urls',
     cnIpRefreshIntervalSecs: 'gw-cnip-interval',
     clashApiListen: 'gw-clash-listen',
     clashApiUiUrl: 'gw-clash-ui-url',
@@ -438,7 +440,7 @@
             </label>
           </div>
 
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <label for="gw-lan-cidrs" class="block space-y-1">
               <span class="text-xs font-medium text-slate-700">lan_cidrs（每行一个）</span>
               <textarea
@@ -482,6 +484,21 @@
               ></textarea>
               {#if fieldErrors.dockerCidrs}
                 <span class="block text-xs text-rose-700">{fieldErrors.dockerCidrs}</span>
+              {/if}
+            </label>
+            <label for="gw-docker-ipv6-cidrs" class="block space-y-1">
+              <span class="text-xs font-medium text-slate-700">docker_ipv6_cidrs（每行一个）</span>
+              <textarea
+                id="gw-docker-ipv6-cidrs"
+                name="dockerIpv6Cidrs"
+                rows="2"
+                spellcheck="false"
+                bind:value={gatewayStore.gatewayConfigDraft.network.dockerIpv6CidrsText}
+                placeholder="留空沿用 docker0（需 docker_cidrs 为空）"
+                class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
+              ></textarea>
+              {#if fieldErrors.dockerIpv6Cidrs}
+                <span class="block text-xs text-rose-700">{fieldErrors.dockerIpv6Cidrs}</span>
               {/if}
             </label>
           </div>

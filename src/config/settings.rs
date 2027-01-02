@@ -376,10 +376,31 @@ impl Default for SingBoxSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ipv6Policy {
+    #[default]
+    Passthrough,
+    Tproxy,
+    Block,
+}
+
+impl Ipv6Policy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passthrough => "passthrough",
+            Self::Tproxy => "tproxy",
+            Self::Block => "block",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkSettings {
     #[serde(default = "default_false")]
     pub enabled: bool,
+    #[serde(default)]
+    pub ipv6: Ipv6Policy,
     #[serde(default = "default_true")]
     pub bypass_cn: bool,
     #[serde(default = "default_tproxy_port")]
@@ -399,11 +420,15 @@ pub struct NetworkSettings {
     #[serde(default)]
     pub docker_cidrs: Vec<String>,
     #[serde(default)]
+    pub docker_ipv6_cidrs: Vec<String>,
+    #[serde(default)]
     pub bypass_marks: Vec<MarkMatch>,
     #[serde(default)]
     pub dns_bypass_gids: Vec<u32>,
     #[serde(default)]
     pub cn_ip_urls: Vec<String>,
+    #[serde(default)]
+    pub cn_ipv6_urls: Vec<String>,
     #[serde(default = "default_cn_ip_refresh_interval_secs")]
     pub cn_ip_refresh_interval_secs: u64,
     #[serde(default = "default_rule_priority")]
@@ -430,6 +455,7 @@ impl Default for NetworkSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            ipv6: Ipv6Policy::Passthrough,
             bypass_cn: true,
             tproxy_port: 7893,
             dns_port: 1053,
@@ -439,9 +465,11 @@ impl Default for NetworkSettings {
             lan_cidrs: Vec::new(),
             lan_ipv6_cidrs: Vec::new(),
             docker_cidrs: Vec::new(),
+            docker_ipv6_cidrs: Vec::new(),
             bypass_marks: Vec::new(),
             dns_bypass_gids: Vec::new(),
             cn_ip_urls: Vec::new(),
+            cn_ipv6_urls: Vec::new(),
             cn_ip_refresh_interval_secs: default_cn_ip_refresh_interval_secs(),
             rule_priority: default_rule_priority(),
             lan: true,
@@ -523,6 +551,12 @@ impl NetworkSettings {
         if !self.docker_cidrs.is_empty() {
             crate::config::cidr::validate_ipv4_cidrs(&self.docker_cidrs, "network.docker_cidrs")?;
         }
+        if !self.docker_ipv6_cidrs.is_empty() {
+            crate::config::cidr::validate_ipv6_cidrs(
+                &self.docker_ipv6_cidrs,
+                "network.docker_ipv6_cidrs",
+            )?;
+        }
         if !self.lan_ipv6_cidrs.is_empty() {
             crate::config::cidr::validate_ipv6_cidrs(
                 &self.lan_ipv6_cidrs,
@@ -530,6 +564,10 @@ impl NetworkSettings {
             )?;
         }
         crate::network::cnip::validate_cn_ip_urls(&self.cn_ip_urls)?;
+        crate::network::cnip::validate_cn_ip_urls_for_field(
+            &self.cn_ipv6_urls,
+            "network.cn_ipv6_urls",
+        )?;
         for mark in &self.bypass_marks {
             if let Some(mask) = mark.mask {
                 if mask == 0 {

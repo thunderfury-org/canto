@@ -173,7 +173,7 @@
         class="rounded-md border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5 text-xs text-emerald-800 flex items-center gap-2"
       >
         <ShieldCheck size={15} class="text-emerald-600 shrink-0" aria-hidden="true" />
-        <span>未检测到 fw4 syn_flood、br_netfilter 或缺少 sniff 规则告警。</span>
+        <span>未检测到 fw4 syn_flood、br_netfilter、IPv6 转发或缺少 sniff 规则告警。</span>
       </div>
     {/if}
 
@@ -194,7 +194,7 @@
     </div>
 
     <!-- Network details grid -->
-    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4 text-xs">
       <div class="rounded-md border border-slate-200 bg-slate-50/70 p-3 space-y-1.5">
         <div class="text-[11px] font-medium text-slate-500">LAN IPv4 CIDR</div>
         {#if diagnostics?.lanIpv4Cidrs?.length}
@@ -226,6 +226,19 @@
         {#if diagnostics?.fakeipIpv4?.length}
           <div class="flex flex-wrap gap-1 font-mono text-[11px] text-slate-800">
             {#each diagnostics.fakeipIpv4 as cidr (cidr)}
+              <span class="rounded border border-slate-200 bg-white px-1.5 py-0.5">{cidr}</span>
+            {/each}
+          </div>
+        {:else}
+          <div class="text-slate-400">未探测到</div>
+        {/if}
+      </div>
+
+      <div class="rounded-md border border-slate-200 bg-slate-50/70 p-3 space-y-1.5">
+        <div class="text-[11px] font-medium text-slate-500">FakeIP IPv6</div>
+        {#if diagnostics?.fakeipIpv6?.length}
+          <div class="flex flex-wrap gap-1 font-mono text-[11px] text-slate-800">
+            {#each diagnostics.fakeipIpv6 as cidr (cidr)}
               <span class="rounded border border-slate-200 bg-white px-1.5 py-0.5">{cidr}</span>
             {/each}
           </div>

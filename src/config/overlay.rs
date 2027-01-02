@@ -38,12 +38,14 @@ impl OverlayOptions {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeNetworkHints {
     pub fakeip_ipv4: Vec<String>,
+    pub fakeip_ipv6: Vec<String>,
     pub clash_api_port: Option<u16>,
 }
 
 /// Extracts nft-relevant runtime facts from an overlayed sing-box config JSON.
 pub fn extract_runtime_network_hints(config: &Value) -> RuntimeNetworkHints {
     let mut fakeip_ipv4 = Vec::new();
+    let mut fakeip_ipv6 = Vec::new();
     if let Some(servers) = config
         .get("dns")
         .and_then(|dns| dns.get("servers"))
@@ -61,6 +63,13 @@ pub fn extract_runtime_network_hints(config: &Value) -> RuntimeNetworkHints {
                     fakeip_ipv4.push(trimmed.to_string());
                 }
             }
+            if let Some(range) = server.get("inet6_range").and_then(Value::as_str)
+                && let Some(normalized) = crate::config::cidr::normalize_ipv6_cidr(range)
+                && !normalized.ends_with("/0")
+                && !fakeip_ipv6.iter().any(|existing| existing == &normalized)
+            {
+                fakeip_ipv6.push(normalized);
+            }
         }
     }
 
@@ -73,6 +82,7 @@ pub fn extract_runtime_network_hints(config: &Value) -> RuntimeNetworkHints {
 
     RuntimeNetworkHints {
         fakeip_ipv4,
+        fakeip_ipv6,
         clash_api_port,
     }
 }
@@ -769,11 +779,12 @@ mod tests {
         let config = json!({
             "dns": {
                 "servers": [
-                    { "type": "fakeip", "tag": "f1", "inet4_range": "198.18.0.0/16" },
-                    { "type": "fakeip", "tag": "f2", "inet4_range": "198.18.0.0/16" },
-                    { "type": "fakeip", "tag": "f3", "inet4_range": "198.19.0.0/16" },
-                    { "type": "fakeip", "tag": "bad", "inet4_range": "not-cidr" },
-                    { "type": "https", "tag": "h", "inet4_range": "1.1.1.0/24" }
+                    { "type": "fakeip", "tag": "f1", "inet4_range": "198.18.0.0/16", "inet6_range": "FC00:0000::/18" },
+                    { "type": "fakeip", "tag": "f2", "inet4_range": "198.18.0.0/16", "inet6_range": "fc00::/18" },
+                    { "type": "fakeip", "tag": "f3", "inet4_range": "198.19.0.0/16", "inet6_range": "fd00:1234::1/64" },
+                    { "type": "fakeip", "tag": "bad", "inet4_range": "not-cidr", "inet6_range": "198.18.0.0/16" },
+                    { "type": "fakeip", "tag": "zero", "inet6_range": "::/0" },
+                    { "type": "https", "tag": "h", "inet4_range": "1.1.1.0/24", "inet6_range": "fc00:99::/64" }
                 ]
             },
             "experimental": {
@@ -785,6 +796,7 @@ mod tests {
         });
         let hints = extract_runtime_network_hints(&config);
         assert_eq!(hints.fakeip_ipv4, vec!["198.18.0.0/16", "198.19.0.0/16"]);
+        assert_eq!(hints.fakeip_ipv6, vec!["fc00::/18", "fd00:1234::/64"]);
         assert_eq!(hints.clash_api_port, Some(9090));
         assert!(has_sniff_rule(&config));
         assert!(!has_sniff_rule(&json!({ "route": { "rules": [] } })));

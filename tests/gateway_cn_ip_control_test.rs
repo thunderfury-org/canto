@@ -178,6 +178,7 @@ async fn with_cn_ip_gateway<F, Fut>(
             downloaded_on_startup: loaded.downloaded_on_startup,
             startup_note: loaded.startup_note.clone(),
             interval: cn_ip_interval,
+            ipv6: canto::control::InitialCnIpv6StatusConfig::default(),
         };
         (cfg, loaded.cidrs)
     } else {

@@ -55,6 +55,7 @@ async fn test_uds_permissions_conflict_stale_cleanup_and_drop() {
         downloaded_on_startup: true,
         startup_note: None,
         interval: Some(std::time::Duration::from_secs(604_800)),
+        ipv6: crate::control::InitialCnIpv6StatusConfig::default(),
     });
 
     let server = ControlServer::bind(sock.clone(), handle.clone())
@@ -119,6 +120,9 @@ async fn test_uds_permissions_conflict_stale_cleanup_and_drop() {
         updated_nft: true,
         cidr_count: 8,
         active_source_url: Some("https://mirror.example/cn.txt".to_string()),
+        ipv6_cidr_count: None,
+        ipv6_active_source_url: None,
+        ipv6_status: None,
     }));
     let cn_res = cn_task.await.unwrap().unwrap();
     assert_eq!(cn_res.status, RefreshStatus::Applied);

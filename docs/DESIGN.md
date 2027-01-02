@@ -24,7 +24,7 @@ canto 采用 Rust 开发，定位为专注于 **sing-box（1.14+）** 的无依�
 * **源配置加载与启动覆盖**：启动必须提供完整 sing-box JSON（本地文件或 HTTP(S) URL，包括 Web Studio 的 `/sub/:token`）；canto 整段替换 `inbounds`，写入 `route.default_mark`，并关闭 `auto_detect_interface`，保证入站与 nftables 端口/防环标记对齐。URL 在运行中定时刷新：失败或覆盖结果未变则保持当前进程与 nftables；源配置有变则覆盖、check 并重启 sing-box。
 * **同端口内置 Web 服务（Web Studio / 网关控制台）**：`[web].enabled` 开启后在同一端口与同一套嵌入式 Svelte 5 前端按独立能力开关（`studio`、`gateway`）按需启用 **Web Studio** 配置生产端与 **网关控制台**（运维、四态生命周期、五步初始化向导、在线分层配置编辑与内存实时日志 SSE）。`canto run --gateway-web` 支持零配置文件开箱进入初始化向导。
 
-网关本身不做节点订阅 URI 转换。模板合并与 `{regex}` 标签展开只发生在 Web Studio。当前不做 TUI、设备过滤或 IPv6 劫持。上 OpenWrt 还缺的能力见第 8 节，不要把「当前不做」读成「永远不做」。
+网关本身不做节点订阅 URI 转换。模板合并与 `{regex}` 标签展开只发生在 Web Studio。当前不做 TUI 或设备级过滤。上 OpenWrt 还缺的能力见第 8 节，不要把「当前不做」读成「永远不做」。
 
 ---
 
@@ -116,7 +116,7 @@ canto
 
 ## 3. 透明代理与网络编排设计
 
-默认捕获是 canto 持有的 `table inet canto`：LAN prerouting tproxy，本机 output 打标后再 tproxy。仅 TCP 时 nft 只匹配 TCP；打开 UDP 时加上 UDP。`bypass_cn` 在 nft 里 `ip daddr @cnip return`，CIDR 来自规范化合并后的 `work_dir/cn_ip.txt`（配套低频元数据 `work_dir/cn_ip.meta.json`，见 [ADR 0028](adr/0028-cn-ip-list-refresh-and-source-governance.md)）。
+默认捕获是 canto 持有的 `table inet canto`：LAN / Docker prerouting tproxy，本机 output 打标后再 tproxy。仅 TCP 时 nft 只匹配 TCP；打开 UDP 时加上 UDP。IPv6 数据流量通过三态**IPv6 策略**（`network.ipv6`：`passthrough` 默认直通 / `tproxy` 透明代理捕获 / `block` 防泄漏拦截，见 [ADR 0033](adr/0033-ipv6-policy-tproxy-and-leak-prevention.md)）编排。`bypass_cn` 在 nft 里分别按 `ip daddr @cnip return` 与（非直通 IPv6 策略下惰性激活的）`ip6 daddr @cnip_ipv6 return` 绕过，CIDR 来自规范化合并后的 `work_dir/cn_ip.txt` 与 `work_dir/cn_ipv6.txt`（配套低频元数据 `cn_ip.meta.json` / `cn_ipv6.meta.json`，见 [ADR 0028](adr/0028-cn-ip-list-refresh-and-source-governance.md) 与 [ADR 0033](adr/0033-ipv6-policy-tproxy-and-leak-prevention.md)）。
 
 ### 3.1 核心数据链路
 
@@ -156,26 +156,28 @@ DNS：
 * 已打标流量（`routing_mark`、`fwmark`）及 `dns_bypass_gids`（Linux 自动识别 `dnsmasq` 组）放行，避免劫持 sing-box 上游 DNS 或与本机 `dnsmasq` 形成环路
 
 FakeIP 与保护端口：
-* 自动从运行时配置 `dns.servers`（`type == "fakeip"`）提取 `inet4_range` 写入 `@fakeip_ipv4`；命中 FakeIP 目的地址的流量在 `@reserved_ipv4`、`@cnip` 与端口过滤前强制捕获
-* `input_protect` 允许 `lo`、LAN（IPv4 + IPv6）与 Docker 访问，拒绝非允许来源访问 `mixed_port`、`tproxy_port`、`dns_port`、检测到的 `clash_api` 端口，以及在 `[web].enabled = true && [web].wan_access = false` 时的 `[web].listen` TCP 端口（不误伤同端口 UDP）。
+* 自动从运行时配置 `dns.servers`（`type == "fakeip"`）提取 `inet4_range` 写入 `@fakeip_ipv4` 与 `inet6_range` 写入 `@fakeip_ipv6`（非直通 IPv6 策略生效）；命中 FakeIP 目的地址的流量在保留地址、`@lan_ipv6`、`@cnip`/`@cnip_ipv6` 与端口过滤前强制捕获（`tproxy`）或立即 `reject` 促使客户端回落 IPv4（`block`）
+* `input_protect` 允许 `lo`、LAN（IPv4 + IPv6）与 Docker（`docker0` 或 `@docker_ipv4` / `@docker_ipv6`）访问，拒绝非允许来源访问 `mixed_port`、`tproxy_port`、`dns_port`、检测到的 `clash_api` 端口，以及在 `[web].enabled = true && [web].wan_access = false` 时的 `[web].listen` TCP 端口（不误伤同端口 UDP）。
 
 `input_protect` 拒绝非允许来源访问上述端口。禁止在 tproxy 链写无条件 `iif "lo" return`，否则本机回流无法 tproxy。
 
-`lan_ipv4` 来自 `network.lan_cidrs`（留空时自动探测 Linux `scope link`，跳过 wan/docker/tun 等接口，失败回退 RFC1918）；`lan_ipv6` 始终包含 `fe80::/10` 与 `fc00::/7` 基线，留空 `lan_ipv6_cidrs` 时叠加自动探测到的直连 LAN 公网 IPv6 前缀（过滤 `via` 网关路由），填写时校验并叠加至基线。`docker = true` 时留空 `docker_cidrs` 默认匹配 `iifname "docker0"`，填写后按 `@docker_ipv4` 源 CIDR 匹配（避免误伤 `br-lan`）。
+`lan_ipv4` 来自 `network.lan_cidrs`（留空时自动探测 Linux `scope link`，跳过 wan/docker/tun 等接口，失败回退 RFC1918）；`lan_ipv6` 始终包含 `fe80::/10` 与 `fc00::/7` 基线，留空 `lan_ipv6_cidrs` 时叠加自动探测到的直连 LAN 公网 IPv6 前缀（过滤 `via` 网关路由），填写时校验并叠加至基线。`docker = true` 时留空 `docker_cidrs` / `docker_ipv6_cidrs` 默认匹配 `iifname "docker0"`，填写后按 `@docker_ipv4` / `@docker_ipv6` 源 CIDR 匹配（避免误伤 `br-lan`）。
 
 ### 3.2 nftables 专属表设计
 * 所有规则集中在 `table inet canto`，运行时严禁修改 OpenWrt `table inet fw4`。
 * 生效与刷新通过单次 `nft -f -`（`add table` + `delete table` + 重建）原子提交，消除空窗；清理时 `nft delete table inet canto`。
-* interval 集合（`lan_ipv4`、`lan_ipv6`、`docker_ipv4`、`fakeip_ipv4`、`cnip`）均启用 `auto-merge`。
-* 启动时若 `ip_forward=0` 则写成 `1`；`rp_filter` 仅在当前值为 `1` 时放宽到 `2`（不收紧 OpenWrt 的 `0`），不全局开启 `all/route_localnet = 1`；尝试 `modprobe nft_tproxy`。
+* interval 集合（`lan_ipv4`、`lan_ipv6`、`reserved_ipv4`、`reserved_ipv6`、`docker_ipv4`、`docker_ipv6`、`fakeip_ipv4`、`fakeip_ipv6`、`cnip`、`cnip_ipv6`）均启用 `auto-merge`。
+* 启动时若 `ip_forward=0` 则写成 `1`；`rp_filter` 仅在当前值为 `1` 时放宽到 `2`（不收紧 OpenWrt 的 `0`），不全局开启 `all/route_localnet = 1`；**不**静默修改 `net.ipv6.conf.all.forwarding`（避免破坏宿主机 `accept_ra=1` 下的 SLAAC 默认路由），改由启动自检与诊断快照只读告警；尝试 `modprobe nft_tproxy`。
 * OpenWrt `fw4` 若启用 `synflood_protect`，由 `canto status` 与启动自检告警，并配合静态 `/usr/share/nftables.d/chain-pre/input/90-canto.nft` 声明式跳过 `syn_flood`。
-* `canto status` 与启动自检会探测 `net.bridge.bridge-nf-call-iptables=1`（及单网桥 `nf_call_iptables=1`）对网桥 `tproxy` 的 `skb_orphan()` 冲突并告警，不静默篡改全局 Docker 网桥 sysctl。
+* `canto status` 与启动自检会探测 `net.bridge.bridge-nf-call-iptables=1`（IPv6 `tproxy` 下同步检查 `bridge-nf-call-ip6tables=1` 与单网桥 `nf_call_ip6tables=1`）对网桥 `tproxy` 的 `skb_orphan()` 冲突并告警，不静默篡改全局 Docker 网桥 sysctl。
 
 ### 3.3 策略路由与防回环
-* `ip rule add fwmark <fwmark> pref <rule_priority - 1> lookup main suppress_prefixlength 0`（默认优先级 `999`）：在 OpenWrt / Linux 开启 `net.ipv4.conf.all.src_valid_mark = 1`（Tailscale / WireGuard 常见设置）时，确保 `fib_validate_source()` 反向校验 LAN / Docker 源地址能命中 `main` 表而非表 `167`，避免被误判为 martian 丢包，同时目的地址跳过默认路由继续落入表 `167`。
-* `ip rule add fwmark <fwmark> pref <rule_priority> table 167`（默认优先级 `1000`，早于 Tailscale 的 `5210..5270`；`rule_priority` 需在 `2..=32765`）
-* `ip route add local default dev lo table 167`（表号写死，避开 Clash/ShellCrash 常用的 100，以及内核保留的 253-255）
-* nft 给劫持流量盖 `fwmark`；sing-box `route.default_mark` 使用另一套 `routing_mark`；支持可选 `network.bypass_marks` 在 `tproxy_output` 按 `mark[/mask]` 放行特定本机进程。
+* IPv4（以及仅在 `network.ipv6 = "tproxy"` 时的 IPv6）下发 `table 167` 策略路由：
+  * `ip [-4|-6] rule add fwmark <fwmark> pref <rule_priority - 1> lookup main suppress_prefixlength 0`（默认优先级 `999`）：在 OpenWrt / Linux 开启 `src_valid_mark = 1` 时确保反向源校验命中 `main` 表而非表 `167`，同时目的地址跳过默认路由落入表 `167`。
+  * `ip [-4|-6] rule add fwmark <fwmark> pref <rule_priority> table 167`（默认优先级 `1000`，早于 Tailscale 的 `5210..5270`；`rule_priority` 需在 `2..=32765`）
+  * `ip [-4|-6] route replace local default dev lo table 167`（表号写死，避开 Clash/ShellCrash 常用的 100，以及内核保留的 253-255）
+* `NetlinkWatcher` 同时订阅 `RTMGRP_IPV4_RULE` 与 `RTMGRP_IPV6_RULE`；退出、切离 `tproxy` 或 `canto clean-network` 均同步清理 IPv6 `table 167` 规则与路由。
+* nft 给劫持流量盖 `fwmark`；sing-box `route.default_mark` 使用另一套 `routing_mark`；支持可选 `network.bypass_marks` 在 `tproxy_output` / `ipv6_block_output` 按 `mark[/mask]` 放行特定本机进程。
 
 ### 3.4 RAII 异常安全保证
 `NetworkGuard` 实现 `Drop`：进程退出或栈展开时删除 nftables 表并拆除策略路由。正常停机路径先向 sing-box 发送 SIGTERM，再 Drop。
@@ -295,6 +297,7 @@ admin_token = ""
   },
   "network": {
     "enabled": true,
+    "ipv6": "passthrough",
     "lan": true,
     "local": true,
     "docker": false,
@@ -308,9 +311,11 @@ admin_token = ""
     "lan_cidrs": [],
     "lan_ipv6_cidrs": [],
     "docker_cidrs": [],
+    "docker_ipv6_cidrs": [],
     "bypass_marks": [],
     "dns_bypass_gids": [],
     "cn_ip_urls": [],
+    "cn_ipv6_urls": [],
     "cn_ip_refresh_interval_secs": 604800,
     "rule_priority": 1000
   }
@@ -383,8 +388,8 @@ Svelte 前端在编译期嵌入二进制。发布前执行 `cd web && npm run bu
 
 ### 8.2 网关语义（不挡当前路由器）
 
-* **IPv6 劫持**：现网不代理 IPv6 流量；canto tproxy 链首 return（DNS 已覆盖 IPv6 防泄漏）。要做另开 issue。
-* **设备过滤**：MAC/IP 黑白名单。另开 issue。
+* **IPv6 策略**（[#104](https://github.com/thunderfury-org/canto/issues/104)，已完成）：支持 `passthrough`（默认直通）/ `tproxy`（IPv6 透明代理捕获 + IPv6 `table 167` + FakeIPv6 + `cn_ipv6.txt`）/ `block`（防泄漏 `reject`），见 [ADR 0033](adr/0033-ipv6-policy-tproxy-and-leak-prevention.md)。
+* **设备过滤**：MAC/IP 黑白名单（[#103](https://github.com/thunderfury-org/canto/issues/103)）。
 * **WAN 防护**：`input_protect` 已挡 mixed/tproxy/dns 与检测到的 `clash_api` 端口；`fw4` `synflood_protect` 由静态 `90-canto.nft` 协同。
 
 ### 8.3 配置与节点

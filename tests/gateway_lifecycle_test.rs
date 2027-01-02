@@ -238,6 +238,32 @@ fn test_classify_config_change_tiers() {
         ConfigChangeTier::Tier1NetworkOnly
     );
 
+    let mut tier1_ipv6 = base.clone();
+    tier1_ipv6.network.ipv6 = canto::config::Ipv6Policy::Tproxy;
+    assert_eq!(
+        classify_config_change(&base, &tier1_ipv6),
+        ConfigChangeTier::Tier1NetworkOnly
+    );
+    tier1_ipv6.network.ipv6 = canto::config::Ipv6Policy::Block;
+    assert_eq!(
+        classify_config_change(&base, &tier1_ipv6),
+        ConfigChangeTier::Tier1NetworkOnly
+    );
+
+    let mut tier1_cn_v6 = base.clone();
+    tier1_cn_v6.network.cn_ipv6_urls = vec!["https://example.com/cn_ipv6.txt".to_string()];
+    assert_eq!(
+        classify_config_change(&base, &tier1_cn_v6),
+        ConfigChangeTier::Tier1NetworkOnly
+    );
+
+    let mut tier1_docker_v6 = base.clone();
+    tier1_docker_v6.network.docker_ipv6_cidrs = vec!["fd00:d0c::/64".to_string()];
+    assert_eq!(
+        classify_config_change(&base, &tier1_docker_v6),
+        ConfigChangeTier::Tier1NetworkOnly
+    );
+
     let mut tier2 = base.clone();
     tier2.network.tproxy_port = 7999;
     assert_eq!(

@@ -82,6 +82,7 @@ pub fn classify_config_change(current: &GatewayConfig, next: &GatewayConfig) -> 
     }
 
     let network_only = current.network.enabled != next.network.enabled
+        || current.network.ipv6 != next.network.ipv6
         || current.network.bypass_cn != next.network.bypass_cn
         || current.network.lan != next.network.lan
         || current.network.local != next.network.local
@@ -92,9 +93,11 @@ pub fn classify_config_change(current: &GatewayConfig, next: &GatewayConfig) -> 
         || current.network.lan_cidrs != next.network.lan_cidrs
         || current.network.lan_ipv6_cidrs != next.network.lan_ipv6_cidrs
         || current.network.docker_cidrs != next.network.docker_cidrs
+        || current.network.docker_ipv6_cidrs != next.network.docker_ipv6_cidrs
         || current.network.bypass_marks != next.network.bypass_marks
         || current.network.dns_bypass_gids != next.network.dns_bypass_gids
         || current.network.cn_ip_urls != next.network.cn_ip_urls
+        || current.network.cn_ipv6_urls != next.network.cn_ipv6_urls
         || current.network.rule_priority != next.network.rule_priority
         || current.network.fwmark != next.network.fwmark;
     if network_only {
@@ -254,6 +257,7 @@ impl GatewayControlHandle {
             inner.snapshot.cn_ip.consecutive_failures = sched.consecutive_failures();
             inner.snapshot.cn_ip.schedule_mode = sched.mode();
             inner.snapshot.cn_ip.next_refresh_at = sched.next_refresh_rfc3339();
+            inner.snapshot.cn_ip.ipv6 = cfg.ipv6.into_snapshot();
             inner.cn_ip_schedule = sched;
         } else {
             let sched =
@@ -271,6 +275,7 @@ impl GatewayControlHandle {
             inner.snapshot.cn_ip.consecutive_failures = 0;
             inner.snapshot.cn_ip.schedule_mode = sched.mode();
             inner.snapshot.cn_ip.next_refresh_at = None;
+            inner.snapshot.cn_ip.ipv6 = cfg.ipv6.into_snapshot();
             inner.cn_ip_schedule = sched;
         }
     }

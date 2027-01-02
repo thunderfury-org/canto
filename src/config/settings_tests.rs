@@ -683,3 +683,79 @@ fn test_singbox_update_settings_defaults_and_validation() {
         );
     }
 }
+
+#[test]
+fn test_ipv6_policy_and_ipv6_network_fields_defaults_serde_and_validation() {
+    let default_cfg = crate::config::GatewayConfig::default();
+    assert_eq!(default_cfg.network.ipv6, Ipv6Policy::Passthrough);
+    assert!(default_cfg.network.cn_ipv6_urls.is_empty());
+    assert!(default_cfg.network.docker_ipv6_cidrs.is_empty());
+
+    // Backward compatibility: omitting new fields deserializes to defaults.
+    let minimal: crate::config::GatewayConfig =
+        serde_json::from_str(r#"{"network": {"enabled": true}}"#).unwrap();
+    assert_eq!(minimal.network.ipv6, Ipv6Policy::Passthrough);
+    assert!(minimal.network.cn_ipv6_urls.is_empty());
+    assert!(minimal.network.docker_ipv6_cidrs.is_empty());
+
+    // Roundtrip all Ipv6Policy variants and valid IPv6 fields.
+    for (raw, expected) in [
+        ("passthrough", Ipv6Policy::Passthrough),
+        ("tproxy", Ipv6Policy::Tproxy),
+        ("block", Ipv6Policy::Block),
+    ] {
+        let parsed: crate::config::GatewayConfig = serde_json::from_str(&format!(
+            r#"{{
+  "network": {{
+    "enabled": true,
+    "ipv6": "{raw}",
+    "cn_ipv6_urls": [
+      "https://mirror-a.example/cn_ipv6.txt",
+      "https://mirror-a.example/cn_ipv6.txt",
+      "http://mirror-b.example:8080/cn_ipv6.txt"
+    ],
+    "docker_ipv6_cidrs": ["fd00:dead:beef::/48", "2001:db8:d0c::/64"]
+  }}
+}}"#
+        ))
+        .unwrap();
+        assert_eq!(parsed.network.ipv6, expected);
+        assert_eq!(parsed.network.ipv6.as_str(), raw);
+        parsed.network.validate().unwrap();
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        assert!(serialized.contains(&format!(r#""ipv6":"{raw}""#)));
+    }
+
+    assert!(
+        serde_json::from_str::<crate::config::GatewayConfig>(r#"{"network": {"ipv6": "invalid"}}"#)
+            .is_err()
+    );
+
+    // Invalid docker_ipv6_cidrs
+    let bad_docker_v6 = NetworkSettings {
+        docker_ipv6_cidrs: vec!["172.17.0.0/16".to_string()],
+        ..NetworkSettings::default()
+    };
+    let err = bad_docker_v6.validate().unwrap_err().to_string();
+    assert!(err.contains("docker_ipv6_cidrs"), "{err}");
+
+    // Invalid cn_ipv6_urls
+    for bad in [
+        "",
+        "   ",
+        "/etc/canto/cn_ipv6.txt",
+        "ftp://example.com/cn_ipv6.txt",
+        "https://",
+        "https://example.com/has space.txt",
+    ] {
+        let network = NetworkSettings {
+            cn_ipv6_urls: vec![bad.to_string()],
+            ..NetworkSettings::default()
+        };
+        let err = network.validate().unwrap_err().to_string();
+        assert!(
+            err.contains("cn_ipv6_urls"),
+            "expected cn_ipv6_urls error for {bad:?}, got: {err}"
+        );
+    }
+}

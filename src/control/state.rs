@@ -9,6 +9,7 @@ use crate::config::{
     ConfigValidator, GatewayConfig, RefreshStatus, RuntimeConfigEngine, RuntimeNetworkHints,
     SourceFetcher, SourceLocator, StartupLoadSource,
 };
+use crate::control::cnip::{CnIpv6RefreshOutcomeRecord, InitialCnIpv6StatusConfig};
 use crate::control::lifecycle::LifecycleOpGuard;
 use crate::control::logs::{LogRingBuffer, LogSource};
 use crate::control::protocol::{
@@ -286,13 +287,15 @@ pub struct InitialCnIpStatusConfig {
     pub downloaded_on_startup: bool,
     pub startup_note: Option<String>,
     pub interval: Option<Duration>,
+    pub ipv6: InitialCnIpv6StatusConfig,
 }
 
 impl InitialCnIpStatusConfig {
     pub fn disabled(configured_sources: Vec<String>, reason: impl Into<String>) -> Self {
+        let reason_str = reason.into();
         Self {
             enabled: false,
-            disabled_reason: Some(reason.into()),
+            disabled_reason: Some(reason_str.clone()),
             configured_sources,
             active_source_url: None,
             cidr_count: 0,
@@ -300,6 +303,7 @@ impl InitialCnIpStatusConfig {
             downloaded_on_startup: false,
             startup_note: None,
             interval: None,
+            ipv6: InitialCnIpv6StatusConfig::disabled(Vec::new(), reason_str),
         }
     }
 }
@@ -311,6 +315,7 @@ pub struct CnIpRefreshOutcomeRecord {
     pub cidr_count: usize,
     pub active_source_url: Option<String>,
     pub update_active_source: bool,
+    pub ipv6: Option<CnIpv6RefreshOutcomeRecord>,
 }
 
 /// Shared in-process control handle used by the supervisor, UDS server, and future
@@ -371,6 +376,7 @@ impl GatewayControlHandle {
                 consecutive_failures: sched.consecutive_failures(),
                 schedule_mode: sched.mode(),
                 next_refresh_at: sched.next_refresh_rfc3339(),
+                ipv6: cfg.cn_ip.ipv6.into_snapshot(),
             };
             (sched, None, snap)
         } else {
@@ -396,6 +402,7 @@ impl GatewayControlHandle {
                 consecutive_failures: 0,
                 schedule_mode: sched.mode(),
                 next_refresh_at: None,
+                ipv6: cfg.cn_ip.ipv6.into_snapshot(),
             };
             (sched, Some(reason), snap)
         };
@@ -621,9 +628,26 @@ impl GatewayControlHandle {
             if record.update_active_source {
                 cn.active_source_url = record.active_source_url.clone();
             }
+        } else if record.update_active_source {
+            // Partial dual-stack refresh: IPv4 succeeded while IPv6 failed.
+            cn.cidr_count = record.cidr_count;
+            cn.active_source_url = record.active_source_url.clone();
         }
         if record.status == RefreshStatus::Applied {
-            cn.last_applied_at = Some(timestamp);
+            cn.last_applied_at = Some(timestamp.clone());
+        }
+        if let Some(ref v6) = record.ipv6 {
+            cn.ipv6.last_outcome = Some(v6.status);
+            cn.ipv6.last_reason = Some(v6.reason.clone());
+            if v6.status.is_success() {
+                cn.ipv6.cidr_count = v6.cidr_count;
+                if v6.update_active_source {
+                    cn.ipv6.active_source_url = v6.active_source_url.clone();
+                }
+            }
+            if v6.status == RefreshStatus::Applied {
+                cn.ipv6.last_applied_at = Some(timestamp);
+            }
         }
         cn.consecutive_failures = consecutive_failures;
         cn.schedule_mode = schedule_mode;
@@ -820,6 +844,7 @@ pub async fn execute_cn_ip_refresh<F, H>(
         cidr_count: report.cidr_count,
         active_source_url: report.active_source_url.clone(),
         update_active_source: report.status.is_success(),
+        ipv6: None,
     };
     control_handle.record_cn_ip_outcome(trigger, &record, Instant::now(), now_unix_secs());
     guard.complete(Ok(CnIpRefreshTriggerResponse {
@@ -828,6 +853,9 @@ pub async fn execute_cn_ip_refresh<F, H>(
         updated_nft: report.updated_nft,
         cidr_count: report.cidr_count,
         active_source_url: report.active_source_url,
+        ipv6_cidr_count: None,
+        ipv6_active_source_url: None,
+        ipv6_status: None,
     }));
 }
 
@@ -852,6 +880,7 @@ pub fn execute_cn_ip_sighup_reload<H>(
                     cidr_count: next_count,
                     active_source_url,
                     update_active_source: true,
+                    ipv6: None,
                 },
                 Ok(false) => CnIpRefreshOutcomeRecord {
                     status: RefreshStatus::Unchanged,
@@ -859,6 +888,7 @@ pub fn execute_cn_ip_sighup_reload<H>(
                     cidr_count: next_count,
                     active_source_url: None,
                     update_active_source: false,
+                    ipv6: None,
                 },
                 Err(e) => {
                     tracing::warn!("Failed to refresh nftables from cn_ip.txt on SIGHUP: {e}");
@@ -868,6 +898,7 @@ pub fn execute_cn_ip_sighup_reload<H>(
                         cidr_count: current_count,
                         active_source_url: None,
                         update_active_source: false,
+                        ipv6: None,
                     }
                 }
             }
@@ -881,6 +912,7 @@ pub fn execute_cn_ip_sighup_reload<H>(
                 cidr_count: current_count,
                 active_source_url: None,
                 update_active_source: false,
+                ipv6: None,
             }
         }
         Err(e) => {
@@ -893,6 +925,7 @@ pub fn execute_cn_ip_sighup_reload<H>(
                 cidr_count: current_count,
                 active_source_url: None,
                 update_active_source: false,
+                ipv6: None,
             }
         }
     };

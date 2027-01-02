@@ -17,6 +17,7 @@ fn make_handle() -> (GatewayControlHandle, mpsc::Receiver<GatewayCommand>) {
             downloaded_on_startup: true,
             startup_note: None,
             interval: Some(Duration::from_secs(7 * 86_400)),
+            ipv6: InitialCnIpv6StatusConfig::default(),
         },
         sing_box: crate::control::InitialSingBoxStatusConfig::default(),
     })
@@ -177,6 +178,9 @@ async fn test_cn_ip_singleflight_is_independent_and_supports_force() {
         updated_nft: false,
         cidr_count: 10,
         active_source_url: Some("https://mirror1.example/cn.txt".to_string()),
+        ipv6_cidr_count: None,
+        ipv6_active_source_url: None,
+        ipv6_status: None,
     }));
     assert_eq!(
         t1.await.unwrap().unwrap().status,
@@ -244,6 +248,7 @@ fn test_sighup_outcome_updates_observability_without_touching_schedule() {
             cidr_count: 10,
             active_source_url: None,
             update_active_source: false,
+            ipv6: None,
         },
         t0,
         1_767_225_600,
@@ -263,6 +268,7 @@ fn test_sighup_outcome_updates_observability_without_touching_schedule() {
             cidr_count: 42,
             active_source_url: None,
             update_active_source: true,
+            ipv6: None,
         },
         t0 + Duration::from_secs(10),
         1_767_225_610,

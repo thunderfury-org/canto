@@ -3,12 +3,12 @@ use tracing::{info, warn};
 
 use crate::cli::{ConfigCommands, RefreshArgs, RefreshTarget};
 use crate::config::{
-    HttpFetcher, RefreshStatus, RuntimeConfigEngine, RuntimeNetworkHints, Settings,
+    HttpFetcher, Ipv6Policy, RefreshStatus, RuntimeConfigEngine, RuntimeNetworkHints, Settings,
     extract_runtime_network_hints, load_gateway_config, require_gateway_config,
 };
 use crate::control::{ControlClient, control_socket_path};
 use crate::error::{CantoError, Result};
-use crate::network::{CN_IP_CANDIDATE_TIMEOUT, NetworkGuard, update_cn_ip};
+use crate::network::{CN_IP_CANDIDATE_TIMEOUT, NetworkGuard, update_cn_ip, update_cn_ipv6};
 use crate::supervisor::ProcessSupervisor;
 
 pub async fn handle_refresh(args: RefreshArgs, settings: Settings) -> Result<()> {
@@ -46,30 +46,37 @@ pub async fn handle_refresh(args: RefreshArgs, settings: Settings) -> Result<()>
             let client = ControlClient::new(control_socket_path(&settings.canto.work_dir));
             let result = client.refresh_cn_ip(args.force).await?;
             let source = result.active_source_url.as_deref().unwrap_or("none");
+            let v6_suffix = match result.ipv6_cidr_count {
+                Some(v6_cidrs) => format!(
+                    ", ipv6_cidrs={v6_cidrs}, ipv6_source={}",
+                    result.ipv6_active_source_url.as_deref().unwrap_or("none")
+                ),
+                None => String::new(),
+            };
             match result.status {
                 RefreshStatus::Applied => {
                     info!(
-                        "cn_ip refresh applied (cidrs={}, source={source}, nft_updated={}): {}",
+                        "cn_ip refresh applied (cidrs={}, source={source}{v6_suffix}, nft_updated={}): {}",
                         result.cidr_count, result.updated_nft, result.message
                     );
                     Ok(())
                 }
                 RefreshStatus::NotModified => {
                     info!(
-                        "cn_ip refresh skipped (not modified, cidrs={}, source={source}): {}",
+                        "cn_ip refresh skipped (not modified, cidrs={}, source={source}{v6_suffix}): {}",
                         result.cidr_count, result.message
                     );
                     Ok(())
                 }
                 RefreshStatus::Unchanged => {
                     info!(
-                        "cn_ip refresh skipped (unchanged, cidrs={}, source={source}): {}",
+                        "cn_ip refresh skipped (unchanged, cidrs={}, source={source}{v6_suffix}): {}",
                         result.cidr_count, result.message
                     );
                     Ok(())
                 }
                 RefreshStatus::Failed => Err(CantoError::Config(format!(
-                    "cn_ip refresh failed (kept current @cnip and cn_ip.txt): {}",
+                    "cn_ip refresh failed: {}",
                     result.message
                 ))),
             }
@@ -151,28 +158,40 @@ pub async fn handle_config(cmd: ConfigCommands, settings: Settings) -> Result<()
         }
         ConfigCommands::UpdateCnIp { force } => {
             let gateway = require_gateway_config(&settings.canto.work_dir)?;
-            let report = update_cn_ip(
+            let fetcher = HttpFetcher::default().with_timeout(CN_IP_CANDIDATE_TIMEOUT);
+            let v4_res = update_cn_ip(
                 &settings.canto.work_dir,
                 &gateway.network.cn_ip_urls,
                 force,
-                &HttpFetcher::default().with_timeout(CN_IP_CANDIDATE_TIMEOUT),
+                &fetcher,
             )
-            .await?;
-            let source = report.active_source_url.as_deref().unwrap_or("none");
-            match report.status {
-                RefreshStatus::Applied => info!(
-                    "cn_ip.txt updated (applied, cidrs={}, source={source}): {}; send SIGHUP to a running canto process (or use `canto refresh cn-ip`) to apply immediately",
-                    report.cidr_count, report.message
-                ),
-                RefreshStatus::NotModified => info!(
-                    "cn_ip.txt update skipped (not modified, cidrs={}, source={source}): {}",
-                    report.cidr_count, report.message
-                ),
-                RefreshStatus::Unchanged => info!(
-                    "cn_ip.txt update skipped (unchanged, cidrs={}, source={source}): {}",
-                    report.cidr_count, report.message
-                ),
-                RefreshStatus::Failed => return Err(CantoError::Config(report.message)),
+            .await;
+            let mut failures = Vec::new();
+            match v4_res {
+                Ok(report) => log_offline_cn_ip_report("cn_ip.txt", &report),
+                Err(err) => {
+                    warn!("cn_ip.txt update failed: {err}");
+                    failures.push(format!("IPv4: {err}"));
+                }
+            }
+            if gateway.network.ipv6 != Ipv6Policy::Passthrough {
+                match update_cn_ipv6(
+                    &settings.canto.work_dir,
+                    &gateway.network.cn_ipv6_urls,
+                    force,
+                    &fetcher,
+                )
+                .await
+                {
+                    Ok(report) => log_offline_cn_ip_report("cn_ipv6.txt", &report),
+                    Err(err) => {
+                        warn!("cn_ipv6.txt update failed: {err}");
+                        failures.push(format!("IPv6: {err}"));
+                    }
+                }
+            }
+            if !failures.is_empty() {
+                return Err(CantoError::Config(failures.join("; ")));
             }
             Ok(())
         }
@@ -194,4 +213,23 @@ pub fn handle_clean_network(settings: Settings) -> Result<()> {
 pub(crate) fn read_runtime_hints(path: &std::path::Path) -> Option<RuntimeNetworkHints> {
     let value = crate::config::read_runtime_json(path)?;
     Some(extract_runtime_network_hints(&value))
+}
+
+fn log_offline_cn_ip_report(file_name: &str, report: &crate::network::CnIpRefreshReport) {
+    let source = report.active_source_url.as_deref().unwrap_or("none");
+    match report.status {
+        RefreshStatus::Applied => info!(
+            "{file_name} updated (applied, cidrs={}, source={source}): {}; send SIGHUP to a running canto process (or use `canto refresh cn-ip`) to apply immediately",
+            report.cidr_count, report.message
+        ),
+        RefreshStatus::NotModified => info!(
+            "{file_name} update skipped (not modified, cidrs={}, source={source}): {}",
+            report.cidr_count, report.message
+        ),
+        RefreshStatus::Unchanged => info!(
+            "{file_name} update skipped (unchanged, cidrs={}, source={source}): {}",
+            report.cidr_count, report.message
+        ),
+        RefreshStatus::Failed => warn!("{file_name} update failed: {}", report.message),
+    }
 }

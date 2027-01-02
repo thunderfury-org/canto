@@ -139,6 +139,7 @@ export function buildDiagnosticWarnings(diagnostics) {
   const defs = [
     ['fw4_syn_flood', diagnostics.fw4SynFloodWarning, 'fw4 syn_flood 拦截风险'],
     ['br_netfilter', diagnostics.brNetfilterWarning, 'br_netfilter 冲突风险'],
+    ['ipv6_forwarding', diagnostics.ipv6ForwardingWarning, 'IPv6 转发未开启'],
     ['missing_sniff', diagnostics.missingSniffWarning, '缺少 sniff 规则'],
   ];
   const warnings = [];
@@ -154,12 +155,26 @@ export function buildDiagnosticWarnings(diagnostics) {
   return warnings;
 }
 
+const IPV6_POLICY_LABELS = {
+  passthrough: { label: 'IPv6: 直通', shortLabel: 'IPv6 直通', tone: 'slate' },
+  tproxy: { label: 'IPv6: tproxy 捕获', shortLabel: 'IPv6 tproxy', tone: 'brand' },
+  block: { label: 'IPv6: 防泄漏拦截', shortLabel: 'IPv6 防泄漏拦截', tone: 'amber' },
+};
+
+export function formatIpv6Policy(policy) {
+  return IPV6_POLICY_LABELS[policy] || IPV6_POLICY_LABELS.passthrough;
+}
+
 export function buildCaptureIntentChips(intent) {
   if (!intent || typeof intent !== 'object') return [];
   if (!intent.enabled) {
     return [{ key: 'enabled', label: '仅代理（未启用捕获）', tone: 'slate' }];
   }
   const chips = [{ key: 'enabled', label: '已启用捕获', tone: 'emerald' }];
+  if (intent.ipv6) {
+    const v6 = formatIpv6Policy(intent.ipv6);
+    chips.push({ key: 'ipv6', label: v6.label, tone: v6.tone });
+  }
   if (intent.lan) chips.push({ key: 'lan', label: 'LAN', tone: 'brand' });
   if (intent.local) chips.push({ key: 'local', label: '本机', tone: 'brand' });
   if (intent.docker) chips.push({ key: 'docker', label: 'Docker', tone: 'brand' });
@@ -213,6 +228,7 @@ const KNOWN_REASON_LABELS = {
   'network capture disabled (--no-network)': '已通过 --no-network 禁用流量捕获',
   'network.enabled is false': '流量捕获未启用（仅代理）',
   'network.bypass_cn is false': '未启用大陆 IP 绕过',
+  'network.ipv6 is passthrough': 'IPv6 策略为直通（未启用大陆 IPv6 列表）',
   'CN IP bypass is disabled': '大陆 IP 绕过未启用',
 };
 
@@ -237,7 +253,8 @@ export function summarizeWizardCaptureIntent(network) {
   );
   const protos = [net.tcp ? 'TCP' : '', net.udp ? 'UDP' : ''].filter(Boolean);
   const bypass = net.bypassCn ? '绕过大陆 IP' : '不绕过大陆 IP';
-  return `启用（${scopes.join('/')} · ${protos.join('/')} · ${bypass}）`;
+  const v6 = formatIpv6Policy(net.ipv6).shortLabel;
+  return `启用（${scopes.join('/')} · ${protos.join('/')} · ${v6} · ${bypass}）`;
 }
 
 const RECOVERY_TRIGGERS = {

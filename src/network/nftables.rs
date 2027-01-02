@@ -4,7 +4,7 @@ use tracing::debug;
 #[cfg(target_os = "linux")]
 use tracing::{info, warn};
 
-use crate::config::{MarkMatch, NetworkSettings, PortsFilter, RuntimeNetworkHints};
+use crate::config::{Ipv6Policy, MarkMatch, NetworkSettings, PortsFilter, RuntimeNetworkHints};
 #[cfg(target_os = "linux")]
 use crate::error::CantoError;
 use crate::error::Result;
@@ -14,12 +14,24 @@ pub const TABLE_NAME: &str = "canto";
 pub const TABLE_FAMILY: &str = "inet";
 /// Default docker bridge only. Do not glob `br-*`; OpenWrt LAN is `br-lan`.
 const DOCKER_IIFNAME: &str = "docker0";
+const RESERVED_IPV6_CIDRS: &[&str] = &[
+    "::/128",
+    "::1/128",
+    "::ffff:0:0/96",
+    "64:ff9b::/96",
+    "100::/64",
+    "2001:db8::/32",
+    "fc00::/7",
+    "fe80::/10",
+    "ff00::/8",
+];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolvedNetworkAssets {
     pub lan_ipv4: Vec<String>,
     pub lan_ipv6: Vec<String>,
     pub cnip: Vec<String>,
+    pub cnip_ipv6: Vec<String>,
     pub dns_bypass_gids: Vec<u32>,
     pub hints: RuntimeNetworkHints,
     pub web_port: Option<u16>,
@@ -59,12 +71,14 @@ impl<'a> NftablesManager<'a> {
     pub fn generate_ruleset(&self) -> String {
         let tproxy_port = self.settings.tproxy_port;
         let fwmark = self.settings.fwmark;
+        let ipv6_policy = self.settings.ipv6;
         let lan_cidrs = self.lan_ipv4_cidrs().join(",\n            ");
         let lan_ipv6_cidrs = self.lan_ipv6_cidrs().join(",\n            ");
-        let docker_match = self.docker_source_match();
         let fakeip = self.fakeip_ipv4();
+        let fakeip_v6 = self.fakeip_ipv6();
         let cnip = self.cnip_cidrs();
-        let sets = self.build_optional_sets(&lan_ipv6_cidrs, fakeip, cnip);
+        let cnip_v6 = self.active_cnip_ipv6_cidrs();
+        let sets = self.build_optional_sets(&lan_ipv6_cidrs, fakeip, fakeip_v6, cnip, cnip_v6);
 
         let proto_match = match (self.settings.tcp, self.settings.udp) {
             (true, true) => Some("meta l4proto { tcp, udp }"),
@@ -82,9 +96,21 @@ impl<'a> NftablesManager<'a> {
             ),
             _ => String::new(),
         };
+        let fakeip_v6_prerouting_line = match proto_match {
+            Some(proto) if !fakeip_v6.is_empty() => format!(
+                "\n        ip6 daddr @fakeip_ipv6 {proto} tproxy ip6 to :{tproxy_port} meta mark set {fwmark} accept"
+            ),
+            _ => String::new(),
+        };
         let fakeip_output_line = match proto_match {
             Some(proto) if !fakeip.is_empty() => {
                 format!("\n        ip daddr @fakeip_ipv4 {proto} meta mark set {fwmark} accept")
+            }
+            _ => String::new(),
+        };
+        let fakeip_v6_output_line = match proto_match {
+            Some(proto) if ipv6_policy == Ipv6Policy::Tproxy && !fakeip_v6.is_empty() => {
+                format!("\n        ip6 daddr @fakeip_ipv6 {proto} meta mark set {fwmark} accept")
             }
             _ => String::new(),
         };
@@ -93,11 +119,29 @@ impl<'a> NftablesManager<'a> {
         } else {
             "\n        ip daddr @cnip return".to_string()
         };
+        let cnip_v6_line = if cnip_v6.is_empty() {
+            String::new()
+        } else {
+            "\n        ip6 daddr @cnip_ipv6 return".to_string()
+        };
 
+        let tproxy_v4_verb = if ipv6_policy == Ipv6Policy::Tproxy {
+            "tproxy ip to"
+        } else {
+            "tproxy to"
+        };
         let capture_prerouting_rule = match proto_match {
             Some(proto) => {
                 format!(
-                    "{proto}{port_match} tproxy to :{tproxy_port} meta mark set {fwmark} accept"
+                    "{proto}{port_match} {tproxy_v4_verb} :{tproxy_port} meta mark set {fwmark} accept"
+                )
+            }
+            None => "return".to_string(),
+        };
+        let capture_prerouting_v6_rule = match proto_match {
+            Some(proto) => {
+                format!(
+                    "{proto}{port_match} tproxy ip6 to :{tproxy_port} meta mark set {fwmark} accept"
                 )
             }
             None => "return".to_string(),
@@ -106,24 +150,27 @@ impl<'a> NftablesManager<'a> {
             Some(proto) => format!("{proto}{port_match} meta mark set {fwmark}"),
             None => "return".to_string(),
         };
-        let mark_out_rule = match proto_match {
-            Some(proto) if self.settings.local => {
-                format!("meta mark {fwmark} {proto} tproxy to :{tproxy_port} accept")
-            }
-            _ => "return".to_string(),
-        };
+        let mark_out_body = self.build_tproxy_mark_out(proto_match);
 
-        let (dns_helper_chain, dns_prerouting_body) = self.build_dns_prerouting(&docker_match);
+        let (dns_helper_chain, dns_prerouting_body) = self.build_dns_prerouting();
         let dns_output_body = self.build_dns_output();
         let (tproxy_helper_chain, tproxy_prerouting_body) = self.build_tproxy_prerouting(
-            &docker_match,
             &fakeip_prerouting_line,
+            &fakeip_v6_prerouting_line,
             &cnip_line,
+            &cnip_v6_line,
             &capture_prerouting_rule,
+            &capture_prerouting_v6_rule,
         );
-        let tproxy_output_body =
-            self.build_tproxy_output(&fakeip_output_line, &cnip_line, &capture_output_rule);
-        let input_protect_body = self.build_input_protect(&docker_match);
+        let tproxy_output_body = self.build_tproxy_output(
+            &fakeip_output_line,
+            &fakeip_v6_output_line,
+            &cnip_line,
+            &cnip_v6_line,
+            &capture_output_rule,
+        );
+        let ipv6_block_chains = self.build_ipv6_block_chains(fakeip_v6, cnip_v6);
+        let input_protect_body = self.build_input_protect();
 
         format!(
             r#"table inet {TABLE_NAME} {{
@@ -180,11 +227,10 @@ impl<'a> NftablesManager<'a> {
 
     chain tproxy_mark_out {{
         type filter hook prerouting priority mangle; policy accept;
-        meta nfproto ipv6 return
-        {mark_out_rule}
+{mark_out_body}
     }}
 
-    chain input_protect {{
+{ipv6_block_chains}    chain input_protect {{
         type filter hook input priority filter; policy accept;
 {input_protect_body}
     }}
@@ -197,10 +243,21 @@ impl<'a> NftablesManager<'a> {
         &self,
         lan_ipv6_cidrs: &str,
         fakeip: &[String],
+        fakeip_v6: &[String],
         cnip: &[String],
+        cnip_v6: &[String],
     ) -> String {
         let mut out = String::new();
-        if self.settings.lan || self.has_web_port() {
+        let ipv6_active = self.settings.ipv6 != Ipv6Policy::Passthrough;
+        if ipv6_active {
+            let reserved_v6 = RESERVED_IPV6_CIDRS.join(",\n            ");
+            out.push_str(&format_interval_set(
+                "reserved_ipv6",
+                "ipv6_addr",
+                &reserved_v6,
+            ));
+        }
+        if self.settings.lan || self.has_web_port() || ipv6_active {
             out.push_str(&format_interval_set(
                 "lan_ipv6",
                 "ipv6_addr",
@@ -216,6 +273,16 @@ impl<'a> NftablesManager<'a> {
                 .collect::<Vec<_>>()
                 .join(",\n            ");
             out.push_str(&format_interval_set("docker_ipv4", "ipv4_addr", &elements));
+        }
+        if self.settings.docker && !self.settings.docker_ipv6_cidrs.is_empty() {
+            let elements = self
+                .settings
+                .docker_ipv6_cidrs
+                .iter()
+                .map(|c| c.trim())
+                .collect::<Vec<_>>()
+                .join(",\n            ");
+            out.push_str(&format_interval_set("docker_ipv6", "ipv6_addr", &elements));
         }
         if let Some(ports) = self.settings.ports.ports() {
             let elements = ports
@@ -236,14 +303,22 @@ impl<'a> NftablesManager<'a> {
             let elements = fakeip.join(",\n            ");
             out.push_str(&format_interval_set("fakeip_ipv4", "ipv4_addr", &elements));
         }
+        if ipv6_active && !fakeip_v6.is_empty() {
+            let elements = fakeip_v6.join(",\n            ");
+            out.push_str(&format_interval_set("fakeip_ipv6", "ipv6_addr", &elements));
+        }
         if !cnip.is_empty() {
             let elements = cnip.join(",\n            ");
             out.push_str(&format_interval_set("cnip", "ipv4_addr", &elements));
         }
+        if !cnip_v6.is_empty() {
+            let elements = cnip_v6.join(",\n            ");
+            out.push_str(&format_interval_set("cnip_ipv6", "ipv6_addr", &elements));
+        }
         out
     }
 
-    fn build_dns_prerouting(&self, docker_match: &str) -> (String, String) {
+    fn build_dns_prerouting(&self) -> (String, String) {
         if !self.settings.lan && !self.settings.docker {
             return (String::new(), "        return".to_string());
         }
@@ -260,9 +335,9 @@ impl<'a> NftablesManager<'a> {
             format!("        meta mark {} return", self.settings.fwmark),
         ];
         if self.settings.docker {
-            lines.push(format!(
-                "        {docker_match} goto dns_prerouting_redirect"
-            ));
+            for matcher in self.docker_inet_matches() {
+                lines.push(format!("        {matcher} goto dns_prerouting_redirect"));
+            }
         }
         if self.settings.lan {
             lines.push("        ip saddr @lan_ipv4 goto dns_prerouting_redirect".to_string());
@@ -298,15 +373,21 @@ impl<'a> NftablesManager<'a> {
 
     fn build_tproxy_prerouting(
         &self,
-        docker_match: &str,
         fakeip_line: &str,
+        fakeip_v6_line: &str,
         cnip_line: &str,
+        cnip_v6_line: &str,
         capture_rule: &str,
+        capture_v6_rule: &str,
     ) -> (String, String) {
         if !self.settings.lan && !self.settings.docker {
             return (String::new(), "        return".to_string());
         }
-        let helper_chain = format!(
+        let ipv6_tproxy = self.settings.ipv6 == Ipv6Policy::Tproxy;
+        let has_ipv6_sources =
+            ipv6_tproxy && (self.settings.lan || self.docker_ipv6_match().is_some());
+
+        let mut helper_chain = format!(
             r#"    chain tproxy_prerouting_capture {{
         meta l4proto {{ tcp, udp }} th dport 53 return{fakeip_line}
         ip daddr @reserved_ipv4 return{cnip_line}
@@ -315,18 +396,53 @@ impl<'a> NftablesManager<'a> {
 
 "#
         );
-        let mut lines = vec![
-            "        meta nfproto ipv6 return".to_string(),
-            format!("        meta mark {} return", self.settings.routing_mark),
-            format!("        meta mark {} return", self.settings.fwmark),
-        ];
-        if self.settings.docker {
-            lines.push(format!(
-                "        {docker_match} goto tproxy_prerouting_capture"
+        if has_ipv6_sources {
+            helper_chain.push_str(&format!(
+                r#"    chain tproxy_prerouting_capture_ipv6 {{
+        meta l4proto {{ tcp, udp }} th dport 53 return{fakeip_v6_line}
+        ip6 daddr @reserved_ipv6 return
+        ip6 daddr @lan_ipv6 return{cnip_v6_line}
+        {capture_v6_rule}
+    }}
+
+"#
             ));
+        }
+
+        let mut lines = Vec::new();
+        if !ipv6_tproxy {
+            lines.push("        meta nfproto ipv6 return".to_string());
+        }
+        lines.push(format!(
+            "        meta mark {} return",
+            self.settings.routing_mark
+        ));
+        lines.push(format!("        meta mark {} return", self.settings.fwmark));
+        if self.settings.docker {
+            if ipv6_tproxy {
+                lines.push(format!(
+                    "        {} goto tproxy_prerouting_capture",
+                    self.docker_ipv4_match(true)
+                ));
+                if let Some(v6_match) = self.docker_ipv6_match() {
+                    lines.push(format!(
+                        "        {v6_match} goto tproxy_prerouting_capture_ipv6"
+                    ));
+                }
+            } else {
+                lines.push(format!(
+                    "        {} goto tproxy_prerouting_capture",
+                    self.docker_ipv4_match(false)
+                ));
+            }
         }
         if self.settings.lan {
             lines.push("        ip saddr @lan_ipv4 goto tproxy_prerouting_capture".to_string());
+            if ipv6_tproxy {
+                lines.push(
+                    "        ip6 saddr @lan_ipv6 goto tproxy_prerouting_capture_ipv6".to_string(),
+                );
+            }
         }
         lines.push("        return".to_string());
         (helper_chain, lines.join("\n"))
@@ -335,29 +451,161 @@ impl<'a> NftablesManager<'a> {
     fn build_tproxy_output(
         &self,
         fakeip_line: &str,
+        fakeip_v6_line: &str,
         cnip_line: &str,
+        cnip_v6_line: &str,
         capture_rule: &str,
     ) -> String {
         if !self.settings.local {
             return "        return".to_string();
         }
-        let mut lines = vec![
-            "        meta nfproto ipv6 return".to_string(),
-            format!("        meta mark {} return", self.settings.routing_mark),
-            format!("        meta mark {} return", self.settings.fwmark),
-        ];
+        let ipv6_tproxy = self.settings.ipv6 == Ipv6Policy::Tproxy;
+        let mut lines = Vec::new();
+        if !ipv6_tproxy {
+            lines.push("        meta nfproto ipv6 return".to_string());
+        }
+        lines.push(format!(
+            "        meta mark {} return",
+            self.settings.routing_mark
+        ));
+        lines.push(format!("        meta mark {} return", self.settings.fwmark));
         for mark in &self.settings.bypass_marks {
             lines.push(format!("        {} return", format_mark_match(*mark)));
         }
         lines.push(format!(
-            "        meta l4proto {{ tcp, udp }} th dport 53 return{fakeip_line}"
+            "        meta l4proto {{ tcp, udp }} th dport 53 return{fakeip_line}{fakeip_v6_line}"
         ));
-        lines.push(format!("        ip daddr @reserved_ipv4 return{cnip_line}"));
+        if ipv6_tproxy {
+            lines.push("        ip daddr @reserved_ipv4 return".to_string());
+            lines.push("        ip6 daddr @reserved_ipv6 return".to_string());
+            lines.push("        ip6 daddr @lan_ipv6 return".to_string());
+            if !cnip_line.is_empty() {
+                lines.push("        ip daddr @cnip return".to_string());
+            }
+            if !cnip_v6_line.is_empty() {
+                lines.push("        ip6 daddr @cnip_ipv6 return".to_string());
+            }
+        } else {
+            lines.push(format!("        ip daddr @reserved_ipv4 return{cnip_line}"));
+        }
         lines.push(format!("        {capture_rule}"));
         lines.join("\n")
     }
 
-    fn build_input_protect(&self, docker_match: &str) -> String {
+    fn build_tproxy_mark_out(&self, proto_match: Option<&str>) -> String {
+        let fwmark = self.settings.fwmark;
+        let tproxy_port = self.settings.tproxy_port;
+        if self.settings.ipv6 == Ipv6Policy::Tproxy {
+            match proto_match {
+                Some(proto) if self.settings.local => format!(
+                    "        meta nfproto ipv4 meta mark {fwmark} {proto} tproxy ip to :{tproxy_port} accept\n        meta nfproto ipv6 meta mark {fwmark} {proto} tproxy ip6 to :{tproxy_port} accept"
+                ),
+                _ => "        return".to_string(),
+            }
+        } else {
+            let rule = match proto_match {
+                Some(proto) if self.settings.local => {
+                    format!("meta mark {fwmark} {proto} tproxy to :{tproxy_port} accept")
+                }
+                _ => "return".to_string(),
+            };
+            format!("        meta nfproto ipv6 return\n        {rule}")
+        }
+    }
+
+    fn build_ipv6_block_chains(&self, fakeip_v6: &[String], cnip_v6: &[String]) -> String {
+        if self.settings.ipv6 != Ipv6Policy::Block {
+            return String::new();
+        }
+        let mut out = String::new();
+        let fakeip_reject = if fakeip_v6.is_empty() {
+            String::new()
+        } else {
+            "\n        ip6 daddr @fakeip_ipv6 meta l4proto { tcp, udp } reject".to_string()
+        };
+        let cnip_return = if cnip_v6.is_empty() {
+            String::new()
+        } else {
+            "\n        ip6 daddr @cnip_ipv6 return".to_string()
+        };
+
+        let docker_v6 = self.docker_ipv6_match_in_ipv6_chain();
+        let has_forward_sources = self.settings.lan || docker_v6.is_some();
+        if self.settings.lan || self.settings.docker {
+            if has_forward_sources {
+                out.push_str(&format!(
+                    r#"    chain ipv6_block_forward_filter {{{fakeip_reject}
+        ip6 daddr @reserved_ipv6 return
+        ip6 daddr @lan_ipv6 return{cnip_return}
+        meta l4proto {{ tcp, udp }} reject
+    }}
+
+"#
+                ));
+            }
+            let mut lines = vec![
+                "        meta nfproto != ipv6 return".to_string(),
+                format!("        meta mark {} return", self.settings.routing_mark),
+                format!("        meta mark {} return", self.settings.fwmark),
+                "        meta l4proto ipv6-icmp return".to_string(),
+                "        meta l4proto { tcp, udp } th dport 53 return".to_string(),
+            ];
+            if let Some(matcher) = docker_v6 {
+                lines.push(format!("        {matcher} goto ipv6_block_forward_filter"));
+            }
+            if self.settings.lan {
+                lines
+                    .push("        ip6 saddr @lan_ipv6 goto ipv6_block_forward_filter".to_string());
+            }
+            lines.push("        return".to_string());
+            let body = lines.join("\n");
+            out.push_str(&format!(
+                r#"    chain ipv6_block_forward {{
+        type filter hook forward priority filter; policy accept;
+{body}
+    }}
+
+"#
+            ));
+        }
+
+        if self.settings.local {
+            let mut lines = vec![
+                "        meta nfproto != ipv6 return".to_string(),
+                format!("        meta mark {} return", self.settings.routing_mark),
+                format!("        meta mark {} return", self.settings.fwmark),
+            ];
+            for mark in &self.settings.bypass_marks {
+                lines.push(format!("        {} return", format_mark_match(*mark)));
+            }
+            lines.push("        meta l4proto ipv6-icmp return".to_string());
+            lines.push("        meta l4proto { tcp, udp } th dport 53 return".to_string());
+            if !fakeip_v6.is_empty() {
+                lines.push(
+                    "        ip6 daddr @fakeip_ipv6 meta l4proto { tcp, udp } reject".to_string(),
+                );
+            }
+            lines.push("        ip6 daddr @reserved_ipv6 return".to_string());
+            lines.push("        ip6 daddr @lan_ipv6 return".to_string());
+            if !cnip_v6.is_empty() {
+                lines.push("        ip6 daddr @cnip_ipv6 return".to_string());
+            }
+            lines.push("        meta l4proto { tcp, udp } reject".to_string());
+            let body = lines.join("\n");
+            out.push_str(&format!(
+                r#"    chain ipv6_block_output {{
+        type filter hook output priority filter; policy accept;
+{body}
+    }}
+
+"#
+            ));
+        }
+
+        out
+    }
+
+    fn build_input_protect(&self) -> String {
         let mut lines = vec!["        iif \"lo\" accept".to_string()];
         if self.settings.lan {
             lines.push("        ip saddr @lan_ipv4 accept".to_string());
@@ -371,7 +619,9 @@ impl<'a> NftablesManager<'a> {
             ));
         }
         if self.settings.docker {
-            lines.push(format!("        {docker_match} accept"));
+            for matcher in self.docker_inet_matches() {
+                lines.push(format!("        {matcher} accept"));
+            }
         }
         let tcp_ports = self
             .protected_tcp_ports()
@@ -418,11 +668,57 @@ impl<'a> NftablesManager<'a> {
         ports
     }
 
-    fn docker_source_match(&self) -> String {
-        if self.settings.docker_cidrs.is_empty() {
-            format!("iifname \"{DOCKER_IIFNAME}\"")
-        } else {
+    /// Returns Docker source matchers for family-agnostic chains (`dns_prerouting`, `input_protect`).
+    fn docker_inet_matches(&self) -> Vec<String> {
+        let has_v4 = !self.settings.docker_cidrs.is_empty();
+        let has_v6 = !self.settings.docker_ipv6_cidrs.is_empty();
+        match (has_v4, has_v6) {
+            (false, false) => vec![format!("iifname \"{DOCKER_IIFNAME}\"")],
+            (true, false) => vec!["ip saddr @docker_ipv4".to_string()],
+            (false, true) => vec![
+                format!("meta nfproto ipv4 iifname \"{DOCKER_IIFNAME}\""),
+                "ip6 saddr @docker_ipv6".to_string(),
+            ],
+            (true, true) => vec![
+                "ip saddr @docker_ipv4".to_string(),
+                "ip6 saddr @docker_ipv6".to_string(),
+            ],
+        }
+    }
+
+    fn docker_ipv4_match(&self, explicit_nfproto: bool) -> String {
+        if !self.settings.docker_cidrs.is_empty() {
             "ip saddr @docker_ipv4".to_string()
+        } else if explicit_nfproto {
+            format!("meta nfproto ipv4 iifname \"{DOCKER_IIFNAME}\"")
+        } else {
+            format!("iifname \"{DOCKER_IIFNAME}\"")
+        }
+    }
+
+    fn docker_ipv6_match(&self) -> Option<String> {
+        if !self.settings.docker {
+            return None;
+        }
+        if !self.settings.docker_ipv6_cidrs.is_empty() {
+            Some("ip6 saddr @docker_ipv6".to_string())
+        } else if self.settings.docker_cidrs.is_empty() {
+            Some(format!("meta nfproto ipv6 iifname \"{DOCKER_IIFNAME}\""))
+        } else {
+            None
+        }
+    }
+
+    fn docker_ipv6_match_in_ipv6_chain(&self) -> Option<String> {
+        if !self.settings.docker {
+            return None;
+        }
+        if !self.settings.docker_ipv6_cidrs.is_empty() {
+            Some("ip6 saddr @docker_ipv6".to_string())
+        } else if self.settings.docker_cidrs.is_empty() {
+            Some(format!("iifname \"{DOCKER_IIFNAME}\""))
+        } else {
+            None
         }
     }
 
@@ -463,8 +759,21 @@ impl<'a> NftablesManager<'a> {
             .unwrap_or(&[])
     }
 
+    fn fakeip_ipv6(&self) -> &[String] {
+        self.assets
+            .map(|a| a.hints.fakeip_ipv6.as_slice())
+            .unwrap_or(&[])
+    }
+
     fn cnip_cidrs(&self) -> &[String] {
         self.assets.map(|a| a.cnip.as_slice()).unwrap_or(&[])
+    }
+
+    fn active_cnip_ipv6_cidrs(&self) -> &[String] {
+        if self.settings.ipv6 == Ipv6Policy::Passthrough || !self.settings.bypass_cn {
+            return &[];
+        }
+        self.assets.map(|a| a.cnip_ipv6.as_slice()).unwrap_or(&[])
     }
 
     fn dns_bypass_gids(&self) -> &[u32] {

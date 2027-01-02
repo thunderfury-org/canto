@@ -7,15 +7,18 @@ use tokio::time::Instant;
 use tracing::warn;
 
 use crate::config::{
-    GatewayConfig, NetworkSettings, RuntimeConfigEngine, RuntimeNetworkHints, SourceLocator,
-    StartupLoadSource, extract_runtime_network_hints, save_gateway_config,
+    GatewayConfig, Ipv6Policy, NetworkSettings, RuntimeConfigEngine, RuntimeNetworkHints,
+    SourceLocator, StartupLoadSource, extract_runtime_network_hints, save_gateway_config,
 };
 use crate::control::{
-    ConfigChangeTier, GatewayLifecycleState, InitialCnIpStatusConfig, InitialSingBoxStatusConfig,
-    LifecycleOpGuard, RecoveryTrigger, StandbyInstallOverrides, classify_config_change,
+    ConfigChangeTier, DualCnIpRefreshRequest, GatewayLifecycleState, InitialCnIpStatusConfig,
+    InitialCnIpv6StatusConfig, InitialSingBoxStatusConfig, LifecycleOpGuard, RecoveryTrigger,
+    RefreshTrigger, StandbyInstallOverrides, classify_config_change, execute_cn_ip_dual_refresh,
 };
 use crate::error::{CantoError, Result};
-use crate::network::{NetworkGuard, NetworkReconfigureInput, resolve_cn_ip_urls};
+use crate::network::{
+    NetworkGuard, NetworkReconfigureInput, resolve_cn_ip_urls, resolve_cn_ipv6_urls,
+};
 use crate::singbox::{
     GitHubReleaseClient, StandbyInstallRequest, install_standby, probe_binary_version,
     probe_version_label, resolve_binary_paths,
@@ -27,6 +30,50 @@ use crate::supervisor::network_watch::sync_network_after_reconfigure;
 use crate::supervisor::process::ProcessSupervisor;
 
 impl GatewayRuntime {
+    pub(super) async fn run_cn_ip_refresh(
+        &self,
+        state: &mut RunningState,
+        trigger: RefreshTrigger,
+        force: bool,
+        guard: crate::control::CnIpInflightGuard,
+    ) {
+        let current_v4 = state
+            .network_guard
+            .as_ref()
+            .map(|g| g.current_cnip().to_vec())
+            .unwrap_or_default();
+        let current_v6 = state
+            .network_guard
+            .as_ref()
+            .map(|g| g.current_cnip_ipv6().to_vec())
+            .unwrap_or_default();
+        execute_cn_ip_dual_refresh(
+            trigger,
+            force,
+            guard,
+            DualCnIpRefreshRequest {
+                work_dir: &self.opts.work_dir,
+                configured_v4_urls: &state.resolved_cn_ip_urls,
+                current_v4_cidrs: &current_v4,
+                cn_ipv6_enabled: state.cnip_v6_enabled,
+                configured_v6_urls: &state.resolved_cn_ipv6_urls,
+                current_v6_cidrs: &current_v6,
+            },
+            &self.cnip_fetcher,
+            &self.handle,
+            |next_v4, next_v6| {
+                if let Some(ref mut net_guard) = state.network_guard {
+                    net_guard.refresh_cnip_dual(
+                        next_v4.map(|s| s.to_vec()),
+                        next_v6.map(|s| s.to_vec()),
+                    )?;
+                }
+                Ok(())
+            },
+        )
+        .await;
+    }
+
     pub(super) fn publish_standby_observability(&self, config: Option<&GatewayConfig>) {
         let (locator, source_interval, cn_ip, sing_box, ui_url) =
             build_initial_status_parts(&self.opts.work_dir, config);
@@ -245,6 +292,8 @@ impl GatewayRuntime {
             }
         };
         let next_cnip_enabled = next_apply_network && next.network.bypass_cn;
+        let next_cnip_v6_enabled =
+            next_cnip_enabled && next.network.ipv6 != Ipv6Policy::Passthrough;
         let next_urls = if next_cnip_enabled {
             match resolve_cn_ip_urls(&next.network.cn_ip_urls) {
                 Ok(u) => u,
@@ -255,6 +304,17 @@ impl GatewayRuntime {
             }
         } else {
             next.network.cn_ip_urls.clone()
+        };
+        let next_v6_urls = if next_cnip_v6_enabled {
+            match resolve_cn_ipv6_urls(&next.network.cn_ipv6_urls) {
+                Ok(u) => u,
+                Err(err) => {
+                    guard.complete(Err(err));
+                    return RuntimePhase::Running(Box::new(state));
+                }
+            }
+        } else {
+            next.network.cn_ipv6_urls.clone()
         };
         let prev_network = state.config.network.clone();
         let prev_apply_network = state.apply_network;
@@ -299,11 +359,16 @@ impl GatewayRuntime {
         if let Ok(engine) = RuntimeConfigEngine::from_gateway_config(&self.opts.work_dir, &next) {
             state.config_engine = engine;
         }
-        let prev_active_cnip_url = self.handle.snapshot().cn_ip.active_source_url;
+        let prev_snap_cnip = self.handle.snapshot().cn_ip;
+        let prev_active_cnip_url = prev_snap_cnip.active_source_url;
+        let prev_active_cnip_v6_url = prev_snap_cnip.ipv6.active_source_url;
         let urls_unchanged = state.config.network.cn_ip_urls == next.network.cn_ip_urls;
+        let v6_urls_unchanged = state.config.network.cn_ipv6_urls == next.network.cn_ipv6_urls;
         state.apply_network = next_apply_network;
         state.cnip_enabled = next_cnip_enabled;
+        state.cnip_v6_enabled = next_cnip_v6_enabled;
         state.resolved_cn_ip_urls = next_urls.clone();
+        state.resolved_cn_ipv6_urls = next_v6_urls.clone();
         let src_interval = (state.config_engine.is_url_source()
             && next.singbox.refresh_interval_secs > 0)
             .then(|| Duration::from_secs(next.singbox.refresh_interval_secs));
@@ -314,17 +379,26 @@ impl GatewayRuntime {
             .then(|| Duration::from_secs(next.network.cn_ip_refresh_interval_secs));
         let mut cn_cfg = build_cn_ip_config(
             next_cnip_enabled,
+            next_cnip_v6_enabled,
             next_apply_network,
             self.opts.no_network,
             next_urls,
+            next_v6_urls,
             state
                 .network_guard
                 .as_ref()
                 .and_then(NetworkGuard::initial_cnip),
+            state
+                .network_guard
+                .as_ref()
+                .and_then(NetworkGuard::initial_cnip_ipv6),
             cn_interval,
         );
         if urls_unchanged && cn_cfg.enabled && cn_cfg.active_source_url.is_none() {
             cn_cfg.active_source_url = prev_active_cnip_url;
+        }
+        if v6_urls_unchanged && cn_cfg.ipv6.enabled && cn_cfg.ipv6.active_source_url.is_none() {
+            cn_cfg.ipv6.active_source_url = prev_active_cnip_v6_url;
         }
         self.handle.reconfigure_cn_ip_observability(cn_cfg);
         self.handle
@@ -371,6 +445,8 @@ impl GatewayRuntime {
             }
         };
         let next_cnip_enabled = next_apply_network && next.network.bypass_cn;
+        let next_cnip_v6_enabled =
+            next_cnip_enabled && next.network.ipv6 != Ipv6Policy::Passthrough;
         let next_urls = if next_cnip_enabled {
             match resolve_cn_ip_urls(&next.network.cn_ip_urls) {
                 Ok(u) => u,
@@ -381,6 +457,17 @@ impl GatewayRuntime {
             }
         } else {
             next.network.cn_ip_urls.clone()
+        };
+        let next_v6_urls = if next_cnip_v6_enabled {
+            match resolve_cn_ipv6_urls(&next.network.cn_ipv6_urls) {
+                Ok(u) => u,
+                Err(err) => {
+                    guard.complete(Err(err));
+                    return RuntimePhase::Running(Box::new(state));
+                }
+            }
+        } else {
+            next.network.cn_ipv6_urls.clone()
         };
         let next_engine = match RuntimeConfigEngine::from_gateway_config(&self.opts.work_dir, &next)
         {
@@ -460,8 +547,11 @@ impl GatewayRuntime {
             Err(err) => Err(err),
         };
 
-        let prev_active_cnip_url = self.handle.snapshot().cn_ip.active_source_url;
+        let prev_snap_cnip = self.handle.snapshot().cn_ip;
+        let prev_active_cnip_url = prev_snap_cnip.active_source_url;
+        let prev_active_cnip_v6_url = prev_snap_cnip.ipv6.active_source_url;
         let urls_unchanged = prev_cfg.network.cn_ip_urls == next.network.cn_ip_urls;
+        let v6_urls_unchanged = prev_cfg.network.cn_ipv6_urls == next.network.cn_ipv6_urls;
 
         let mut next_child = match start_result {
             Ok(child) => child,
@@ -514,17 +604,26 @@ impl GatewayRuntime {
         );
         let mut cn_cfg = build_cn_ip_config(
             next_cnip_enabled,
+            next_cnip_v6_enabled,
             next_apply_network,
             self.opts.no_network,
             next_urls.clone(),
+            next_v6_urls.clone(),
             state
                 .network_guard
                 .as_ref()
                 .and_then(NetworkGuard::initial_cnip),
+            state
+                .network_guard
+                .as_ref()
+                .and_then(NetworkGuard::initial_cnip_ipv6),
             cn_interval,
         );
         if urls_unchanged && cn_cfg.enabled && cn_cfg.active_source_url.is_none() {
             cn_cfg.active_source_url = prev_active_cnip_url;
+        }
+        if v6_urls_unchanged && cn_cfg.ipv6.enabled && cn_cfg.ipv6.active_source_url.is_none() {
+            cn_cfg.ipv6.active_source_url = prev_active_cnip_v6_url;
         }
         self.handle.reconfigure_cn_ip_observability(cn_cfg);
         self.handle
@@ -551,7 +650,9 @@ impl GatewayRuntime {
         state.config_engine = next_engine;
         state.apply_network = next_apply_network;
         state.cnip_enabled = next_cnip_enabled;
+        state.cnip_v6_enabled = next_cnip_v6_enabled;
         state.resolved_cn_ip_urls = next_urls;
+        state.resolved_cn_ipv6_urls = next_v6_urls;
         state.config = next.clone();
         self.active_config = Some(next);
         sync_network_after_reconfigure(&mut state, self.opts.no_network, &self.handle);
@@ -764,14 +865,42 @@ fn restore_runtime_file(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_cn_ip_config(
     cnip_enabled: bool,
+    cnip_v6_enabled: bool,
     apply_network: bool,
     no_network: bool,
     configured_sources: Vec<String>,
+    configured_v6_sources: Vec<String>,
     loaded: Option<&crate::network::LoadedCnIp>,
+    loaded_v6: Option<&crate::network::LoadedCnIp>,
     interval: Option<Duration>,
 ) -> InitialCnIpStatusConfig {
+    let ipv6 = if cnip_v6_enabled {
+        InitialCnIpv6StatusConfig {
+            enabled: true,
+            disabled_reason: None,
+            configured_sources: configured_v6_sources,
+            active_source_url: loaded_v6.and_then(|l| l.active_source_url.clone()),
+            cidr_count: loaded_v6.map(|l| l.cidrs.len()).unwrap_or(0),
+            updated_at_unix: loaded_v6.and_then(|l| l.updated_at_unix),
+            startup_note: loaded_v6.and_then(|l| l.startup_note.clone()),
+        }
+    } else {
+        let reason = if !apply_network {
+            if no_network {
+                "network capture disabled (--no-network)"
+            } else {
+                "network.enabled is false"
+            }
+        } else if !cnip_enabled {
+            "network.bypass_cn is false"
+        } else {
+            "network.ipv6 is passthrough"
+        };
+        InitialCnIpv6StatusConfig::disabled(configured_v6_sources, reason)
+    };
     if cnip_enabled {
         InitialCnIpStatusConfig {
             enabled: true,
@@ -783,6 +912,7 @@ pub(super) fn build_cn_ip_config(
             downloaded_on_startup: loaded.is_some_and(|l| l.downloaded_on_startup),
             startup_note: loaded.and_then(|l| l.startup_note.clone()),
             interval,
+            ipv6,
         }
     } else {
         let reason = if !apply_network {
@@ -794,7 +924,9 @@ pub(super) fn build_cn_ip_config(
         } else {
             "network.bypass_cn is false"
         };
-        InitialCnIpStatusConfig::disabled(configured_sources, reason)
+        let mut cfg = InitialCnIpStatusConfig::disabled(configured_sources, reason);
+        cfg.ipv6 = ipv6;
+        cfg
     }
 }
 

@@ -40,6 +40,7 @@ const sampleApiConfig = {
   },
   network: {
     enabled: true,
+    ipv6: 'tproxy',
     bypassCn: true,
     tproxyPort: 7893,
     dnsPort: 1053,
@@ -49,9 +50,11 @@ const sampleApiConfig = {
     lanCidrs: ['192.168.10.0/24'],
     lanIpv6Cidrs: ['fd00::/64'],
     dockerCidrs: ['172.17.0.0/16'],
+    dockerIpv6Cidrs: ['fd00:d0c::/64'],
     bypassMarks: ['0x80000/0xff0000'],
     dnsBypassGids: [453],
     cnIpUrls: ['https://example.com/cn.txt'],
+    cnIpv6Urls: ['https://example.com/cn_ipv6.txt'],
     cnIpRefreshIntervalSecs: 604800,
     rulePriority: 1000,
     lan: true,
@@ -74,6 +77,9 @@ test('createDefaultGatewayDraft matches backend defaults', () => {
   assert.equal(draft.singbox.hostsPathsText, '/etc/hosts');
   assert.equal(draft.singbox.update.version, '1.14');
   assert.equal(draft.network.enabled, false);
+  assert.equal(draft.network.ipv6, 'passthrough');
+  assert.equal(draft.network.cnIpv6UrlsText, '');
+  assert.equal(draft.network.dockerIpv6CidrsText, '');
   assert.equal(draft.network.portsMode, 'common');
   assert.equal(draft.network.tproxyPort, 7893);
   assert.equal(draft.network.dnsPort, 1053);
@@ -360,4 +366,56 @@ test('startupDelaySecs validates 0-3600 integers, tracks dirty state, and classi
   const blank = { ...saved, startupDelaySecs: '' };
   assert.equal(isGatewayDraftDirty(blank, saved), true);
   assert.ok(validateGatewayDraft(blank).startupDelaySecs);
+});
+
+test('IPv6 policy, cnIpv6Urls, and dockerIpv6Cidrs validate and classify as Tier-1 network changes', () => {
+  const saved = configToDraft(sampleApiConfig);
+  assert.equal(saved.network.ipv6, 'tproxy');
+  assert.equal(saved.network.cnIpv6UrlsText, 'https://example.com/cn_ipv6.txt');
+  assert.equal(saved.network.dockerIpv6CidrsText, 'fd00:d0c::/64');
+
+  const sparse = configToDraft({ enabled: false, network: {} });
+  assert.equal(sparse.network.ipv6, 'passthrough');
+  assert.deepEqual(draftToApiConfig(sparse).network.cnIpv6Urls, []);
+  assert.deepEqual(draftToApiConfig(sparse).network.dockerIpv6Cidrs, []);
+
+  const invalid = {
+    ...saved,
+    network: {
+      ...saved.network,
+      ipv6: 'invalid',
+      cnIpv6UrlsText: 'ftp://example.com/cn_ipv6.txt',
+      dockerIpv6CidrsText: '172.17.0.0/16',
+    },
+  };
+  const errs = validateGatewayDraft(invalid);
+  assert.ok(errs.ipv6);
+  assert.ok(errs.cnIpv6Urls);
+  assert.ok(errs.dockerIpv6Cidrs);
+
+  const switchedToBlock = {
+    ...saved,
+    network: { ...saved.network, ipv6: 'block' },
+  };
+  const impact = classifyGatewayConfigChange(saved, switchedToBlock);
+  assert.equal(impact.requiresConfirm, true);
+  assert.equal(impact.affectsNetwork, true);
+  assert.equal(impact.affectsSourceOrRuntime, false);
+  assert.ok(impact.summaryItems.some((item) => item.includes('IPv6 策略')));
+
+  const changedV6Url = {
+    ...saved,
+    network: { ...saved.network, cnIpv6UrlsText: 'https://mirror.example/v6.txt' },
+  };
+  const urlImpact = classifyGatewayConfigChange(saved, changedV6Url);
+  assert.equal(urlImpact.affectsNetwork, true);
+  assert.equal(urlImpact.affectsSourceOrRuntime, false);
+
+  const changedDockerV6 = {
+    ...saved,
+    network: { ...saved.network, dockerIpv6CidrsText: 'fd00:beef::/64' },
+  };
+  const dockerImpact = classifyGatewayConfigChange(saved, changedDockerV6);
+  assert.equal(dockerImpact.affectsNetwork, true);
+  assert.equal(dockerImpact.affectsSourceOrRuntime, false);
 });

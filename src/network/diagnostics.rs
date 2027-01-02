@@ -3,11 +3,13 @@ use serde_json::Value;
 use std::path::Path;
 
 use crate::config::{
-    GatewayConfig, PortsFilter, WebSettings, extract_runtime_network_hints, has_sniff_rule,
+    GatewayConfig, Ipv6Policy, PortsFilter, WebSettings, extract_runtime_network_hints,
+    has_sniff_rule,
 };
 use crate::network::guard::protected_web_port;
 use crate::network::host::{
-    check_bridge_nf_tproxy_diagnostic, check_fw4_syn_flood_diagnostic, resolve_dns_bypass_gids,
+    check_bridge_nf_tproxy_diagnostic, check_fw4_syn_flood_diagnostic,
+    check_ipv6_forwarding_diagnostic, resolve_dns_bypass_gids,
 };
 use crate::network::lan::{resolve_lan_cidrs, resolve_lan_ipv6_cidrs};
 
@@ -23,6 +25,8 @@ pub struct DiagnosticWarning {
 #[serde(rename_all = "camelCase")]
 pub struct CaptureIntentSummary {
     pub enabled: bool,
+    #[serde(default)]
+    pub ipv6: Ipv6Policy,
     pub lan: bool,
     pub local: bool,
     pub docker: bool,
@@ -42,11 +46,15 @@ pub struct GatewayDiagnosticsSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub br_netfilter_warning: Option<DiagnosticWarning>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6_forwarding_warning: Option<DiagnosticWarning>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_sniff_warning: Option<DiagnosticWarning>,
     pub lan_ipv4_cidrs: Vec<String>,
     pub lan_ipv6_cidrs: Vec<String>,
     pub dns_bypass_gids: Vec<u32>,
     pub fakeip_ipv4: Vec<String>,
+    #[serde(default)]
+    pub fakeip_ipv6: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clash_api_port: Option<u16>,
     pub clash_api_protected: bool,
@@ -96,17 +104,25 @@ pub fn collect_gateway_diagnostics(
         br_netfilter_warning: check_bridge_nf_tproxy_diagnostic(
             input.config.network.lan,
             input.config.network.docker,
+            input.config.network.ipv6,
+        ),
+        ipv6_forwarding_warning: check_ipv6_forwarding_diagnostic(
+            input.config.network.ipv6,
+            input.config.network.lan,
+            input.config.network.docker,
         ),
         missing_sniff_warning: missing_sniff_diagnostic(input.runtime_json),
         lan_ipv4_cidrs,
         lan_ipv6_cidrs,
         dns_bypass_gids,
         fakeip_ipv4: hints.fakeip_ipv4,
+        fakeip_ipv6: hints.fakeip_ipv6,
         clash_api_port: hints.clash_api_port,
         clash_api_protected,
         web_port_protected,
         capture_intent: CaptureIntentSummary {
             enabled: input.config.network.enabled,
+            ipv6: input.config.network.ipv6,
             lan: input.config.network.lan,
             local: input.config.network.local,
             docker: input.config.network.docker,
@@ -161,6 +177,7 @@ mod tests {
     fn test_gateway_diagnostics_snapshot_camelcase_and_protection_flags() {
         let mut cfg = GatewayConfig::default_for_work_dir(Path::new("/tmp/canto-diag-test"));
         cfg.network.enabled = true;
+        cfg.network.ipv6 = Ipv6Policy::Tproxy;
         cfg.network.lan = true;
         cfg.network.local = false;
         cfg.network.docker = true;
@@ -183,7 +200,7 @@ mod tests {
         let runtime_json = json!({
             "dns": {
                 "servers": [
-                    { "type": "fakeip", "inet4_range": "198.18.0.0/15" }
+                    { "type": "fakeip", "inet4_range": "198.18.0.0/15", "inet6_range": "fc00::/18" }
                 ]
             },
             "experimental": {
@@ -201,6 +218,7 @@ mod tests {
 
         let value = serde_json::to_value(&snap).unwrap();
         assert_eq!(value["fakeipIpv4"], json!(["198.18.0.0/15"]));
+        assert_eq!(value["fakeipIpv6"], json!(["fc00::/18"]));
         assert_eq!(value["clashApiPort"], 9090);
         assert_eq!(value["clashApiProtected"], true);
         assert_eq!(value["webPortProtected"], true);
@@ -214,6 +232,7 @@ mod tests {
             value["captureIntent"],
             json!({
                 "enabled": true,
+                "ipv6": "tproxy",
                 "lan": true,
                 "local": false,
                 "docker": true,

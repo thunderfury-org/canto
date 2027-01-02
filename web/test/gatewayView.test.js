@@ -9,6 +9,7 @@ import {
   formatRefreshOutcome,
   formatRefreshTrigger,
   formatStartupSource,
+  formatIpv6Policy,
   buildDiagnosticWarnings,
   buildCaptureIntentChips,
   summarizeSingBoxStatus,
@@ -101,19 +102,25 @@ test('buildDiagnosticWarnings preserves fixCommand and orders host/runtime warni
       message: 'br_netfilter enabled on br-lan',
       fixCommand: 'sysctl -w net.bridge.bridge-nf-call-iptables=0',
     },
+    ipv6ForwardingWarning: {
+      message: 'net.ipv6.conf.all.forwarding is 0',
+      fixCommand: 'sysctl -w net.ipv6.conf.all.forwarding=1',
+    },
     missingSniffWarning: {
       message: 'route.rules missing sniff',
     },
   });
 
-  assert.equal(warnings.length, 3);
+  assert.equal(warnings.length, 4);
   assert.deepEqual(
     warnings.map((w) => w.key),
-    ['fw4_syn_flood', 'br_netfilter', 'missing_sniff'],
+    ['fw4_syn_flood', 'br_netfilter', 'ipv6_forwarding', 'missing_sniff'],
   );
   assert.equal(warnings[0].fixCommand, 'nft add rule ... && fw4 reload');
   assert.equal(warnings[1].title, 'br_netfilter 冲突风险');
-  assert.equal(warnings[2].fixCommand, null);
+  assert.equal(warnings[2].title, 'IPv6 转发未开启');
+  assert.equal(warnings[2].fixCommand, 'sysctl -w net.ipv6.conf.all.forwarding=1');
+  assert.equal(warnings[3].fixCommand, null);
   assert.deepEqual(buildDiagnosticWarnings(null), []);
 });
 
@@ -215,9 +222,17 @@ test('validateWizardSourceStep and summarizeWizardCaptureIntent format wizard he
   assert.ok(validateWizardSourceStep({ singbox: { source: '   ' } }).source);
   assert.deepEqual(validateWizardSourceStep({ singbox: { source: '/etc/source.json' } }), {});
   assert.equal(summarizeWizardCaptureIntent({ enabled: false }), '关闭（仅代理，未启用捕获）');
+  assert.equal(formatIpv6Policy('passthrough').label, 'IPv6: 直通');
+  assert.equal(formatIpv6Policy('tproxy').label, 'IPv6: tproxy 捕获');
+  assert.equal(formatIpv6Policy('block').label, 'IPv6: 防泄漏拦截');
+  assert.equal(
+    formatGatewayReason('network.ipv6 is passthrough'),
+    'IPv6 策略为直通（未启用大陆 IPv6 列表）',
+  );
   assert.equal(
     summarizeWizardCaptureIntent({
       enabled: true,
+      ipv6: 'tproxy',
       lan: true,
       local: true,
       docker: false,
@@ -225,7 +240,7 @@ test('validateWizardSourceStep and summarizeWizardCaptureIntent format wizard he
       udp: true,
       bypassCn: true,
     }),
-    '启用（LAN/本机 · TCP/UDP · 绕过大陆 IP）',
+    '启用（LAN/本机 · TCP/UDP · IPv6 tproxy · 绕过大陆 IP）',
   );
 });
 

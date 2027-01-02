@@ -2,8 +2,9 @@ use tracing::{error, info, warn};
 
 use crate::cli::{log_live_sing_box_status, log_offline_sing_box_status};
 use crate::config::{
-    GatewayConfig, PortsFilter, RuntimeConfigEngine, Settings, WebSettings, load_gateway_config,
-    read_runtime_json, read_source_cache_meta, require_gateway_config, source_cache_meta_path,
+    GatewayConfig, Ipv6Policy, PortsFilter, RuntimeConfigEngine, Settings, WebSettings,
+    load_gateway_config, read_runtime_json, read_source_cache_meta, require_gateway_config,
+    source_cache_meta_path,
 };
 use crate::control::{
     ControlClient, GatewayLifecycleState, GatewayStatusSnapshot, RecoveryTrigger, RefreshTrigger,
@@ -11,8 +12,8 @@ use crate::control::{
 };
 use crate::error::Result;
 use crate::network::{
-    GatewayDiagnosticsInput, cidr_sets_equal, cn_ip_meta_path, cn_ip_path,
-    collect_gateway_diagnostics, read_cn_ip_file, read_cn_ip_meta,
+    GatewayDiagnosticsInput, cidr_sets_equal, cn_ip_meta_path, cn_ip_path, cn_ipv6_meta_path,
+    cn_ipv6_path, collect_gateway_diagnostics, read_cn_ip_file, read_cn_ip_meta, read_cn_ipv6_file,
 };
 use crate::singbox::probe_version_label;
 use crate::supervisor::ProcessSupervisor;
@@ -59,7 +60,7 @@ pub async fn handle_status(settings: Settings) -> Result<()> {
         Ok(None) => {
             info!("gateway: Not running");
             log_cached_source_meta(&settings.canto.work_dir);
-            log_cached_cn_ip_meta(&settings.canto.work_dir);
+            log_cached_cn_ip_meta(&settings.canto.work_dir, gateway.network.ipv6);
             probe_offline_source(&settings.canto.work_dir, &gateway).await;
         }
         Err(e) => {
@@ -67,7 +68,7 @@ pub async fn handle_status(settings: Settings) -> Result<()> {
                 "gateway control socket query failed ({e}); gateway may still be running, skipping upstream source probe"
             );
             log_cached_source_meta(&settings.canto.work_dir);
-            log_cached_cn_ip_meta(&settings.canto.work_dir);
+            log_cached_cn_ip_meta(&settings.canto.work_dir, gateway.network.ipv6);
         }
     }
 
@@ -164,6 +165,7 @@ fn log_gateway_diagnostics(
 
     if runtime_json.is_some() {
         info!("fakeip_ipv4: {:?}", diag.fakeip_ipv4);
+        info!("fakeip_ipv6: {:?}", diag.fakeip_ipv6);
         info!("clash_api_port: {:?}", diag.clash_api_port);
         info!("clash_api_protected: {}", diag.clash_api_protected);
         info!("web_port_protected: {}", diag.web_port_protected);
@@ -182,6 +184,7 @@ fn log_gateway_diagnostics(
             .unwrap_or("none")
     );
     info!("capture: tproxy");
+    info!("ipv6_policy: {}", gateway.network.ipv6.as_str());
     info!("startup_delay_secs: {}", gateway.startup_delay_secs);
     info!("bypass_cn: {}", gateway.network.bypass_cn);
     info!(
@@ -193,16 +196,24 @@ fn log_gateway_diagnostics(
     } else {
         info!("cn_ip_urls: {:?}", gateway.network.cn_ip_urls);
     }
+    if gateway.network.ipv6 != Ipv6Policy::Passthrough {
+        if gateway.network.cn_ipv6_urls.is_empty() {
+            info!("cn_ipv6_urls: built-in defaults");
+        } else {
+            info!("cn_ipv6_urls: {:?}", gateway.network.cn_ipv6_urls);
+        }
+    }
     info!("rule_priority: {}", gateway.network.rule_priority);
     info!("tproxy fwmark: {:#x}", gateway.network.fwmark);
     info!("sing-box routing mark: {:#x}", gateway.network.routing_mark);
     info!("bypass_marks: {:?}", gateway.network.bypass_marks);
     info!(
-        "proxy scope: lan={}, local={}, docker={}, docker_cidrs={:?}",
+        "proxy scope: lan={}, local={}, docker={}, docker_cidrs={:?}, docker_ipv6_cidrs={:?}",
         diag.capture_intent.lan,
         diag.capture_intent.local,
         diag.capture_intent.docker,
-        gateway.network.docker_cidrs
+        gateway.network.docker_cidrs,
+        gateway.network.docker_ipv6_cidrs
     );
     let ports_str = match &diag.capture_intent.ports {
         PortsFilter::Common => "common".to_string(),
@@ -245,6 +256,9 @@ fn log_gateway_diagnostics(
     if let Some(warning) = diag.br_netfilter_warning {
         warn!("{}", warning.message);
     }
+    if let Some(warning) = diag.ipv6_forwarding_warning {
+        warn!("{}", warning.message);
+    }
     if gateway.network.bypass_cn {
         let path = cn_ip_path(work_dir);
         match read_cn_ip_file(work_dir) {
@@ -254,6 +268,21 @@ fn log_gateway_diagnostics(
                 path.display()
             ),
             Err(e) => error!("cn_ip.txt: {e}"),
+        }
+        if gateway.network.ipv6 != Ipv6Policy::Passthrough {
+            let v6_path = cn_ipv6_path(work_dir);
+            match read_cn_ipv6_file(work_dir) {
+                Ok(Some(cidrs)) => info!(
+                    "cn_ipv6.txt: {} IPv6 CIDRs ({})",
+                    cidrs.len(),
+                    v6_path.display()
+                ),
+                Ok(None) => info!(
+                    "cn_ipv6.txt: missing ({}); will download on run",
+                    v6_path.display()
+                ),
+                Err(e) => error!("cn_ipv6.txt: {e}"),
+            }
         }
     }
 }
@@ -368,6 +397,24 @@ fn log_live_gateway_status(snapshot: &GatewayStatusSnapshot) {
     } else if let Some(ref reason) = cn.last_reason {
         info!("cn_ip refresh note: {reason}");
     }
+    let cn6 = &cn.ipv6;
+    info!(
+        "cn_ipv6: enabled={}, cidrs={}, active_source={}, last_applied={}, configured_sources={:?}",
+        cn6.enabled,
+        cn6.cidr_count,
+        cn6.active_source_url.as_deref().unwrap_or("none"),
+        cn6.last_applied_at.as_deref().unwrap_or("none"),
+        cn6.configured_sources
+    );
+    if let Some(outcome) = cn6.last_outcome {
+        info!(
+            "cn_ipv6 refresh last outcome: {} ({})",
+            outcome.as_str(),
+            cn6.last_reason.as_deref().unwrap_or("")
+        );
+    } else if let Some(ref reason) = cn6.last_reason {
+        info!("cn_ipv6 refresh note: {reason}");
+    }
     let net = &snapshot.network;
     info!(
         "network: enabled={}, watcher_active={}, in_flight={}, applied_lan_ipv4=[{}], applied_lan_ipv6=[{}]",
@@ -400,7 +447,7 @@ fn log_live_gateway_status(snapshot: &GatewayStatusSnapshot) {
     log_live_sing_box_status(&snapshot.sing_box);
 }
 
-fn log_cached_cn_ip_meta(work_dir: &std::path::Path) {
+fn log_cached_cn_ip_meta(work_dir: &std::path::Path, ipv6: Ipv6Policy) {
     let meta_path = cn_ip_meta_path(work_dir);
     if let Some(meta) = read_cn_ip_meta(&meta_path) {
         info!(
@@ -412,6 +459,20 @@ fn log_cached_cn_ip_meta(work_dir: &std::path::Path) {
             meta.cidr_count,
             meta.content_hash
         );
+    }
+    if ipv6 != Ipv6Policy::Passthrough {
+        let v6_meta_path = cn_ipv6_meta_path(work_dir);
+        if let Some(meta) = read_cn_ip_meta(&v6_meta_path) {
+            info!(
+                "cn_ipv6 meta: source_url={}, etag={}, last_modified={}, updated_at={}, cidr_count={}, content_hash={}",
+                meta.source_url,
+                meta.validators.etag.as_deref().unwrap_or("none"),
+                meta.validators.last_modified.as_deref().unwrap_or("none"),
+                meta.updated_at,
+                meta.cidr_count,
+                meta.content_hash
+            );
+        }
     }
 }
 

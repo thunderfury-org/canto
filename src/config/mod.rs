@@ -6,7 +6,9 @@ pub mod settings;
 pub mod source;
 pub mod validator;
 
-pub use cidr::{is_ipv4_cidr, is_ipv6_cidr, validate_ipv4_cidrs, validate_ipv6_cidrs};
+pub use cidr::{
+    is_ipv4_cidr, is_ipv6_cidr, normalize_ipv6_cidr, validate_ipv4_cidrs, validate_ipv6_cidrs,
+};
 pub use gateway::{
     GATEWAY_CONFIG_FILE, GatewayConfig, gateway_config_path, load_gateway_config,
     require_gateway_config, save_gateway_config,
@@ -17,7 +19,7 @@ pub use overlay::{
 };
 pub use runtime::{RuntimeConfigEngine, StagedCandidateConfig};
 pub use settings::{
-    COMMON_PORTS, CantoSettings, MarkMatch, NetworkSettings, PortsFilter, Settings,
+    COMMON_PORTS, CantoSettings, Ipv6Policy, MarkMatch, NetworkSettings, PortsFilter, Settings,
     SingBoxSettings, SingBoxUpdateSettings, WebSettings, parse_mark_match, parse_u32_mark,
 };
 pub use source::{

@@ -23,6 +23,136 @@ const MAX_CN_IP_BYTES: usize = 2 * 1024 * 1024;
 const FNV1A_64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV1A_64_PRIME: u64 = 0x0000_0100_0000_01b3;
 
+#[derive(Clone, Copy)]
+pub(crate) struct CnIpSpec {
+    pub file_name: &'static str,
+    pub meta_file_name: &'static str,
+    pub field_name: &'static str,
+    pub label: &'static str,
+    pub default_urls: &'static [&'static str],
+    pub parse_text: fn(&str) -> Result<Vec<String>>,
+}
+
+pub(crate) const CN_IPV4_SPEC: CnIpSpec = CnIpSpec {
+    file_name: CN_IP_FILE,
+    meta_file_name: CN_IP_META_FILE,
+    field_name: "network.cn_ip_urls",
+    label: "CN IP",
+    default_urls: DEFAULT_CN_IP_URLS,
+    parse_text: parse_cn_ip_text,
+};
+
+pub(crate) enum StagedCnIpRefresh {
+    Done(CnIpRefreshReport),
+    Ready(PendingCnIpCommit),
+}
+
+pub(crate) struct PendingCnIpCommit {
+    spec: CnIpSpec,
+    txt_path: PathBuf,
+    meta_path: PathBuf,
+    url: String,
+    validators: HttpValidators,
+    failures: Vec<String>,
+    current_count: usize,
+    cidrs: Vec<String>,
+    next_hash: String,
+}
+
+impl PendingCnIpCommit {
+    pub(crate) fn cidrs(&self) -> &[String] {
+        &self.cidrs
+    }
+
+    pub(crate) fn fail_nft(self, err: &CantoError) -> CnIpRefreshReport {
+        CnIpRefreshReport {
+            status: RefreshStatus::Failed,
+            message: with_fallback_summary(
+                format!(
+                    "Failed to apply {} list from {} to nftables: {err}; keeping current list and rules",
+                    self.spec.label, self.url
+                ),
+                &self.failures,
+            ),
+            cidr_count: self.current_count,
+            active_source_url: None,
+            updated_nft: false,
+            applied_cidrs: None,
+        }
+    }
+
+    pub(crate) fn commit(self, applies_nft: bool) -> CnIpRefreshReport {
+        let next_count = self.cidrs.len();
+        let canonical = format_canonical_cn_ip(&self.cidrs);
+        if let Err(err) = write_cn_ip_file(&self.txt_path, &canonical) {
+            if !applies_nft {
+                return CnIpRefreshReport {
+                    status: RefreshStatus::Failed,
+                    message: format!(
+                        "Failed to write refreshed {} from {}: {err}; skipping metadata update",
+                        self.spec.file_name, self.url
+                    ),
+                    cidr_count: self.current_count,
+                    active_source_url: Some(self.url),
+                    updated_nft: false,
+                    applied_cidrs: None,
+                };
+            }
+            warn!(
+                "{} list from {} applied to nftables, but failed to persist {} (skipping metadata update): {err}",
+                self.spec.label, self.url, self.spec.file_name
+            );
+            let message = with_fallback_summary(
+                format!(
+                    "{} list applied ({next_count} CIDRs) from {} (warning: failed to persist {}: {err})",
+                    self.spec.label, self.url, self.spec.file_name
+                ),
+                &self.failures,
+            );
+            return CnIpRefreshReport {
+                status: RefreshStatus::Applied,
+                message,
+                cidr_count: next_count,
+                active_source_url: Some(self.url),
+                updated_nft: true,
+                applied_cidrs: Some(self.cidrs),
+            };
+        }
+
+        let meta = CnIpMeta {
+            source_url: self.url.clone(),
+            validators: self.validators,
+            updated_at: now_rfc3339(),
+            cidr_count: next_count,
+            content_hash: self.next_hash,
+        };
+        if let Err(err) = write_cn_ip_meta(&self.meta_path, &meta) {
+            warn!("Failed to write {}: {err}", self.spec.meta_file_name);
+        }
+
+        info!(
+            "Wrote {next_count} {} CIDRs to {}",
+            self.spec.label,
+            self.txt_path.display()
+        );
+        let message = with_fallback_summary(
+            format!(
+                "{} list applied ({next_count} CIDRs) from {}",
+                self.spec.label, self.url
+            ),
+            &self.failures,
+        );
+        CnIpRefreshReport {
+            status: RefreshStatus::Applied,
+            message,
+            cidr_count: next_count,
+            active_source_url: Some(self.url),
+            updated_nft: applies_nft,
+            applied_cidrs: Some(self.cidrs),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CnIpMeta {
     pub source_url: String,
@@ -77,34 +207,44 @@ pub fn write_cn_ip_meta(meta_path: &Path, meta: &CnIpMeta) -> Result<()> {
 /// Returns the persisted `source_url` from `cn_ip.meta.json` only when its `content_hash`
 /// matches the canonical `cidrs` list (guards against manual edits / `SIGHUP` drift).
 pub fn matched_cn_ip_source_url(work_dir: &Path, cidrs: &[String]) -> Option<String> {
+    matched_cn_ip_source_url_for_spec(&CN_IPV4_SPEC, work_dir, cidrs)
+}
+
+pub(crate) fn matched_cn_ip_source_url_for_spec(
+    spec: &CnIpSpec,
+    work_dir: &Path,
+    cidrs: &[String],
+) -> Option<String> {
     let content_hash = cn_ip_content_hash(cidrs);
-    read_cn_ip_meta(&cn_ip_meta_path(work_dir))
+    read_cn_ip_meta(&work_dir.join(spec.meta_file_name))
         .filter(|m| m.content_hash == content_hash)
         .map(|m| m.source_url)
 }
 
 pub fn validate_cn_ip_urls(urls: &[String]) -> Result<Vec<String>> {
+    validate_cn_ip_urls_for_field(urls, "network.cn_ip_urls")
+}
+
+pub fn validate_cn_ip_urls_for_field(urls: &[String], field_name: &str) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for raw in urls {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
-            return Err(CantoError::Config(
-                "network.cn_ip_urls entry must not be empty".to_string(),
-            ));
+            return Err(CantoError::Config(format!(
+                "{field_name} entry must not be empty"
+            )));
         }
         if trimmed.chars().any(char::is_whitespace) {
             return Err(CantoError::Config(format!(
-                "invalid URL in network.cn_ip_urls (contains whitespace): '{trimmed}'"
+                "invalid URL in {field_name} (contains whitespace): '{trimmed}'"
             )));
         }
         let parsed = reqwest::Url::parse(trimmed).map_err(|e| {
-            CantoError::Config(format!(
-                "invalid URL in network.cn_ip_urls '{trimmed}': {e}"
-            ))
+            CantoError::Config(format!("invalid URL in {field_name} '{trimmed}': {e}"))
         })?;
         if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
             return Err(CantoError::Config(format!(
-                "network.cn_ip_urls entry must use http:// or https:// with a host: '{trimmed}'"
+                "{field_name} entry must use http:// or https:// with a host: '{trimmed}'"
             )));
         }
         if !out.iter().any(|existing: &String| existing == trimmed) {
@@ -115,13 +255,17 @@ pub fn validate_cn_ip_urls(urls: &[String]) -> Result<Vec<String>> {
 }
 
 pub fn resolve_cn_ip_urls(configured: &[String]) -> Result<Vec<String>> {
+    resolve_cn_ip_urls_for_spec(&CN_IPV4_SPEC, configured)
+}
+
+pub(crate) fn resolve_cn_ip_urls_for_spec(
+    spec: &CnIpSpec,
+    configured: &[String],
+) -> Result<Vec<String>> {
     if configured.is_empty() {
-        return Ok(DEFAULT_CN_IP_URLS
-            .iter()
-            .map(|u| (*u).to_string())
-            .collect());
+        return Ok(spec.default_urls.iter().map(|u| (*u).to_string()).collect());
     }
-    validate_cn_ip_urls(configured)
+    validate_cn_ip_urls_for_field(configured, spec.field_name)
 }
 
 pub fn format_canonical_cn_ip(cidrs: &[String]) -> String {
@@ -187,7 +331,14 @@ pub fn parse_cn_ip_text(text: &str) -> Result<Vec<String>> {
 /// Returns `Ok(None)` only when the file does not exist; returns `Err` when unreadable,
 /// oversized, or invalid so callers (`SIGHUP`, `status`, startup) can report the exact cause.
 pub fn read_cn_ip_file(work_dir: &Path) -> Result<Option<Vec<String>>> {
-    let path = cn_ip_path(work_dir);
+    read_cn_ip_file_for_spec(&CN_IPV4_SPEC, work_dir)
+}
+
+pub(crate) fn read_cn_ip_file_for_spec(
+    spec: &CnIpSpec,
+    work_dir: &Path,
+) -> Result<Option<Vec<String>>> {
+    let path = work_dir.join(spec.file_name);
     if !path.exists() {
         return Ok(None);
     }
@@ -199,7 +350,7 @@ pub fn read_cn_ip_file(work_dir: &Path) -> Result<Option<Vec<String>>> {
             path.display()
         )));
     }
-    parse_cn_ip_text(&content).map(Some)
+    (spec.parse_text)(&content).map(Some)
 }
 
 /// Loads `work_dir/cn_ip.txt` on startup without blocking on the network when valid.
@@ -209,19 +360,33 @@ pub async fn load_cn_ip(
     configured_urls: &[String],
     fetcher: &impl SourceFetcher,
 ) -> Result<LoadedCnIp> {
-    let _ = resolve_cn_ip_urls(configured_urls)?;
-    let path = cn_ip_path(work_dir);
-    match read_cn_ip_file(work_dir) {
+    load_cn_ip_for_spec(&CN_IPV4_SPEC, work_dir, configured_urls, fetcher).await
+}
+
+pub(crate) async fn load_cn_ip_for_spec(
+    spec: &CnIpSpec,
+    work_dir: &Path,
+    configured_urls: &[String],
+    fetcher: &impl SourceFetcher,
+) -> Result<LoadedCnIp> {
+    let _ = resolve_cn_ip_urls_for_spec(spec, configured_urls)?;
+    let path = work_dir.join(spec.file_name);
+    match read_cn_ip_file_for_spec(spec, work_dir) {
         Ok(Some(cidrs)) => {
             let content_hash = cn_ip_content_hash(&cidrs);
-            let meta = read_cn_ip_meta(&cn_ip_meta_path(work_dir));
+            let meta = read_cn_ip_meta(&work_dir.join(spec.meta_file_name));
             let matched_meta = meta.filter(|m| m.content_hash == content_hash);
             let active_source_url = matched_meta.as_ref().map(|m| m.source_url.clone());
             let updated_at_unix = matched_meta
                 .as_ref()
                 .and_then(|m| parse_rfc3339_unix_secs(&m.updated_at))
                 .or_else(|| file_mtime_unix(&path));
-            info!("Using {} CN CIDRs from {}", cidrs.len(), path.display());
+            info!(
+                "Using {} {} CIDRs from {}",
+                cidrs.len(),
+                spec.label,
+                path.display()
+            );
             return Ok(LoadedCnIp {
                 cidrs,
                 content_hash,
@@ -238,6 +403,7 @@ pub async fn load_cn_ip(
     }
 
     let report = refresh_cn_ip_inner(
+        spec,
         work_dir,
         configured_urls,
         None,
@@ -274,19 +440,30 @@ pub async fn update_cn_ip(
     force: bool,
     fetcher: &impl SourceFetcher,
 ) -> Result<CnIpRefreshReport> {
-    let _ = resolve_cn_ip_urls(configured_urls)?;
-    let existing = match read_cn_ip_file(work_dir) {
+    update_cn_ip_for_spec(&CN_IPV4_SPEC, work_dir, configured_urls, force, fetcher).await
+}
+
+pub(crate) async fn update_cn_ip_for_spec(
+    spec: &CnIpSpec,
+    work_dir: &Path,
+    configured_urls: &[String],
+    force: bool,
+    fetcher: &impl SourceFetcher,
+) -> Result<CnIpRefreshReport> {
+    let _ = resolve_cn_ip_urls_for_spec(spec, configured_urls)?;
+    let existing = match read_cn_ip_file_for_spec(spec, work_dir) {
         Ok(Some(cidrs)) => Some(cidrs),
         Ok(None) => None,
         Err(err) => {
             warn!(
                 "{} is unusable ({err}); treating as missing for update",
-                cn_ip_path(work_dir).display()
+                work_dir.join(spec.file_name).display()
             );
             None
         }
     };
     let report = refresh_cn_ip_inner(
+        spec,
         work_dir,
         configured_urls,
         existing.as_deref(),
@@ -342,7 +519,36 @@ where
     F: SourceFetcher,
     H: FnOnce(&[String]) -> Result<()>,
 {
+    refresh_cn_ip_for_spec(
+        &CN_IPV4_SPEC,
+        work_dir,
+        configured_urls,
+        current_cidrs,
+        force,
+        fetcher,
+        candidate_timeout,
+        on_before_commit,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn refresh_cn_ip_for_spec<F, H>(
+    spec: &CnIpSpec,
+    work_dir: &Path,
+    configured_urls: &[String],
+    current_cidrs: &[String],
+    force: bool,
+    fetcher: &F,
+    candidate_timeout: Duration,
+    on_before_commit: H,
+) -> CnIpRefreshReport
+where
+    F: SourceFetcher,
+    H: FnOnce(&[String]) -> Result<()>,
+{
     refresh_cn_ip_inner(
+        spec,
         work_dir,
         configured_urls,
         Some(current_cidrs),
@@ -357,6 +563,7 @@ where
 
 #[allow(clippy::too_many_arguments)]
 async fn refresh_cn_ip_inner<F, H>(
+    spec: &CnIpSpec,
     work_dir: &Path,
     configured_urls: &[String],
     current_cidrs: Option<&[String]>,
@@ -370,22 +577,52 @@ where
     F: SourceFetcher,
     H: FnOnce(&[String]) -> Result<()>,
 {
-    let urls = match resolve_cn_ip_urls(configured_urls) {
+    match stage_cn_ip_refresh(
+        spec,
+        work_dir,
+        configured_urls,
+        current_cidrs,
+        force,
+        fetcher,
+        candidate_timeout,
+    )
+    .await
+    {
+        StagedCnIpRefresh::Done(report) => report,
+        StagedCnIpRefresh::Ready(pending) => {
+            if let Err(err) = on_before_commit(pending.cidrs()) {
+                return pending.fail_nft(&err);
+            }
+            pending.commit(applies_nft)
+        }
+    }
+}
+
+pub(crate) async fn stage_cn_ip_refresh<F: SourceFetcher>(
+    spec: &CnIpSpec,
+    work_dir: &Path,
+    configured_urls: &[String],
+    current_cidrs: Option<&[String]>,
+    force: bool,
+    fetcher: &F,
+    candidate_timeout: Duration,
+) -> StagedCnIpRefresh {
+    let urls = match resolve_cn_ip_urls_for_spec(spec, configured_urls) {
         Ok(urls) => urls,
         Err(err) => {
-            return CnIpRefreshReport {
+            return StagedCnIpRefresh::Done(CnIpRefreshReport {
                 status: RefreshStatus::Failed,
                 message: err.to_string(),
                 cidr_count: current_cidrs.map(<[String]>::len).unwrap_or(0),
                 active_source_url: None,
                 updated_nft: false,
                 applied_cidrs: None,
-            };
+            });
         }
     };
 
-    let txt_path = cn_ip_path(work_dir);
-    let meta_path = cn_ip_meta_path(work_dir);
+    let txt_path = work_dir.join(spec.file_name);
+    let meta_path = work_dir.join(spec.meta_file_name);
     let existing_meta = read_cn_ip_meta(&meta_path);
     let current_hash = current_cidrs.map(cn_ip_content_hash);
     let current_count = current_cidrs.map(<[String]>::len).unwrap_or(0);
@@ -394,7 +631,7 @@ where
     for url in &urls {
         let condition =
             build_cn_ip_condition(url, force, current_hash.as_deref(), existing_meta.as_ref());
-        info!("Fetching CN IP list from {url}");
+        info!("Fetching {} list from {url}", spec.label);
         let fetched = match tokio::time::timeout(
             candidate_timeout,
             fetcher.fetch_conditional(url, &condition),
@@ -420,14 +657,16 @@ where
             ConditionalFetchResult::NotModified(validators) => {
                 if force || current_cidrs.is_none() {
                     let detail = if force {
-                        "unexpected HTTP 304 Not Modified on forced request"
+                        "unexpected HTTP 304 Not Modified on forced request".to_string()
                     } else {
-                        "unexpected HTTP 304 Not Modified without a valid local cn_ip.txt"
+                        format!(
+                            "unexpected HTTP 304 Not Modified without a valid local {}",
+                            spec.file_name
+                        )
                     };
                     record_candidate_failure(&mut failures, url, detail);
                     continue;
                 }
-                // 304 never touches cn_ip.txt and only updates metadata when validators change.
                 if let (Some(cur_hash), Some(meta)) =
                     (current_hash.as_deref(), existing_meta.as_ref())
                     && meta.source_url == *url
@@ -439,21 +678,21 @@ where
                         ..meta.clone()
                     };
                     if let Err(e) = write_cn_ip_meta(&meta_path, &next_meta) {
-                        warn!("Failed to update cn_ip.meta.json on 304: {e}");
+                        warn!("Failed to update {} on 304: {e}", spec.meta_file_name);
                     }
                 }
                 let message = with_fallback_summary(
-                    format!("CN IP list not modified (HTTP 304) from {url}"),
+                    format!("{} list not modified (HTTP 304) from {url}", spec.label),
                     &failures,
                 );
-                return CnIpRefreshReport {
+                return StagedCnIpRefresh::Done(CnIpRefreshReport {
                     status: RefreshStatus::NotModified,
                     message,
                     cidr_count: current_count,
                     active_source_url: Some(url.clone()),
                     updated_nft: false,
                     applied_cidrs: None,
-                };
+                });
             }
             ConditionalFetchResult::Modified { body, validators } => {
                 if body.len() > MAX_CN_IP_BYTES {
@@ -464,7 +703,7 @@ where
                     );
                     continue;
                 }
-                let cidrs = match parse_cn_ip_text(&body) {
+                let cidrs = match (spec.parse_text)(&body) {
                     Ok(cidrs) => cidrs,
                     Err(err) => {
                         record_candidate_failure(&mut failures, url, err);
@@ -476,6 +715,7 @@ where
 
                 if current_cidrs == Some(cidrs.as_slice()) {
                     sync_cn_ip_meta_on_unchanged(
+                        spec,
                         work_dir,
                         &meta_path,
                         url,
@@ -485,107 +725,49 @@ where
                         existing_meta.as_ref(),
                     );
                     let message = with_fallback_summary(
-                        format!("CN IP list unchanged ({next_count} CIDRs) from {url}"),
+                        format!(
+                            "{} list unchanged ({next_count} CIDRs) from {url}",
+                            spec.label
+                        ),
                         &failures,
                     );
-                    return CnIpRefreshReport {
+                    return StagedCnIpRefresh::Done(CnIpRefreshReport {
                         status: RefreshStatus::Unchanged,
                         message,
                         cidr_count: next_count,
                         active_source_url: Some(url.clone()),
                         updated_nft: false,
                         applied_cidrs: None,
-                    };
+                    });
                 }
 
-                if let Err(err) = on_before_commit(&cidrs) {
-                    return CnIpRefreshReport {
-                        status: RefreshStatus::Failed,
-                        message: with_fallback_summary(
-                            format!(
-                                "Failed to apply CN IP list from {url} to nftables: {err}; keeping current list and rules"
-                            ),
-                            &failures,
-                        ),
-                        cidr_count: current_count,
-                        active_source_url: None,
-                        updated_nft: false,
-                        applied_cidrs: None,
-                    };
-                }
-
-                let canonical = format_canonical_cn_ip(&cidrs);
-                if let Err(err) = write_cn_ip_file(&txt_path, &canonical) {
-                    if !applies_nft {
-                        return CnIpRefreshReport {
-                            status: RefreshStatus::Failed,
-                            message: format!(
-                                "Failed to write refreshed cn_ip.txt from {url}: {err}; skipping metadata update"
-                            ),
-                            cidr_count: current_count,
-                            active_source_url: Some(url.clone()),
-                            updated_nft: false,
-                            applied_cidrs: None,
-                        };
-                    }
-                    warn!(
-                        "CN IP list from {url} applied to nftables, but failed to persist cn_ip.txt (skipping metadata update): {err}"
-                    );
-                    let message = with_fallback_summary(
-                        format!(
-                            "CN IP list applied ({next_count} CIDRs) from {url} (warning: failed to persist cn_ip.txt: {err})"
-                        ),
-                        &failures,
-                    );
-                    return CnIpRefreshReport {
-                        status: RefreshStatus::Applied,
-                        message,
-                        cidr_count: next_count,
-                        active_source_url: Some(url.clone()),
-                        updated_nft: true,
-                        applied_cidrs: Some(cidrs),
-                    };
-                }
-
-                let meta = CnIpMeta {
-                    source_url: url.clone(),
+                return StagedCnIpRefresh::Ready(PendingCnIpCommit {
+                    spec: *spec,
+                    txt_path,
+                    meta_path,
+                    url: url.clone(),
                     validators,
-                    updated_at: now_rfc3339(),
-                    cidr_count: next_count,
-                    content_hash: next_hash,
-                };
-                if let Err(err) = write_cn_ip_meta(&meta_path, &meta) {
-                    warn!("Failed to write cn_ip.meta.json: {err}");
-                }
-
-                info!("Wrote {next_count} CN CIDRs to {}", txt_path.display());
-                let message = with_fallback_summary(
-                    format!("CN IP list applied ({next_count} CIDRs) from {url}"),
-                    &failures,
-                );
-                return CnIpRefreshReport {
-                    status: RefreshStatus::Applied,
-                    message,
-                    cidr_count: next_count,
-                    active_source_url: Some(url.clone()),
-                    updated_nft: applies_nft,
-                    applied_cidrs: Some(cidrs),
-                };
+                    failures,
+                    current_count,
+                    cidrs,
+                    next_hash,
+                });
             }
         }
     }
 
-    CnIpRefreshReport {
+    StagedCnIpRefresh::Done(CnIpRefreshReport {
         status: RefreshStatus::Failed,
         message: format!(
-            "Failed to download cn_ip.txt from all configured sources: {}",
+            "Failed to download {} from all configured sources: {}",
+            spec.file_name,
             failures.join("; ")
         ),
         cidr_count: current_count,
         active_source_url: None,
         updated_nft: false,
         applied_cidrs: None,
-    }
+    })
 }
 
 fn build_cn_ip_condition(
@@ -613,7 +795,9 @@ fn record_candidate_failure(failures: &mut Vec<String>, url: &str, detail: impl 
     failures.push(reason);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_cn_ip_meta_on_unchanged(
+    spec: &CnIpSpec,
     work_dir: &Path,
     meta_path: &Path,
     url: &str,
@@ -633,13 +817,14 @@ fn sync_cn_ip_meta_on_unchanged(
     }
     // Avoid writing metadata pointing at an unpersisted in-memory list when a prior write failed.
     if existing.is_none_or(|m| m.content_hash != content_hash) {
-        let disk_matches = read_cn_ip_file(work_dir)
+        let disk_matches = read_cn_ip_file_for_spec(spec, work_dir)
             .ok()
             .flatten()
             .is_some_and(|disk_cidrs| cn_ip_content_hash(&disk_cidrs) == content_hash);
         if !disk_matches {
             warn!(
-                "Skipping cn_ip.meta.json sync on unchanged refresh because on-disk cn_ip.txt differs from active list"
+                "Skipping {} sync on unchanged refresh because on-disk {} differs from active list",
+                spec.meta_file_name, spec.file_name
             );
             return;
         }
@@ -656,7 +841,10 @@ fn sync_cn_ip_meta_on_unchanged(
         content_hash: content_hash.to_string(),
     };
     if let Err(err) = write_cn_ip_meta(meta_path, &next_meta) {
-        warn!("Failed to sync cn_ip.meta.json on unchanged refresh: {err}");
+        warn!(
+            "Failed to sync {} on unchanged refresh: {err}",
+            spec.meta_file_name
+        );
     }
 }
 

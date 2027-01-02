@@ -2,15 +2,16 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use crate::config::{
-    GatewayConfig, MarkMatch, NetworkSettings, PortsFilter, RefreshStatus, SingBoxSettings,
-    SingBoxUpdateSettings, SourceLocatorKind, StartupLoadSource,
+    GatewayConfig, Ipv6Policy, MarkMatch, NetworkSettings, PortsFilter, RefreshStatus,
+    SingBoxSettings, SingBoxUpdateSettings, SourceLocatorKind, StartupLoadSource,
 };
 use crate::control::{
-    CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, ConfigChangeTier, GatewayActionResponse,
-    GatewayLifecycleState, GatewayStatusSnapshot, NetworkObservabilitySnapshot,
-    NetworkRefreshTriggerResponse, RecoveryMode, RecoveryObservabilitySnapshot, RecoveryTrigger,
-    RefreshTrigger, RefreshTriggerResponse, ScheduleMode, SingBoxObservabilitySnapshot,
-    SingBoxOperation, SingBoxUpdateResponse, SingBoxUpdateStatus, SourceObservabilitySnapshot,
+    CnIpObservabilitySnapshot, CnIpRefreshTriggerResponse, CnIpv6ObservabilitySnapshot,
+    ConfigChangeTier, GatewayActionResponse, GatewayLifecycleState, GatewayStatusSnapshot,
+    NetworkObservabilitySnapshot, NetworkRefreshTriggerResponse, RecoveryMode,
+    RecoveryObservabilitySnapshot, RecoveryTrigger, RefreshTrigger, RefreshTriggerResponse,
+    ScheduleMode, SingBoxObservabilitySnapshot, SingBoxOperation, SingBoxUpdateResponse,
+    SingBoxUpdateStatus, SourceObservabilitySnapshot,
 };
 use crate::network::{DiagnosticWarning, GatewayDiagnosticsSnapshot};
 use crate::singbox::SingBoxCheckReport;
@@ -208,6 +209,36 @@ impl From<SourceObservabilitySnapshot> for SourceObservabilityDto {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CnIpv6ObservabilityDto {
+    pub enabled: bool,
+    pub cidr_count: usize,
+    pub configured_sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_outcome: Option<RefreshStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_applied_at: Option<String>,
+}
+
+impl From<CnIpv6ObservabilitySnapshot> for CnIpv6ObservabilityDto {
+    fn from(s: CnIpv6ObservabilitySnapshot) -> Self {
+        Self {
+            enabled: s.enabled,
+            cidr_count: s.cidr_count,
+            configured_sources: s.configured_sources,
+            active_source_url: s.active_source_url,
+            last_outcome: s.last_outcome,
+            last_reason: s.last_reason,
+            last_applied_at: s.last_applied_at,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CnIpObservabilityDto {
@@ -234,6 +265,8 @@ pub struct CnIpObservabilityDto {
     pub schedule_mode: ScheduleMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_refresh_at: Option<String>,
+    #[serde(default)]
+    pub ipv6: CnIpv6ObservabilityDto,
 }
 
 impl From<CnIpObservabilitySnapshot> for CnIpObservabilityDto {
@@ -254,6 +287,7 @@ impl From<CnIpObservabilitySnapshot> for CnIpObservabilityDto {
             consecutive_failures: s.consecutive_failures,
             schedule_mode: s.schedule_mode,
             next_refresh_at: s.next_refresh_at,
+            ipv6: s.ipv6.into(),
         }
     }
 }
@@ -404,6 +438,7 @@ impl From<SingBoxSettingsDto> for SingBoxSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct NetworkSettingsDto {
     pub enabled: bool,
+    pub ipv6: Ipv6Policy,
     pub bypass_cn: bool,
     pub tproxy_port: u16,
     pub dns_port: u16,
@@ -413,9 +448,11 @@ pub struct NetworkSettingsDto {
     pub lan_cidrs: Vec<String>,
     pub lan_ipv6_cidrs: Vec<String>,
     pub docker_cidrs: Vec<String>,
+    pub docker_ipv6_cidrs: Vec<String>,
     pub bypass_marks: Vec<MarkMatch>,
     pub dns_bypass_gids: Vec<u32>,
     pub cn_ip_urls: Vec<String>,
+    pub cn_ipv6_urls: Vec<String>,
     pub cn_ip_refresh_interval_secs: u64,
     pub rule_priority: u32,
     pub lan: bool,
@@ -436,6 +473,7 @@ impl From<NetworkSettings> for NetworkSettingsDto {
     fn from(s: NetworkSettings) -> Self {
         Self {
             enabled: s.enabled,
+            ipv6: s.ipv6,
             bypass_cn: s.bypass_cn,
             tproxy_port: s.tproxy_port,
             dns_port: s.dns_port,
@@ -445,9 +483,11 @@ impl From<NetworkSettings> for NetworkSettingsDto {
             lan_cidrs: s.lan_cidrs,
             lan_ipv6_cidrs: s.lan_ipv6_cidrs,
             docker_cidrs: s.docker_cidrs,
+            docker_ipv6_cidrs: s.docker_ipv6_cidrs,
             bypass_marks: s.bypass_marks,
             dns_bypass_gids: s.dns_bypass_gids,
             cn_ip_urls: s.cn_ip_urls,
+            cn_ipv6_urls: s.cn_ipv6_urls,
             cn_ip_refresh_interval_secs: s.cn_ip_refresh_interval_secs,
             rule_priority: s.rule_priority,
             lan: s.lan,
@@ -464,6 +504,7 @@ impl From<NetworkSettingsDto> for NetworkSettings {
     fn from(d: NetworkSettingsDto) -> Self {
         Self {
             enabled: d.enabled,
+            ipv6: d.ipv6,
             bypass_cn: d.bypass_cn,
             tproxy_port: d.tproxy_port,
             dns_port: d.dns_port,
@@ -473,9 +514,11 @@ impl From<NetworkSettingsDto> for NetworkSettings {
             lan_cidrs: d.lan_cidrs,
             lan_ipv6_cidrs: d.lan_ipv6_cidrs,
             docker_cidrs: d.docker_cidrs,
+            docker_ipv6_cidrs: d.docker_ipv6_cidrs,
             bypass_marks: d.bypass_marks,
             dns_bypass_gids: d.dns_bypass_gids,
             cn_ip_urls: d.cn_ip_urls,
+            cn_ipv6_urls: d.cn_ipv6_urls,
             cn_ip_refresh_interval_secs: d.cn_ip_refresh_interval_secs,
             rule_priority: d.rule_priority,
             lan: d.lan,
@@ -571,6 +614,8 @@ pub struct TestSourceResponse {
     pub ok: bool,
     pub message: String,
     pub fakeip_ipv4: Vec<String>,
+    #[serde(default)]
+    pub fakeip_ipv6: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clash_api_port: Option<u16>,
     pub has_sniff_rule: bool,
@@ -583,6 +628,8 @@ pub struct PreviewNftRequest {
     pub network: NetworkSettingsDto,
     #[serde(default)]
     pub fakeip_ipv4: Option<Vec<String>>,
+    #[serde(default)]
+    pub fakeip_ipv6: Option<Vec<String>>,
     #[serde(default)]
     pub clash_api_port: Option<u16>,
 }
@@ -658,6 +705,12 @@ pub struct RefreshCnIpDto {
     pub cidr_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6_cidr_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6_active_source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6_status: Option<RefreshStatus>,
 }
 
 impl From<CnIpRefreshTriggerResponse> for RefreshCnIpDto {
@@ -668,6 +721,9 @@ impl From<CnIpRefreshTriggerResponse> for RefreshCnIpDto {
             updated_nft: r.updated_nft,
             cidr_count: r.cidr_count,
             active_source_url: r.active_source_url,
+            ipv6_cidr_count: r.ipv6_cidr_count,
+            ipv6_active_source_url: r.ipv6_active_source_url,
+            ipv6_status: r.ipv6_status,
         }
     }
 }

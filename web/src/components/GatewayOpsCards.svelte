@@ -26,9 +26,11 @@
 
   let source = $derived(status?.source || {});
   let cnIp = $derived(status?.cnIp || {});
+  let cnIpv6 = $derived(cnIp?.ipv6 || {});
   let singBox = $derived(status?.singBox || {});
   let sourceOutcome = $derived(formatRefreshOutcome(source.lastOutcome));
   let cnIpOutcome = $derived(formatRefreshOutcome(cnIp.lastOutcome));
+  let cnIpv6Outcome = $derived(formatRefreshOutcome(cnIpv6.lastOutcome));
   let singBoxSummary = $derived(summarizeSingBoxStatus(singBox));
   let isBusy = $derived(Boolean(gatewayStore.actionBusy));
   let isRunning = $derived(status?.lifecycle === 'running');
@@ -319,6 +321,53 @@
           {formatGatewayTimestamp(cnIp.nextRefreshAt)}
         </dd>
       </div>
+      {#if cnIp.ipv6}
+        <div class="pt-2 mt-2 border-t border-slate-100 space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <dt class="text-slate-600 font-medium">大陆 IPv6 列表</dt>
+            <dd
+              class="text-[11px] px-1.5 py-0.5 rounded border font-medium {cnIpv6.enabled
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : 'bg-slate-100 text-slate-600 border-slate-200'}"
+            >
+              {cnIpv6.enabled ? '已启用' : '未启用'}
+            </dd>
+          </div>
+          {#if cnIpv6.enabled}
+            <div class="flex justify-between gap-2">
+              <dt class="text-slate-500">IPv6 CIDR 数量</dt>
+              <dd class="text-slate-900 font-semibold font-mono tabular-nums">
+                {Number(cnIpv6.cidrCount || 0).toLocaleString()}
+              </dd>
+            </div>
+            <div class="flex justify-between gap-2">
+              <dt class="text-slate-500">IPv6 最近结果 / 应用</dt>
+              <dd class="text-right font-mono tabular-nums">
+                <span class="font-sans font-medium {cnIpv6Outcome.className}">
+                  {cnIpv6Outcome.label}
+                </span>
+                · <span class="text-slate-600">{formatGatewayTimestamp(cnIpv6.lastAppliedAt)}</span>
+              </dd>
+            </div>
+            {#if cnIpv6.activeSourceUrl}
+              <div class="space-y-0.5">
+                <dt class="text-[11px] text-slate-500">IPv6 命中源</dt>
+                <dd class="font-mono text-slate-800 break-all">
+                  <TruncatedText
+                    text={cnIpv6.activeSourceUrl}
+                    className="font-mono text-xs text-slate-800"
+                  />
+                </dd>
+              </div>
+            {/if}
+          {/if}
+          {#if cnIpv6.lastReason}
+            <div class="text-[11px] text-slate-500 break-words">
+              IPv6 说明：{formatGatewayReason(cnIpv6.lastReason)}
+            </div>
+          {/if}
+        </div>
+      {/if}
     </dl>
 
     <div class="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
