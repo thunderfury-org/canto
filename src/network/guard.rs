@@ -2,14 +2,17 @@ use std::path::Path;
 use tracing::{error, info, warn};
 
 use crate::config::source::SourceFetcher;
-use crate::config::{NetworkSettings, RuntimeNetworkHints, WebSettings, parse_listen_port};
+use crate::config::{
+    Ipv6Policy, NetworkSettings, RuntimeNetworkHints, WebSettings, parse_listen_port,
+};
 use crate::error::{CantoError, Result};
 use crate::network::cnip::{
     LoadedCnIp, cn_ip_content_hash, cn_ip_path, load_cn_ip, read_cn_ip_file,
 };
+use crate::network::cnip_v6::{cn_ipv6_path, load_cn_ipv6, read_cn_ipv6_file};
 use crate::network::host::{
-    check_bridge_nf_tproxy_warning, check_fw4_syn_flood_warning, prepare_kernel_tproxy,
-    resolve_dns_bypass_gids,
+    check_bridge_nf_tproxy_warning, check_fw4_syn_flood_warning, check_ipv6_forwarding_warning,
+    prepare_kernel_tproxy, resolve_dns_bypass_gids,
 };
 use crate::network::lan::{
     cidr_sets_equal, resolve_lan_cidrs, resolve_lan_cidrs_strict, resolve_lan_ipv6_cidrs,
@@ -17,7 +20,8 @@ use crate::network::lan::{
 };
 use crate::network::nftables::{NftablesManager, ResolvedNetworkAssets};
 use crate::network::route::{
-    check_policy_routing, remove_policy_rules, setup_policy_routing, teardown_policy_routing,
+    check_policy_routing, remove_policy_rules, setup_ipv6_policy_routing, setup_policy_routing,
+    teardown_ipv6_policy_routing, teardown_policy_routing,
 };
 use crate::time::now_unix_secs;
 
@@ -117,10 +121,14 @@ pub fn refresh_topology_snapshot(
         resolve_lan_cidrs_strict(&snapshot.settings.lan_cidrs).map_err(|e| fail(e, false))?;
     let next_ipv6 = resolve_lan_ipv6_cidrs_strict(&snapshot.settings.lan_ipv6_cidrs)
         .map_err(|e| fail(e, false))?;
+    let ipv6_tproxy = snapshot.settings.ipv6 == Ipv6Policy::Tproxy;
     let table_exists = NftablesManager::table_exists().map_err(|e| fail(e, false))?;
-    let policy_intact =
-        check_policy_routing(snapshot.settings.fwmark, snapshot.settings.rule_priority)
-            .map_err(|e| fail(e, false))?;
+    let policy_intact = check_policy_routing(
+        snapshot.settings.fwmark,
+        snapshot.settings.rule_priority,
+        ipv6_tproxy,
+    )
+    .map_err(|e| fail(e, false))?;
 
     let plan = plan_topology_refresh(
         &snapshot.assets.lan_ipv4,
@@ -148,8 +156,12 @@ pub fn refresh_topology_snapshot(
 
     let mut policy_route_repaired = false;
     if plan.need_route_repair {
-        setup_policy_routing(snapshot.settings.fwmark, snapshot.settings.rule_priority)
-            .map_err(|e| fail(e, false))?;
+        setup_policy_routing(
+            snapshot.settings.fwmark,
+            snapshot.settings.rule_priority,
+            ipv6_tproxy,
+        )
+        .map_err(|e| fail(e, false))?;
         policy_route_repaired = true;
     }
 
@@ -210,6 +222,7 @@ pub struct NetworkGuard {
     settings: NetworkSettings,
     assets: ResolvedNetworkAssets,
     initial_cnip: Option<LoadedCnIp>,
+    initial_cnip_ipv6: Option<LoadedCnIp>,
 }
 
 impl NetworkGuard {
@@ -250,10 +263,29 @@ impl NetworkGuard {
             ));
         }
 
+        let cn_ipv6_active = settings.bypass_cn && settings.ipv6 != Ipv6Policy::Passthrough;
+        let initial_cnip_ipv6 = if cn_ipv6_active {
+            Some(load_cn_ipv6(work_dir, &settings.cn_ipv6_urls, fetcher).await?)
+        } else {
+            None
+        };
+        let cnip_ipv6 = initial_cnip_ipv6
+            .as_ref()
+            .map(|loaded| loaded.cidrs.clone())
+            .unwrap_or_default();
+
+        if cn_ipv6_active && cnip_ipv6.is_empty() {
+            return Err(CantoError::Config(
+                "network.bypass_cn is true with active IPv6 policy but cn_ipv6.txt has no IPv6 CIDRs"
+                    .to_string(),
+            ));
+        }
+
         let assets = ResolvedNetworkAssets {
             lan_ipv4: resolve_lan_cidrs(&settings.lan_cidrs)?,
             lan_ipv6: resolve_lan_ipv6_cidrs(&settings.lan_ipv6_cidrs)?,
             cnip,
+            cnip_ipv6,
             dns_bypass_gids: resolve_dns_bypass_gids(&settings.dns_bypass_gids),
             hints,
             web_port,
@@ -262,14 +294,22 @@ impl NetworkGuard {
         if let Some(warning) = check_fw4_syn_flood_warning(settings.fwmark) {
             warn!("{warning}");
         }
-        if let Some(warning) = check_bridge_nf_tproxy_warning(settings.lan, settings.docker) {
+        if let Some(warning) =
+            check_bridge_nf_tproxy_warning(settings.lan, settings.docker, settings.ipv6)
+        {
+            warn!("{warning}");
+        }
+        if let Some(warning) =
+            check_ipv6_forwarding_warning(settings.ipv6, settings.lan, settings.docker)
+        {
             warn!("{warning}");
         }
 
         prepare_kernel_tproxy()?;
 
+        let ipv6_tproxy = settings.ipv6 == Ipv6Policy::Tproxy;
         info!("Initializing transparent proxy network rules");
-        setup_policy_routing(settings.fwmark, settings.rule_priority)?;
+        setup_policy_routing(settings.fwmark, settings.rule_priority, ipv6_tproxy)?;
         if let Err(e) = NftablesManager::new(&settings).with_assets(&assets).apply() {
             let _ = teardown_policy_routing(settings.fwmark);
             return Err(e);
@@ -279,6 +319,7 @@ impl NetworkGuard {
             settings,
             assets,
             initial_cnip,
+            initial_cnip_ipv6,
         })
     }
 
@@ -333,10 +374,35 @@ impl NetworkGuard {
             (Vec::new(), None)
         };
 
+        let prev_cn_ipv6_active =
+            self.settings.bypass_cn && self.settings.ipv6 != Ipv6Policy::Passthrough;
+        let next_cn_ipv6_active =
+            input.settings.bypass_cn && input.settings.ipv6 != Ipv6Policy::Passthrough;
+        let (next_cnip_v6, loaded_cnip_v6) = if next_cn_ipv6_active {
+            let urls_changed = self.settings.cn_ipv6_urls != input.settings.cn_ipv6_urls;
+            if !prev_cn_ipv6_active || self.assets.cnip_ipv6.is_empty() || urls_changed {
+                let loaded =
+                    load_cn_ipv6(input.work_dir, &input.settings.cn_ipv6_urls, fetcher).await?;
+                let cidrs = loaded.cidrs.clone();
+                if cidrs.is_empty() {
+                    return Err(CantoError::Config(
+                        "network.bypass_cn is true with active IPv6 policy but cn_ipv6.txt has no IPv6 CIDRs"
+                            .to_string(),
+                    ));
+                }
+                (cidrs, Some(loaded))
+            } else {
+                (self.assets.cnip_ipv6.clone(), None)
+            }
+        } else {
+            (Vec::new(), None)
+        };
+
         let next_assets = ResolvedNetworkAssets {
             lan_ipv4: resolve_lan_cidrs(&input.settings.lan_cidrs)?,
             lan_ipv6: resolve_lan_ipv6_cidrs(&input.settings.lan_ipv6_cidrs)?,
             cnip: next_cnip,
+            cnip_ipv6: next_cnip_v6,
             dns_bypass_gids: resolve_dns_bypass_gids(&input.settings.dns_bypass_gids),
             hints: input.hints,
             web_port: input.web_port,
@@ -344,11 +410,33 @@ impl NetworkGuard {
 
         let old_fwmark = self.settings.fwmark;
         let old_priority = self.settings.rule_priority;
+        let old_ipv6_tproxy = self.settings.ipv6 == Ipv6Policy::Tproxy;
+        let next_ipv6_tproxy = input.settings.ipv6 == Ipv6Policy::Tproxy;
         let fwmark_changed = old_fwmark != input.settings.fwmark;
         let priority_changed = old_priority != input.settings.rule_priority;
+        let ipv6_tproxy_enabled = !old_ipv6_tproxy && next_ipv6_tproxy;
+        let ipv6_tproxy_disabled = old_ipv6_tproxy && !next_ipv6_tproxy;
 
         if fwmark_changed || priority_changed {
-            setup_policy_routing(input.settings.fwmark, input.settings.rule_priority)?;
+            if let Err(err) = setup_policy_routing(
+                input.settings.fwmark,
+                input.settings.rule_priority,
+                next_ipv6_tproxy,
+            ) {
+                if !fwmark_changed {
+                    if ipv6_tproxy_enabled {
+                        teardown_ipv6_policy_routing(old_fwmark);
+                    }
+                    let _ = setup_policy_routing(old_fwmark, old_priority, old_ipv6_tproxy);
+                } else if ipv6_tproxy_enabled {
+                    teardown_ipv6_policy_routing(input.settings.fwmark);
+                }
+                return Err(err);
+            }
+        } else if ipv6_tproxy_enabled {
+            // Only install IPv6 table 167 routing so live IPv4 rules are never disturbed
+            // even if IPv6 setup fails on an IPv6-disabled host.
+            setup_ipv6_policy_routing(input.settings.fwmark, input.settings.rule_priority)?;
         }
 
         if let Err(err) = NftablesManager::new(&input.settings)
@@ -357,14 +445,25 @@ impl NetworkGuard {
         {
             if fwmark_changed {
                 remove_policy_rules(input.settings.fwmark);
+                if ipv6_tproxy_enabled {
+                    teardown_ipv6_policy_routing(input.settings.fwmark);
+                }
             } else if priority_changed {
-                let _ = setup_policy_routing(old_fwmark, old_priority);
+                if ipv6_tproxy_enabled {
+                    teardown_ipv6_policy_routing(old_fwmark);
+                }
+                let _ = setup_policy_routing(old_fwmark, old_priority, old_ipv6_tproxy);
+            } else if ipv6_tproxy_enabled {
+                teardown_ipv6_policy_routing(old_fwmark);
             }
             return Err(err);
         }
 
         if fwmark_changed {
             remove_policy_rules(old_fwmark);
+        }
+        if ipv6_tproxy_disabled {
+            teardown_ipv6_policy_routing(old_fwmark);
         }
 
         self.settings = input.settings;
@@ -374,6 +473,11 @@ impl NetworkGuard {
         } else if let Some(loaded) = loaded_cnip {
             self.initial_cnip = Some(loaded);
         }
+        if !next_cn_ipv6_active {
+            self.initial_cnip_ipv6 = None;
+        } else if let Some(loaded) = loaded_cnip_v6 {
+            self.initial_cnip_ipv6 = Some(loaded);
+        }
         info!("Reconfigured transparent proxy network rules");
         Ok(())
     }
@@ -382,8 +486,16 @@ impl NetworkGuard {
         self.initial_cnip.as_ref()
     }
 
+    pub fn initial_cnip_ipv6(&self) -> Option<&LoadedCnIp> {
+        self.initial_cnip_ipv6.as_ref()
+    }
+
     pub fn current_cnip(&self) -> &[String] {
         &self.assets.cnip
+    }
+
+    pub fn current_cnip_ipv6(&self) -> &[String] {
+        &self.assets.cnip_ipv6
     }
 
     /// Atomically refreshes `table inet canto` if FakeIP ranges or `clash_api` port changed.
@@ -403,39 +515,50 @@ impl NetworkGuard {
 
     /// Atomically refreshes `table inet canto` if `cn_ip.txt` CIDRs changed.
     pub fn refresh_cnip(&mut self, next_cnip: Vec<String>) -> Result<bool> {
-        if !self.settings.bypass_cn || self.assets.cnip == next_cnip {
+        self.refresh_cnip_dual(Some(next_cnip), None)
+    }
+
+    /// Atomically refreshes `table inet canto` in a single `nft -f -` transaction when
+    /// `cn_ip.txt` and/or `cn_ipv6.txt` CIDRs changed.
+    pub fn refresh_cnip_dual(
+        &mut self,
+        next_v4: Option<Vec<String>>,
+        next_v6: Option<Vec<String>>,
+    ) -> Result<bool> {
+        let v4_changed = self.settings.bypass_cn
+            && next_v4
+                .as_ref()
+                .is_some_and(|cidrs| *cidrs != self.assets.cnip);
+        let v6_active = self.settings.bypass_cn && self.settings.ipv6 != Ipv6Policy::Passthrough;
+        let v6_changed = v6_active
+            && next_v6
+                .as_ref()
+                .is_some_and(|cidrs| *cidrs != self.assets.cnip_ipv6);
+        if !v4_changed && !v6_changed {
             return Ok(false);
         }
         let mut next_assets = self.assets.clone();
-        next_assets.cnip = next_cnip;
+        if v4_changed && let Some(cidrs) = next_v4 {
+            next_assets.cnip = cidrs;
+        }
+        if v6_changed && let Some(cidrs) = next_v6 {
+            next_assets.cnip_ipv6 = cidrs;
+        }
         NftablesManager::new(&self.settings)
             .with_assets(&next_assets)
             .apply()?;
         self.assets = next_assets;
-        let content_hash = cn_ip_content_hash(&self.assets.cnip);
         let now = now_unix_secs();
-        match self.initial_cnip.as_mut() {
-            Some(loaded) => {
-                loaded.cidrs = self.assets.cnip.clone();
-                loaded.content_hash = content_hash;
-                loaded.updated_at_unix = Some(now);
-                loaded.downloaded_on_startup = false;
-                loaded.startup_note = None;
-            }
-            None => {
-                self.initial_cnip = Some(LoadedCnIp {
-                    cidrs: self.assets.cnip.clone(),
-                    content_hash,
-                    active_source_url: None,
-                    updated_at_unix: Some(now),
-                    downloaded_on_startup: false,
-                    startup_note: None,
-                });
-            }
+        if v4_changed {
+            update_loaded_cnip_slot(&mut self.initial_cnip, &self.assets.cnip, now);
+        }
+        if v6_changed {
+            update_loaded_cnip_slot(&mut self.initial_cnip_ipv6, &self.assets.cnip_ipv6, now);
         }
         info!(
-            "Refreshed nftables rules with {} updated CN CIDRs",
-            self.assets.cnip.len()
+            "Refreshed nftables rules with updated CN CIDRs (ipv4={}, ipv6={})",
+            self.assets.cnip.len(),
+            self.assets.cnip_ipv6.len()
         );
         Ok(true)
     }
@@ -483,10 +606,35 @@ impl NetworkGuard {
             Err(e) => return Err(e),
         };
 
+        let cnip_ipv6 = if settings.bypass_cn && settings.ipv6 != Ipv6Policy::Passthrough {
+            match read_cn_ipv6_file(work_dir) {
+                Ok(Some(cidrs)) => {
+                    info!(
+                        "CN IPv6 CIDRs: {} prefixes from {}",
+                        cidrs.len(),
+                        cn_ipv6_path(work_dir).display()
+                    );
+                    cidrs
+                }
+                Ok(None) => {
+                    warn!(
+                        "bypass_cn is true with ipv6={} but {} is missing; dump omits set cnip_ipv6",
+                        settings.ipv6.as_str(),
+                        cn_ipv6_path(work_dir).display()
+                    );
+                    Vec::new()
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            Vec::new()
+        };
+
         let assets = ResolvedNetworkAssets {
             lan_ipv4,
             lan_ipv6,
             cnip,
+            cnip_ipv6,
             dns_bypass_gids,
             hints: hints.clone(),
             web_port,
@@ -499,6 +647,29 @@ impl NetworkGuard {
         info!("Flushing transparent proxy network rules and route policies");
         leftover_cleanup(settings);
         Ok(())
+    }
+}
+
+fn update_loaded_cnip_slot(slot: &mut Option<LoadedCnIp>, cidrs: &[String], now: u64) {
+    let content_hash = cn_ip_content_hash(cidrs);
+    match slot.as_mut() {
+        Some(loaded) => {
+            loaded.cidrs = cidrs.to_vec();
+            loaded.content_hash = content_hash;
+            loaded.updated_at_unix = Some(now);
+            loaded.downloaded_on_startup = false;
+            loaded.startup_note = None;
+        }
+        None => {
+            *slot = Some(LoadedCnIp {
+                cidrs: cidrs.to_vec(),
+                content_hash,
+                active_source_url: None,
+                updated_at_unix: Some(now),
+                downloaded_on_startup: false,
+                startup_note: None,
+            });
+        }
     }
 }
 

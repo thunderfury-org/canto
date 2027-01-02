@@ -32,6 +32,7 @@
     if (previewing) return;
     const errs = validateGatewayDraft(draft, { requireSource: false });
     const previewKeys = [
+      'ipv6',
       'captureScope',
       'captureProtocol',
       'customPorts',
@@ -44,9 +45,11 @@
       'lanCidrs',
       'lanIpv6Cidrs',
       'dockerCidrs',
+      'dockerIpv6Cidrs',
       'bypassMarks',
       'dnsBypassGids',
       'cnIpUrls',
+      'cnIpv6Urls',
       'cnIpRefreshIntervalSecs',
       'clashApiListen',
     ];
@@ -63,6 +66,9 @@
     const payload = { network: apiNet };
     if (Array.isArray(testHints?.fakeipIpv4)) {
       payload.fakeipIpv4 = testHints.fakeipIpv4;
+    }
+    if (Array.isArray(testHints?.fakeipIpv6)) {
+      payload.fakeipIpv6 = testHints.fakeipIpv6;
     }
     const draftListenPort = parseListenPort(draft?.singbox?.clashApiListen);
     if (draftListenPort !== null) {
@@ -175,6 +181,36 @@
 
   <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
     <div class="space-y-1.5">
+      <label for="gw-ipv6-policy" class="text-xs font-medium text-slate-700">IPv6 策略</label>
+      <select
+        id="gw-ipv6-policy"
+        name="ipv6"
+        bind:value={draft.network.ipv6}
+        class="field w-full rounded px-3 py-2 text-xs text-slate-900"
+      >
+        <option value="passthrough">直通（仅劫持 IPv6 DNS，默认）</option>
+        <option value="tproxy">tproxy 捕获（透明代理 IPv6 流量）</option>
+        <option value="block">防泄漏拦截（拦截非大陆/非私网 IPv6）</option>
+      </select>
+      {#if errors?.ipv6}
+        <p class="text-xs text-rose-700">{errors.ipv6}</p>
+      {/if}
+      <p class="text-[11px] text-slate-500">
+        {#if draft.network.ipv6 === 'tproxy'}
+          经 <span class="font-mono">tproxy-in</span> 与 IPv6
+          <span class="font-mono">table 167</span>
+          捕获 IPv6 流量，自动强制捕获 FakeIPv6 并绕过保留地址、LAN 前缀与大陆 IPv6。
+        {:else if draft.network.ipv6 === 'block'}
+          放行 ICMPv6、DNS、保留地址、LAN 前缀与大陆 IPv6，对其余公网 IPv6 执行
+          <span class="font-mono">reject</span> 促使客户端快速回落 IPv4。
+        {:else}
+          仅保留 IPv6 DNS 防泄漏劫持，不捕获或拦截 IPv6 数据流量，零加载
+          <span class="font-mono">cn_ipv6.txt</span>。
+        {/if}
+      </p>
+    </div>
+
+    <div class="space-y-1.5">
       <label for="gw-ports-mode" class="text-xs font-medium text-slate-700">端口范围</label>
       <select
         id="gw-ports-mode"
@@ -188,7 +224,7 @@
     </div>
 
     {#if draft.network.portsMode === 'custom'}
-      <div class="space-y-1.5">
+      <div class="space-y-1.5 md:col-span-2">
         <label for="gw-custom-ports" class="text-xs font-medium text-slate-700">自定义端口</label>
         <input
           id="gw-custom-ports"
@@ -257,6 +293,26 @@
         </div>
       {/if}
     </div>
+
+    {#if draft.network.bypassCn && draft.network.ipv6 !== 'passthrough'}
+      <div class="space-y-1.5">
+        <label for="gw-cnipv6-urls" class="text-xs font-medium text-slate-700">
+          大陆 IPv6 列表 URL（每行一个，留空使用内置三源有序回退）
+        </label>
+        <textarea
+          id="gw-cnipv6-urls"
+          name="cnIpv6Urls"
+          rows="2"
+          spellcheck="false"
+          bind:value={draft.network.cnIpv6UrlsText}
+          placeholder="https://example.com/cn_ipv6.txt"
+          class="field w-full rounded px-3 py-2 text-xs font-mono text-slate-900"
+        ></textarea>
+        {#if errors?.cnIpv6Urls}
+          <p class="text-xs text-rose-700">{errors.cnIpv6Urls}</p>
+        {/if}
+      </div>
+    {/if}
   </div>
 
   <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1 border-t border-slate-100">

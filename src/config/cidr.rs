@@ -33,6 +33,24 @@ pub fn is_ipv6_cidr(value: &str) -> bool {
     prefix <= 128 && ip.parse::<Ipv6Addr>().is_ok()
 }
 
+/// Validates an IPv6 CIDR string, zeroes any host bits, and formats it in RFC 5952 canonical form.
+pub fn normalize_ipv6_cidr(value: &str) -> Option<String> {
+    let (ip, prefix) = value.trim().split_once('/')?;
+    let prefix = prefix.parse::<u8>().ok()?;
+    if prefix > 128 {
+        return None;
+    }
+    let addr = ip.parse::<Ipv6Addr>().ok()?;
+    let bits = u128::from(addr);
+    let mask = if prefix == 0 {
+        0u128
+    } else {
+        !0u128 << (128 - prefix)
+    };
+    let network = Ipv6Addr::from(bits & mask);
+    Some(format!("{network}/{prefix}"))
+}
+
 pub fn validate_cidrs(
     cidrs: &[String],
     field_name: &str,

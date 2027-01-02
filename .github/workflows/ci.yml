@@ -31,10 +31,13 @@ jobs:
           components: rustfmt, clippy
 
       - name: Check shell script syntax
-        run: bash -n scripts/*.sh
+        run: bash -n scripts/*.sh scripts/netns/*.sh
 
       - name: Check file line budgets
         run: ./scripts/check-file-lines.sh
+
+      - name: Check diagnostic test assertions
+        run: ./scripts/check-test-assertions.sh
 
       - name: Check code formatting
         run: cargo fmt --all -- --check

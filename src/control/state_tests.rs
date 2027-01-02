@@ -17,6 +17,7 @@ fn make_handle() -> (GatewayControlHandle, mpsc::Receiver<GatewayCommand>) {
             downloaded_on_startup: true,
             startup_note: None,
             interval: Some(Duration::from_secs(7 * 86_400)),
+            ipv6: InitialCnIpv6StatusConfig::default(),
         },
         sing_box: crate::control::InitialSingBoxStatusConfig::default(),
     })
@@ -63,8 +64,8 @@ async fn test_singleflight_coalesces_manual_and_auto_refreshes() {
 
     let r1 = t1.await.unwrap().unwrap();
     let r2 = t2.await.unwrap().unwrap();
-    assert_eq!(r1.status, RefreshStatus::NotModified);
-    assert_eq!(r2.status, RefreshStatus::NotModified);
+    assert_eq!(r1.status, RefreshStatus::NotModified, "{r1:?}");
+    assert_eq!(r2.status, RefreshStatus::NotModified, "{r2:?}");
     assert!(!handle.snapshot().source.in_flight);
     assert!(handle.next_source_deadline().is_some());
 }
@@ -123,7 +124,7 @@ async fn test_force_waits_for_non_force_then_dispatches() {
     }));
 
     let res = waiter.await.unwrap().unwrap();
-    assert_eq!(res.status, RefreshStatus::Applied);
+    assert_eq!(res.status, RefreshStatus::Applied, "{res:?}");
     assert_eq!(res.sing_box_pid, Some(20));
 
     handle.record_refresh_outcome(
@@ -177,15 +178,14 @@ async fn test_cn_ip_singleflight_is_independent_and_supports_force() {
         updated_nft: false,
         cidr_count: 10,
         active_source_url: Some("https://mirror1.example/cn.txt".to_string()),
+        ipv6_cidr_count: None,
+        ipv6_active_source_url: None,
+        ipv6_status: None,
     }));
-    assert_eq!(
-        t1.await.unwrap().unwrap().status,
-        RefreshStatus::NotModified
-    );
-    assert_eq!(
-        t2.await.unwrap().unwrap().status,
-        RefreshStatus::NotModified
-    );
+    let cn_r1 = t1.await.unwrap().unwrap();
+    let cn_r2 = t2.await.unwrap().unwrap();
+    assert_eq!(cn_r1.status, RefreshStatus::NotModified, "{cn_r1:?}");
+    assert_eq!(cn_r2.status, RefreshStatus::NotModified, "{cn_r2:?}");
 
     // Forced call re-dispatches after non-force finishes.
     let GatewayCommand::RefreshCnIp {
@@ -240,10 +240,12 @@ fn test_sighup_outcome_updates_observability_without_touching_schedule() {
         RefreshTrigger::Periodic,
         &CnIpRefreshOutcomeRecord {
             status: RefreshStatus::Failed,
+            ipv4_status: RefreshStatus::Failed,
             reason: "mirror down".to_string(),
             cidr_count: 10,
             active_source_url: None,
             update_active_source: false,
+            ipv6: None,
         },
         t0,
         1_767_225_600,
@@ -259,10 +261,12 @@ fn test_sighup_outcome_updates_observability_without_touching_schedule() {
         RefreshTrigger::Sighup,
         &CnIpRefreshOutcomeRecord {
             status: RefreshStatus::Applied,
+            ipv4_status: RefreshStatus::Applied,
             reason: "reloaded from disk".to_string(),
             cidr_count: 42,
             active_source_url: None,
             update_active_source: true,
+            ipv6: None,
         },
         t0 + Duration::from_secs(10),
         1_767_225_610,
@@ -280,6 +284,76 @@ fn test_sighup_outcome_updates_observability_without_touching_schedule() {
     assert_eq!(after.consecutive_failures, 1);
     assert_eq!(after.next_refresh_at, before.next_refresh_at);
     assert_eq!(handle.next_cn_ip_deadline(), deadline_before);
+}
+
+#[test]
+fn test_dual_stack_partial_outcome_tracks_v4_and_v6_applied_timestamps_independently() {
+    let (handle, _cmd_rx) = make_handle();
+    let t0 = Instant::now();
+
+    // Case 1: IPv4 Applied while IPv6 Failed -> IPv4 last_applied_at updates, IPv6 stays None
+    handle.record_cn_ip_outcome(
+        RefreshTrigger::Manual,
+        &CnIpRefreshOutcomeRecord {
+            status: RefreshStatus::Failed,
+            ipv4_status: RefreshStatus::Applied,
+            reason: "IPv4: applied; IPv6: upstream 503".to_string(),
+            cidr_count: 25,
+            active_source_url: Some("https://v4.example/cn.txt".to_string()),
+            update_active_source: true,
+            ipv6: Some(crate::control::state::CnIpv6RefreshOutcomeRecord {
+                status: RefreshStatus::Failed,
+                reason: "upstream 503".to_string(),
+                cidr_count: 0,
+                active_source_url: None,
+                update_active_source: false,
+            }),
+        },
+        t0,
+        1_767_225_600,
+    );
+    let snap1 = handle.snapshot().cn_ip;
+    assert_eq!(snap1.last_outcome, Some(RefreshStatus::Failed));
+    assert_eq!(snap1.cidr_count, 25);
+    assert_eq!(
+        snap1.last_applied_at.as_deref(),
+        Some("2026-01-01T00:00:00Z")
+    );
+    assert_eq!(snap1.ipv6.last_outcome, Some(RefreshStatus::Failed));
+    assert_eq!(snap1.ipv6.last_applied_at, None);
+
+    // Case 2: IPv4 Unchanged while IPv6 Applied -> IPv6 last_applied_at updates, IPv4 stays t0
+    handle.record_cn_ip_outcome(
+        RefreshTrigger::Manual,
+        &CnIpRefreshOutcomeRecord {
+            status: RefreshStatus::Applied,
+            ipv4_status: RefreshStatus::Unchanged,
+            reason: "IPv4: unchanged; IPv6: applied".to_string(),
+            cidr_count: 25,
+            active_source_url: Some("https://v4.example/cn.txt".to_string()),
+            update_active_source: false,
+            ipv6: Some(crate::control::state::CnIpv6RefreshOutcomeRecord {
+                status: RefreshStatus::Applied,
+                reason: "applied".to_string(),
+                cidr_count: 12,
+                active_source_url: Some("https://v6.example/cn6.txt".to_string()),
+                update_active_source: true,
+            }),
+        },
+        t0 + Duration::from_secs(30),
+        1_767_225_630,
+    );
+    let snap2 = handle.snapshot().cn_ip;
+    assert_eq!(snap2.last_outcome, Some(RefreshStatus::Applied));
+    assert_eq!(
+        snap2.last_applied_at.as_deref(),
+        Some("2026-01-01T00:00:00Z")
+    );
+    assert_eq!(snap2.ipv6.cidr_count, 12);
+    assert_eq!(
+        snap2.ipv6.last_applied_at.as_deref(),
+        Some("2026-01-01T00:00:30Z")
+    );
 }
 
 #[tokio::test]
@@ -341,7 +415,11 @@ async fn test_sing_box_singleflight_conflict_and_independence() {
         sing_box_pid: Some(42),
     }));
     let res = t2.await.unwrap().unwrap();
-    assert_eq!(res.status, crate::control::SingBoxUpdateStatus::Applied);
+    assert_eq!(
+        res.status,
+        crate::control::SingBoxUpdateStatus::Applied,
+        "{res:?}"
+    );
     assert!(!handle.snapshot().sing_box.in_flight);
 
     drop(src_guard);

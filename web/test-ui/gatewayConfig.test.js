@@ -875,4 +875,158 @@ describe('GatewayConfigView layered editor, security, and bootstrap info', () =>
     expect(await screen.findByRole('heading', { name: '网关初始化向导' })).toBeInTheDocument();
     expect(screen.queryByLabelText(/冷启动延迟（秒）/)).not.toBeInTheDocument();
   });
+
+  test('edits IPv6 policy, reveals cnIpv6Urls conditionally, passes fakeipIpv6 to preview-nft, and edits dockerIpv6Cidrs', async () => {
+    const previewBodies = [];
+    let savedConfig = {
+      enabled: true,
+      startupDelaySecs: 0,
+      singbox: {
+        binary: '/usr/bin/sing-box',
+        source: '/etc/canto/source.json',
+        configPath: './run/config.json',
+        refreshIntervalSecs: 86400,
+        hostsEnabled: true,
+        hostsPaths: ['/etc/hosts'],
+        update: { version: '1.14', autoDownload: false, keepBackup: false, downloadMirrors: [] },
+      },
+      network: {
+        enabled: true,
+        ipv6: 'passthrough',
+        bypassCn: true,
+        tproxyPort: 7893,
+        dnsPort: 1053,
+        mixedPort: 7890,
+        fwmark: 0x67891,
+        routingMark: 0x67890,
+        lanCidrs: [],
+        lanIpv6Cidrs: [],
+        dockerCidrs: [],
+        dockerIpv6Cidrs: [],
+        bypassMarks: [],
+        dnsBypassGids: [],
+        cnIpUrls: [],
+        cnIpv6Urls: [],
+        cnIpRefreshIntervalSecs: 604800,
+        rulePriority: 1000,
+        lan: true,
+        local: true,
+        docker: false,
+        tcp: true,
+        udp: false,
+        ports: 'common',
+      },
+    };
+    const putBodies = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init) => {
+        const method = init?.method || 'GET';
+        if (url === '/api/auth/capabilities') {
+          return jsonResponse({
+            studioEnabled: false,
+            gatewayEnabled: true,
+            setupRequired: false,
+            passwordEnvLocked: false,
+            wanAccess: false,
+          });
+        }
+        if (url === '/api/auth/verify') {
+          return jsonResponse({ authenticated: true, message: 'ok' });
+        }
+        if (url === '/api/gateway/status') {
+          return jsonResponse(
+            makeGatewayStatus({
+              lifecycle: 'running',
+              networkCaptureActive: true,
+              singBoxPid: 999,
+            }),
+          );
+        }
+        if (url === '/api/gateway/config' && method === 'GET') {
+          return jsonResponse({ initialized: true, config: savedConfig });
+        }
+        if (url === '/api/gateway/config/test-source' && method === 'POST') {
+          return jsonResponse({
+            ok: true,
+            message: 'ok',
+            fakeipIpv4: ['198.18.0.0/16'],
+            fakeipIpv6: ['fc00::/18'],
+            hasSniffRule: true,
+            warnings: [],
+          });
+        }
+        if (url === '/api/gateway/config/preview-nft' && method === 'POST') {
+          previewBodies.push(JSON.parse(init.body));
+          return jsonResponse({
+            ruleset: 'table inet canto { set fakeip_ipv6 {} }',
+            warnings: [
+              {
+                message: 'net.ipv6.conf.all.forwarding is 0',
+                fixCommand: 'sysctl -w net.ipv6.conf.all.forwarding=1',
+              },
+            ],
+          });
+        }
+        if (url === '/api/gateway/config' && method === 'PUT') {
+          const parsed = JSON.parse(init.body);
+          putBodies.push(parsed);
+          savedConfig = parsed;
+          return jsonResponse({
+            updatedNft: true,
+            restartedSingBox: false,
+            rolledBack: false,
+            warnings: [],
+            config: savedConfig,
+            message: 'Network rules updated',
+            lifecycle: 'running',
+          });
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    window.location.hash = '#/gateway/config';
+    store.currentTab = 'gateway';
+    gatewayStore.section = 'config';
+    render(App);
+
+    const ipv6Select = await screen.findByLabelText('IPv6 策略');
+    expect(ipv6Select).toHaveValue('passthrough');
+    // Under passthrough, cnIpv6Urls textarea is hidden
+    expect(screen.queryByLabelText(/大陆 IPv6 列表 URL/)).not.toBeInTheDocument();
+
+    // Test source returns fakeipIpv6 badge
+    await fireEvent.click(screen.getByRole('button', { name: /测试拉取并校验/ }));
+    expect(await screen.findByText(/FakeIPv6: fc00::\/18/)).toBeInTheDocument();
+
+    // Switching IPv6 policy to tproxy reveals cnIpv6Urls
+    await fireEvent.change(ipv6Select, { target: { value: 'tproxy' } });
+    const v6Urls = await screen.findByLabelText(/大陆 IPv6 列表 URL/);
+    await fireEvent.input(v6Urls, { target: { value: 'https://mirror.example/cn_ipv6.txt' } });
+
+    // Expand advanced panel and edit docker_ipv6_cidrs
+    await fireEvent.click(screen.getByRole('button', { name: /高级配置/ }));
+    const dockerV6 = await screen.findByLabelText(/docker_ipv6_cidrs/);
+    await fireEvent.input(dockerV6, { target: { value: 'fd00:d0c::/64' } });
+
+    // Preview nft sends ipv6, cnIpv6Urls, dockerIpv6Cidrs, and fakeipIpv6 and shows IPv6 warning
+    await fireEvent.click(screen.getByRole('button', { name: /预览 nftables 规则/ }));
+    await waitFor(() => expect(previewBodies).toHaveLength(1));
+    expect(previewBodies[0].network.ipv6).toBe('tproxy');
+    expect(previewBodies[0].network.cnIpv6Urls).toEqual(['https://mirror.example/cn_ipv6.txt']);
+    expect(previewBodies[0].network.dockerIpv6Cidrs).toEqual(['fd00:d0c::/64']);
+    expect(previewBodies[0].fakeipIpv6).toEqual(['fc00::/18']);
+    expect(await screen.findByText(/net\.ipv6\.conf\.all\.forwarding is 0/)).toBeInTheDocument();
+
+    // Save opens Tier-1 confirm modal (does not restart sing-box)
+    await fireEvent.click(screen.getByRole('button', { name: /保存并应用/ }));
+    expect(await screen.findByRole('heading', { name: /确认更新网络规则/ })).toBeInTheDocument();
+    const confirmButtons = screen.getAllByRole('button', { name: '保存并应用' });
+    await fireEvent.click(confirmButtons[confirmButtons.length - 1]);
+    await waitFor(() => expect(putBodies).toHaveLength(1));
+    expect(putBodies[0].network.ipv6).toBe('tproxy');
+    expect(putBodies[0].network.cnIpv6Urls).toEqual(['https://mirror.example/cn_ipv6.txt']);
+    expect(putBodies[0].network.dockerIpv6Cidrs).toEqual(['fd00:d0c::/64']);
+  });
 });

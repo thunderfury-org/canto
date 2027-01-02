@@ -59,6 +59,35 @@ test('web/src uses canonical template inheritance terminology from CONTEXT.md', 
   assert.deepEqual(hits, []);
 });
 
+test('web/src uses canonical gateway terminology from CONTEXT.md', () => {
+  const gatewayAvoidTerms = [
+    'IPv6 模式',
+    '代理模式',
+    '双栈模式',
+    '大陆 IP 源地址',
+    '网关面板',
+    '节点面板',
+    '代理内核',
+    '内核升级',
+    '热更新',
+    '管理口令',
+  ];
+  const contextDoc = readFileSync(join(srcRoot, '../../CONTEXT.md'), 'utf8');
+  for (const term of gatewayAvoidTerms) {
+    assert.ok(contextDoc.includes(term), `expected CONTEXT.md to list avoided term: ${term}`);
+  }
+  const pattern = new RegExp(gatewayAvoidTerms.join('|'));
+
+  const hits = walkFiles(srcRoot, /\.(svelte|js)$/).flatMap((path) => {
+    const lines = readFileSync(path, 'utf8').split('\n');
+    return lines.flatMap((line, index) =>
+      pattern.test(line) ? [`${relative(srcRoot, path)}:${index + 1}: ${line.trim()}`] : [],
+    );
+  });
+
+  assert.deepEqual(hits, []);
+});
+
 test('Svelte components delegate /api calls to store.svelte.js (except rulesets)', () => {
   const hits = walkFiles(srcRoot, /\.svelte$/).flatMap((path) => {
     const rel = relative(srcRoot, path);

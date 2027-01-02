@@ -50,8 +50,14 @@ async fn test_gateway_status_config_preview_and_test_source_zero_disk_writes() {
     assert_eq!(status["recovery"]["consecutiveFailures"], 0);
     assert!(status["source"]["locator"].is_string());
     assert!(status["cnIp"]["enabled"].is_boolean());
+    assert!(status["cnIp"]["ipv6"]["enabled"].is_boolean());
     assert!(status["singBox"]["versionSpec"].is_string());
     assert!(status["diagnostics"]["captureIntent"].is_object());
+    assert_eq!(
+        status["diagnostics"]["captureIntent"]["ipv6"],
+        "passthrough"
+    );
+    assert!(status["diagnostics"]["fakeipIpv6"].is_array());
 
     // GET /api/gateway/config when uninitialized -> initialized: false
     let (code, cfg_resp) = read_json(
@@ -92,10 +98,13 @@ async fn test_gateway_status_config_preview_and_test_source_zero_disk_writes() {
     .await;
     assert_eq!(code, StatusCode::BAD_REQUEST);
 
-    // preview-nft returns ruleset without creating gateway.json
+    // preview-nft returns ruleset without creating gateway.json (and supports ipv6 + fakeipIpv6)
     let mut net_dto = cfg_resp["config"]["network"].clone();
     net_dto["enabled"] = json!(true);
+    net_dto["ipv6"] = json!("tproxy");
     net_dto["lanCidrs"] = json!(["192.168.50.0/24"]);
+    net_dto["docker"] = json!(true);
+    net_dto["dockerIpv6Cidrs"] = json!(["fd00:d0c::/64"]);
     let (code, preview) = read_json(
         app.clone()
             .oneshot(
@@ -104,7 +113,13 @@ async fn test_gateway_status_config_preview_and_test_source_zero_disk_writes() {
                     .uri("/api/gateway/config/preview-nft")
                     .header(header::AUTHORIZATION, "Bearer secret123")
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(json!({ "network": net_dto }).to_string()))
+                    .body(Body::from(
+                        json!({
+                            "network": net_dto,
+                            "fakeipIpv6": ["fc00::/18"]
+                        })
+                        .to_string(),
+                    ))
                     .unwrap(),
             )
             .await
@@ -112,12 +127,13 @@ async fn test_gateway_status_config_preview_and_test_source_zero_disk_writes() {
     )
     .await;
     assert_eq!(code, StatusCode::OK);
-    assert!(
-        preview["ruleset"]
-            .as_str()
-            .unwrap()
-            .contains("table inet canto")
-    );
+    let preview_rules = preview["ruleset"].as_str().unwrap();
+    assert!(preview_rules.contains("table inet canto"));
+    assert!(preview_rules.contains("set reserved_ipv6"));
+    assert!(preview_rules.contains("set fakeip_ipv6"));
+    assert!(preview_rules.contains("fc00::/18"));
+    assert!(preview_rules.contains("set docker_ipv6"));
+    assert!(preview_rules.contains("fd00:d0c::/64"));
     assert!(preview["warnings"].is_array());
     assert!(!gateway_config_path(&dir).exists());
 
@@ -151,6 +167,11 @@ async fn test_gateway_status_config_preview_and_test_source_zero_disk_writes() {
         fs::write(
             &src_file,
             serde_json::to_string(&json!({
+                "dns": {
+                    "servers": [
+                        { "type": "fakeip", "tag": "fakeip", "inet4_range": "198.18.0.0/15", "inet6_range": "fc00::/18" }
+                    ]
+                },
                 "inbounds": [],
                 "outbounds": [{ "type": "direct", "tag": "direct" }],
                 "route": { "rules": [] },
@@ -183,6 +204,8 @@ async fn test_gateway_status_config_preview_and_test_source_zero_disk_writes() {
         .await;
         assert_eq!(code, StatusCode::OK, "{test_resp}");
         assert_eq!(test_resp["ok"], true);
+        assert_eq!(test_resp["fakeipIpv4"], json!(["198.18.0.0/15"]));
+        assert_eq!(test_resp["fakeipIpv6"], json!(["fc00::/18"]));
         assert_eq!(test_resp["clashApiPort"], 9090);
         assert_eq!(test_resp["hasSniffRule"], false);
         assert!(!gateway_config_path(&dir).exists());
@@ -465,6 +488,9 @@ async fn test_gateway_refresh_singbox_start_and_test_source_error() {
                         updated_nft: false,
                         cidr_count: 1234,
                         active_source_url: Some("https://example.com/cn.txt".to_string()),
+                        ipv6_cidr_count: None,
+                        ipv6_active_source_url: None,
+                        ipv6_status: None,
                     }));
                 }
                 GatewayCommand::UpdateSingBox {
@@ -509,6 +535,7 @@ async fn test_gateway_refresh_singbox_start_and_test_source_error() {
         downloaded_on_startup: true,
         startup_note: None,
         interval: None,
+        ipv6: canto::control::InitialCnIpv6StatusConfig::default(),
     });
 
     let app = create_app(WebState::with_gateway(

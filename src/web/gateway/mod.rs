@@ -21,9 +21,9 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
 use crate::config::{
-    GatewayConfig, HttpFetcher, OverlayOptions, RuntimeConfigEngine, RuntimeNetworkHints,
-    SingBoxValidator, SourceLocator, extract_runtime_network_hints, has_sniff_rule,
-    load_gateway_config, read_runtime_json,
+    GatewayConfig, HttpFetcher, Ipv6Policy, OverlayOptions, RuntimeConfigEngine,
+    RuntimeNetworkHints, SingBoxValidator, SourceLocator, extract_runtime_network_hints,
+    has_sniff_rule, load_gateway_config, read_runtime_json,
 };
 use crate::control::{
     ConfigChangeTier, GatewayControlHandle, LogFilter, LogSource, StandbyInstallOverrides,
@@ -31,8 +31,8 @@ use crate::control::{
 use crate::error::{CantoError, Result};
 use crate::network::{
     DiagnosticWarning, GatewayDiagnosticsInput, NetworkGuard, check_bridge_nf_tproxy_diagnostic,
-    check_fw4_syn_flood_diagnostic, collect_gateway_diagnostics, missing_sniff_diagnostic,
-    protected_web_port,
+    check_fw4_syn_flood_diagnostic, check_ipv6_forwarding_diagnostic, collect_gateway_diagnostics,
+    missing_sniff_diagnostic, protected_web_port,
 };
 use crate::singbox::{GitHubReleaseClient, check_sing_box, resolve_binary_paths};
 use crate::web::gateway::dto::{
@@ -267,6 +267,7 @@ async fn test_source(
                     ok: true,
                     message: "Source fetched, overlayed, and validated successfully".to_string(),
                     fakeip_ipv4: staged.hints.fakeip_ipv4,
+                    fakeip_ipv6: staged.hints.fakeip_ipv6,
                     clash_api_port: staged.hints.clash_api_port,
                     has_sniff_rule: sniff,
                     warnings,
@@ -290,6 +291,7 @@ async fn preview_nft(
     let work_dir = state.work_dir.clone();
     let web_port = protected_web_port(&state.settings);
     let override_fakeip = req.fakeip_ipv4;
+    let override_fakeip_v6 = req.fakeip_ipv6;
     let override_api_port = req.clash_api_port;
     let preview_res = tokio::task::spawn_blocking(move || -> Result<PreviewNftResponse> {
         let base_hints = load_gateway_config(&work_dir)
@@ -300,11 +302,13 @@ async fn preview_nft(
             .unwrap_or_default();
         let hints = RuntimeNetworkHints {
             fakeip_ipv4: override_fakeip.unwrap_or(base_hints.fakeip_ipv4),
+            fakeip_ipv6: override_fakeip_v6.unwrap_or(base_hints.fakeip_ipv6),
             clash_api_port: override_api_port.or(base_hints.clash_api_port),
         };
         let ruleset =
             NetworkGuard::dump_ruleset_with_web_port(&network, &work_dir, &hints, web_port)?;
-        let warnings = host_network_warnings(network.fwmark, network.lan, network.docker);
+        let warnings =
+            host_network_warnings(network.fwmark, network.lan, network.docker, network.ipv6);
         Ok(PreviewNftResponse { ruleset, warnings })
     })
     .await;
@@ -637,6 +641,7 @@ async fn collect_apply_warnings(
                 cfg.network.fwmark,
                 cfg.network.lan,
                 cfg.network.docker,
+                cfg.network.ipv6,
             ));
         }
         warnings
@@ -645,12 +650,20 @@ async fn collect_apply_warnings(
     .unwrap_or_default()
 }
 
-fn host_network_warnings(fwmark: u32, lan: bool, docker: bool) -> Vec<DiagnosticWarning> {
+fn host_network_warnings(
+    fwmark: u32,
+    lan: bool,
+    docker: bool,
+    ipv6: Ipv6Policy,
+) -> Vec<DiagnosticWarning> {
     let mut warnings = Vec::new();
     if let Some(w) = check_fw4_syn_flood_diagnostic(fwmark) {
         warnings.push(w);
     }
-    if let Some(w) = check_bridge_nf_tproxy_diagnostic(lan, docker) {
+    if let Some(w) = check_bridge_nf_tproxy_diagnostic(lan, docker, ipv6) {
+        warnings.push(w);
+    }
+    if let Some(w) = check_ipv6_forwarding_diagnostic(ipv6, lan, docker) {
         warnings.push(w);
     }
     warnings

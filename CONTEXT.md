@@ -29,19 +29,23 @@ canto 编排透明代理的那台 Linux / OpenWrt 机器。
 _Avoid_: 客户端, 节点, 路由器
 
 **劫持意图**:
-拦谁（lan / local / docker）、拦什么（tcp / udp / ports）、绕过什么（bypass_cn）。
+拦谁（lan / local / docker）、拦什么（tcp / udp / ports）、如何处理 IPv6（**IPv6 策略**：`passthrough` / `tproxy` / `block`）、绕过什么（bypass_cn）。
 _Avoid_: 模式, 代理模式
+
+**IPv6 策略**:
+**网关**对 IPv6 数据流量的三态编排策略：`passthrough`（直通，默认；仅保留 IPv6 DNS 防泄漏劫持，不捕获或拦截 IPv6 数据流量）、`tproxy`（IPv6 透明代理捕获与 IPv6 `table 167` 策略路由）或 `block`（防泄漏拦截，放行 ICMPv6、DNS、保留地址、LAN 前缀与大陆 IPv6，对其余公网 IPv6 全端口 TCP/UDP 执行 `reject` 促使客户端快速回落 IPv4）。
+_Avoid_: IPv6 模式, 代理模式, 双栈模式
 
 **捕获**:
 把数据包送进 sing-box 入站的内核路径。网关统一走 tproxy，由 canto 编排 nft。
 _Avoid_: 管道, auto_redirect, TUN
 
 **大陆 IP 绕过**:
-nft 在打标/tproxy 之前按 `cn_ip.txt` 对目的地址 return。
+nft 在打标/tproxy（或 IPv6 防泄漏拦截）之前分别按 `cn_ip.txt`（`@cnip`）与激活态下的 `cn_ipv6.txt`（`@cnip_ipv6`）对目的地址 return。
 _Avoid_: geoip, 源配置 cnip
 
 **大陆 IP 列表**:
-**网关**用于**大陆 IP 绕过**的 IPv4 CIDR 列表（`cn_ip.txt`），支持上游列表拉取或本机维护，不依赖**源配置**中的 `cnip` 规则集。
+**网关**用于**大陆 IP 绕过**的 CIDR 列表（IPv4 为 `cn_ip.txt`，非直通 **IPv6 策略**下惰性激活 IPv6 `cn_ipv6.txt`），支持有序多源拉取或本机维护，不依赖**源配置**中的 `cnip` 规则集。
 _Avoid_: 大陆 IP 源地址, geoip, cnip 规则集
 
 **sing-box 二进制**:

@@ -85,6 +85,7 @@ fn line_accepts_fwmark(line: &str, fwmark: u32) -> bool {
     false
 }
 
+use crate::config::Ipv6Policy;
 use crate::network::diagnostics::DiagnosticWarning;
 
 /// Builds the structured warning and copyable fix command for an OpenWrt `fw4`
@@ -141,6 +142,7 @@ pub fn check_fw4_syn_flood_warning(fwmark: u32) -> Option<String> {
 pub struct BridgeNetfilterState {
     pub name: String,
     pub nf_call_iptables: bool,
+    pub nf_call_ip6tables: bool,
 }
 
 /// Returns `true` when a numeric sysctl flag is non-zero.
@@ -148,21 +150,90 @@ pub fn is_sysctl_enabled(raw: &str) -> bool {
     raw.trim().parse::<u32>().is_ok_and(|value| value != 0)
 }
 
+/// Returns `true` when `/proc/sys/net/ipv6/conf/all/forwarding` is disabled (`0`).
+pub fn detect_ipv6_forwarding_disabled(raw: &str) -> bool {
+    !is_sysctl_enabled(raw)
+}
+
+/// Builds the structured warning and copyable fix command when IPv6 forwarding is disabled
+/// while LAN/Docker IPv6 `tproxy` or `block` is configured.
+pub fn build_ipv6_forwarding_warning() -> DiagnosticWarning {
+    DiagnosticWarning {
+        message: "net.ipv6.conf.all.forwarding is 0 while IPv6 LAN/Docker traffic policy is active; \
+                  canto does not silently modify this sysctl because enabling forwarding can drop SLAAC \
+                  default routes when WAN accept_ra=1. Enable IPv6 forwarding (and set accept_ra=2 on WAN if using SLAAC)"
+            .to_string(),
+        fix_command: Some("sysctl -w net.ipv6.conf.all.forwarding=1".to_string()),
+    }
+}
+
+/// Read-only check for `/proc/sys/net/ipv6/conf/all/forwarding` when `ipv6 != passthrough && (lan || docker)`.
+pub fn check_ipv6_forwarding_diagnostic(
+    ipv6: Ipv6Policy,
+    lan: bool,
+    docker: bool,
+) -> Option<DiagnosticWarning> {
+    if ipv6 == Ipv6Policy::Passthrough || (!lan && !docker) {
+        return None;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let raw = std::fs::read_to_string("/proc/sys/net/ipv6/conf/all/forwarding").ok()?;
+        if detect_ipv6_forwarding_disabled(&raw) {
+            return Some(build_ipv6_forwarding_warning());
+        }
+        None
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+pub fn check_ipv6_forwarding_warning(ipv6: Ipv6Policy, lan: bool, docker: bool) -> Option<String> {
+    check_ipv6_forwarding_diagnostic(ipv6, lan, docker).map(|w| w.message)
+}
+
 /// Returns sorted bridge interface names where `br_netfilter` may invoke L3
-/// `PREROUTING` before `ip_rcv_core()` calls `skb_orphan()`, breaking `tproxy`.
+/// `PREROUTING` before `ip_rcv_core()` / `ipv6_rcv_core()` calls `skb_orphan()`, breaking `tproxy`.
 pub fn detect_bridge_nf_tproxy_risk(
     global_call_iptables: bool,
     bridges: &[BridgeNetfilterState],
     lan: bool,
     docker: bool,
 ) -> Vec<String> {
+    detect_bridge_nf_tproxy_risk_for_policy(
+        global_call_iptables,
+        false,
+        bridges,
+        lan,
+        docker,
+        Ipv6Policy::Passthrough,
+    )
+}
+
+/// Extended `br_netfilter` risk check that also inspects `bridge-nf-call-ip6tables` and
+/// per-bridge `nf_call_ip6tables` when `ipv6 == Ipv6Policy::Tproxy`.
+pub fn detect_bridge_nf_tproxy_risk_for_policy(
+    global_call_iptables: bool,
+    global_call_ip6tables: bool,
+    bridges: &[BridgeNetfilterState],
+    lan: bool,
+    docker: bool,
+    ipv6: Ipv6Policy,
+) -> Vec<String> {
     if !lan && !docker {
         return Vec::new();
     }
 
+    let check_v6 = ipv6 == Ipv6Policy::Tproxy;
     let mut affected = Vec::new();
     for bridge in bridges {
-        if !(global_call_iptables || bridge.nf_call_iptables) {
+        let v4_risk = global_call_iptables || bridge.nf_call_iptables;
+        let v6_risk = check_v6 && (global_call_ip6tables || bridge.nf_call_ip6tables);
+        if !(v4_risk || v6_risk) {
             continue;
         }
         let is_docker_bridge = bridge.name == "docker0" || bridge.name.starts_with("docker");
@@ -186,14 +257,35 @@ pub fn build_bridge_nf_tproxy_warning(
     affected: &[String],
     global_enabled: bool,
 ) -> DiagnosticWarning {
+    build_bridge_nf_tproxy_warning_detailed(affected, global_enabled, false)
+}
+
+pub fn build_bridge_nf_tproxy_warning_detailed(
+    affected: &[String],
+    global_enabled: bool,
+    include_ip6tables: bool,
+) -> DiagnosticWarning {
     let bridge_list = affected.join(", ");
-    let cause = if global_enabled {
-        "net.bridge.bridge-nf-call-iptables is enabled (on OpenWrt, dockerd installs /etc/sysctl.d/12-br-netfilter-ip.conf)"
-    } else {
-        "per-bridge bridge/nf_call_iptables is enabled"
+    let cause = match (global_enabled, include_ip6tables) {
+        (true, true) => {
+            "net.bridge.bridge-nf-call-iptables or bridge-nf-call-ip6tables is enabled (on OpenWrt, dockerd installs /etc/sysctl.d/12-br-netfilter-ip.conf)"
+        }
+        (true, false) => {
+            "net.bridge.bridge-nf-call-iptables is enabled (on OpenWrt, dockerd installs /etc/sysctl.d/12-br-netfilter-ip.conf)"
+        }
+        (false, true) => "per-bridge bridge/nf_call_iptables or nf_call_ip6tables is enabled",
+        (false, false) => "per-bridge bridge/nf_call_iptables is enabled",
     };
     let fix_command = if global_enabled {
         "printf 'net.bridge.bridge-nf-call-iptables = 0\\nnet.bridge.bridge-nf-call-ip6tables = 0\\n' >> /etc/sysctl.conf && sysctl -p".to_string()
+    } else if include_ip6tables {
+        affected
+            .iter()
+            .map(|bridge| {
+                format!("ip link set {bridge} type bridge nf_call_iptables 0 nf_call_ip6tables 0")
+            })
+            .collect::<Vec<_>>()
+            .join(" && ")
     } else {
         affected
             .iter()
@@ -207,43 +299,72 @@ pub fn build_bridge_nf_tproxy_warning(
              This causes tproxy to run at L2 before ip_rcv_core() calls skb_orphan(), \
              dropping skb->sk and breaking bridged tproxy traffic (often causing timeouts and \
              OutNoRoutes/ListenDrops spikes). Set net.bridge.bridge-nf-call-iptables=0 (and \
-             bridge-nf-call-ip6tables=0) or disable per-bridge nf_call_iptables (see docs/openwrt-gateway.md)"
+             bridge-nf-call-ip6tables=0) or disable per-bridge nf_call_iptables/nf_call_ip6tables (see docs/openwrt-gateway.md)"
         ),
         fix_command: Some(fix_command),
     }
 }
 
-/// Inspects `br_netfilter` sysctl and per-bridge `nf_call_iptables` flags on Linux,
+/// Inspects `br_netfilter` sysctl and per-bridge `nf_call_iptables` / `nf_call_ip6tables` flags on Linux,
 /// returning a structured warning with a copyable fix command when bridged `tproxy`
 /// traffic risks `skb_orphan()`.
-pub fn check_bridge_nf_tproxy_diagnostic(lan: bool, docker: bool) -> Option<DiagnosticWarning> {
+pub fn check_bridge_nf_tproxy_diagnostic(
+    lan: bool,
+    docker: bool,
+    ipv6: Ipv6Policy,
+) -> Option<DiagnosticWarning> {
     if !lan && !docker {
         return None;
     }
 
     #[cfg(target_os = "linux")]
     {
-        let global_raw =
-            std::fs::read_to_string("/proc/sys/net/bridge/bridge-nf-call-iptables").ok()?;
-        let global_enabled = is_sysctl_enabled(&global_raw);
+        let global_v4_opt = std::fs::read_to_string("/proc/sys/net/bridge/bridge-nf-call-iptables")
+            .ok()
+            .map(|raw| is_sysctl_enabled(&raw));
+        let global_v6_opt = if ipv6 == Ipv6Policy::Tproxy {
+            std::fs::read_to_string("/proc/sys/net/bridge/bridge-nf-call-ip6tables")
+                .ok()
+                .map(|raw| is_sysctl_enabled(&raw))
+        } else {
+            None
+        };
+        if global_v4_opt.is_none() && global_v6_opt.is_none() {
+            return None;
+        }
+        let global_v4 = global_v4_opt.unwrap_or(false);
+        let global_v6 = global_v6_opt.unwrap_or(false);
         let bridges = list_linux_bridges();
-        let affected = detect_bridge_nf_tproxy_risk(global_enabled, &bridges, lan, docker);
+        let affected = detect_bridge_nf_tproxy_risk_for_policy(
+            global_v4, global_v6, &bridges, lan, docker, ipv6,
+        );
         if affected.is_empty() {
             return None;
         }
-        Some(build_bridge_nf_tproxy_warning(&affected, global_enabled))
+        let global_enabled = global_v4 || (ipv6 == Ipv6Policy::Tproxy && global_v6);
+        let has_v6_risk = ipv6 == Ipv6Policy::Tproxy
+            && (global_v6
+                || bridges
+                    .iter()
+                    .any(|b| affected.contains(&b.name) && b.nf_call_ip6tables));
+        Some(build_bridge_nf_tproxy_warning_detailed(
+            &affected,
+            global_enabled,
+            has_v6_risk,
+        ))
     }
 
     #[cfg(not(target_os = "linux"))]
     {
+        let _ = ipv6;
         None
     }
 }
 
-/// Inspects `br_netfilter` sysctl and per-bridge `nf_call_iptables` flags on Linux,
+/// Inspects `br_netfilter` sysctl and per-bridge flags on Linux,
 /// returning an actionable warning when bridged `tproxy` traffic risks `skb_orphan()`.
-pub fn check_bridge_nf_tproxy_warning(lan: bool, docker: bool) -> Option<String> {
-    check_bridge_nf_tproxy_diagnostic(lan, docker).map(|w| w.message)
+pub fn check_bridge_nf_tproxy_warning(lan: bool, docker: bool, ipv6: Ipv6Policy) -> Option<String> {
+    check_bridge_nf_tproxy_diagnostic(lan, docker, ipv6).map(|w| w.message)
 }
 
 #[cfg(target_os = "linux")]
@@ -264,9 +385,13 @@ fn list_linux_bridges() -> Vec<BridgeNetfilterState> {
         let nf_call_iptables = std::fs::read_to_string(bridge_dir.join("nf_call_iptables"))
             .ok()
             .is_some_and(|raw| is_sysctl_enabled(&raw));
+        let nf_call_ip6tables = std::fs::read_to_string(bridge_dir.join("nf_call_ip6tables"))
+            .ok()
+            .is_some_and(|raw| is_sysctl_enabled(&raw));
         bridges.push(BridgeNetfilterState {
             name,
             nf_call_iptables,
+            nf_call_ip6tables,
         });
     }
     bridges
@@ -418,10 +543,12 @@ chain input {
             BridgeNetfilterState {
                 name: "docker0".to_string(),
                 nf_call_iptables: false,
+                nf_call_ip6tables: false,
             },
             BridgeNetfilterState {
                 name: "br-lan".to_string(),
                 nf_call_iptables: false,
+                nf_call_ip6tables: false,
             },
         ];
 
@@ -439,14 +566,17 @@ chain input {
             BridgeNetfilterState {
                 name: "br-custom".to_string(),
                 nf_call_iptables: false,
+                nf_call_ip6tables: false,
             },
             BridgeNetfilterState {
                 name: "docker0".to_string(),
                 nf_call_iptables: false,
+                nf_call_ip6tables: false,
             },
             BridgeNetfilterState {
                 name: "br-lan".to_string(),
                 nf_call_iptables: false,
+                nf_call_ip6tables: false,
             },
         ];
         assert_eq!(
@@ -458,10 +588,12 @@ chain input {
             BridgeNetfilterState {
                 name: "br-lan".to_string(),
                 nf_call_iptables: true,
+                nf_call_ip6tables: false,
             },
             BridgeNetfilterState {
                 name: "docker0".to_string(),
                 nf_call_iptables: false,
+                nf_call_ip6tables: true,
             },
         ];
         assert_eq!(
@@ -470,5 +602,63 @@ chain input {
         );
         assert!(detect_bridge_nf_tproxy_risk(false, &per_bridge, false, true).is_empty());
         assert!(detect_bridge_nf_tproxy_risk(true, &[], true, true).is_empty());
+
+        // IPv6 tproxy policy detects global bridge-nf-call-ip6tables and per-bridge nf_call_ip6tables
+        assert_eq!(
+            detect_bridge_nf_tproxy_risk_for_policy(
+                false,
+                true,
+                &bridges,
+                true,
+                false,
+                Ipv6Policy::Tproxy
+            ),
+            vec!["br-lan"]
+        );
+        assert!(
+            detect_bridge_nf_tproxy_risk_for_policy(
+                false,
+                true,
+                &bridges,
+                true,
+                false,
+                Ipv6Policy::Block
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            detect_bridge_nf_tproxy_risk_for_policy(
+                false,
+                false,
+                &per_bridge,
+                false,
+                true,
+                Ipv6Policy::Tproxy
+            ),
+            vec!["docker0"]
+        );
+        let v6_per_bridge_warn =
+            build_bridge_nf_tproxy_warning_detailed(&["docker0".to_string()], false, true);
+        assert_eq!(
+            v6_per_bridge_warn.fix_command.as_deref(),
+            Some("ip link set docker0 type bridge nf_call_iptables 0 nf_call_ip6tables 0")
+        );
+    }
+
+    #[test]
+    fn test_ipv6_forwarding_diagnostic_helper() {
+        assert!(detect_ipv6_forwarding_disabled("0\n"));
+        assert!(detect_ipv6_forwarding_disabled("0"));
+        assert!(!detect_ipv6_forwarding_disabled("1\n"));
+        assert!(check_ipv6_forwarding_diagnostic(Ipv6Policy::Passthrough, true, true).is_none());
+        assert!(check_ipv6_forwarding_diagnostic(Ipv6Policy::Tproxy, false, false).is_none());
+
+        let warn = build_ipv6_forwarding_warning();
+        assert!(warn.message.contains("net.ipv6.conf.all.forwarding"));
+        assert!(warn.message.contains("accept_ra"));
+        assert_eq!(
+            warn.fix_command.as_deref(),
+            Some("sysctl -w net.ipv6.conf.all.forwarding=1")
+        );
     }
 }

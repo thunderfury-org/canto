@@ -78,11 +78,11 @@ pre-match 不是新配置块。TUN / WireGuard / Tailscale 这些 L3 入站在�
 
 域名集（`cn`、`domain_suffix`）在 TCP 上通常要等 sniff，不能内核 bypass。那部分继续 `outbound: 直连`。
 
-canto 的 `reserved_ipv4` 目的地址绕过是 nft 层的粗粒度排除。大陆 IP 绕过同样放在 nft：打标/tproxy 之前 `ip daddr @cnip return`。CIDR 来自 `work_dir/cn_ip.txt`，不解析源配置 `cnip`，也不靠 `auto_redirect` 预匹配里的 `action: bypass`。
+canto 的 `reserved_ipv4` / `reserved_ipv6` 目的地址绕过是 nft 层的粗粒度排除。大陆 IP 绕过同样放在 nft：打标/tproxy（或 IPv6 防泄漏拦截）之前 `ip daddr @cnip return` 与 `ip6 daddr @cnip_ipv6 return`。CIDR 来自 `work_dir/cn_ip.txt` 与（非直通 **IPv6 策略**下惰性激活的）`work_dir/cn_ipv6.txt`，不解析源配置 `cnip`，也不靠 `auto_redirect` 预匹配里的 `action: bypass`。
 
 ## 平台
 
-**Linux / OpenWrt**：网关统一由 canto 持有 `table inet canto`，入站是 `tproxy-in`（统一监听 `::`）。来源支持 `lan_ipv4`、`lan_ipv6` 与 `docker0` / `docker_cidrs`。当源配置启用 `fakeip` 时，nft 自动提取其 `inet4_range` 并在 `@cnip` 与端口过滤前强制捕获。官方的 TUN + `auto_redirect` 是桌面/转发捷径，canto 不编排（ADR 0011 / 0026）。
+**Linux / OpenWrt**：网关统一由 canto 持有 `table inet canto`，入站是 `tproxy-in`（统一监听 `::`）。来源支持 `lan_ipv4`、`lan_ipv6` 与 `docker0` / `docker_cidrs` / `docker_ipv6_cidrs`。IPv6 数据流量由三态 **IPv6 策略**（`passthrough` 默认直通 / `tproxy` 透明代理捕获 / `block` 防泄漏拦截，见 [ADR 0033](adr/0033-ipv6-policy-tproxy-and-leak-prevention.md)）编排。当源配置启用 `fakeip` 时，nft 自动提取其 `inet4_range`（及非直通 IPv6 策略下的 `inet6_range`）并在保留地址、`@lan_ipv6`、`@cnip`/`@cnip_ipv6` 与端口过滤前强制捕获（`tproxy`）或立即 `reject`（`block`）。官方的 TUN + `auto_redirect` 是桌面/转发捷径，canto 不编排（ADR 0011 / 0026）。
 
 **Android**：无 root 走 VpnService TUN，按包名分流。`auto_redirect` 要 root 服务或 root shell 才完整，才能抓热点。canto 不编排 Android。
 
@@ -92,6 +92,6 @@ canto 的 `reserved_ipv4` 目的地址绕过是 nft 层的粗粒度排除。大�
 
 - 默认路径持有 `inet canto`。LAN 必须有 prerouting，本机必须有 output。不要为了少写 nft 把本机劫持丢掉。
 - 不运行时修改 OpenWrt `table inet fw4`；`synflood_protect` 冲突通过静态 `/usr/share/nftables.d/chain-pre/input/90-canto.nft` 与启动/状态告警协同（ADR 0026）。
-- 不要恢复 `network.mode`、`redirect` 入站或 TUN 路径。不要解析已删除的 `bypass_cn_ips`。大陆 CIDR 只来自 `cn_ip.txt`。
+- 不要恢复 `network.mode`、`redirect` 入站或 TUN 路径。不要解析已删除的 `bypass_cn_ips`。大陆 CIDR 只来自 `cn_ip.txt` 与（非直通 IPv6 策略下的）`cn_ipv6.txt`。
 - 不要把 `auto_redirect` 写进共用桌面源 JSON。
 - Tailscale 源配置里的 `192.168.5.0/24 → ts-ep` 在 1.14 可走 L3 forwarding，发生在预匹配。overlay 不要丢掉这条路由。

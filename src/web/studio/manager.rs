@@ -456,7 +456,7 @@ mod tests {
         };
 
         manager.ingest(&mut source).await.unwrap();
-        assert_eq!(source.status, SourceStatus::Active);
+        assert_eq!(source.status, SourceStatus::Active, "{source:?}");
         assert_eq!(source.node_count, 1);
         assert_eq!(source.nodes[0]["tag"], "HK-Node");
 
@@ -555,7 +555,7 @@ mod tests {
         store.insert(source).await.unwrap();
 
         let updated = manager.refresh("src_4").await.unwrap().unwrap();
-        assert_eq!(updated.status, SourceStatus::Active);
+        assert_eq!(updated.status, SourceStatus::Active, "{updated:?}");
         assert_eq!(updated.node_count, 1);
         assert_eq!(updated.nodes[0]["tag"], "Trojan-Node");
 
@@ -628,7 +628,7 @@ mod tests {
 
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         let saved = store.get("src_sf").await.unwrap();
-        assert_eq!(saved.status, SourceStatus::Active);
+        assert_eq!(saved.status, SourceStatus::Active, "{saved:?}");
         assert_eq!(saved.nodes[0]["tag"], "Fresh-HK");
         assert_eq!(saved.prefix.as_deref(), Some("[并发保留] "));
 
@@ -698,7 +698,7 @@ mod tests {
             .await;
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         let after_err = store.get("src_cd").await.unwrap();
-        assert_eq!(after_err.status, SourceStatus::Error);
+        assert_eq!(after_err.status, SourceStatus::Error, "{after_err:?}");
         assert_eq!(after_err.nodes[0]["tag"], "Last-Good");
 
         // 2nd lazy refresh hits cooldown -> does NOT hit upstream
@@ -710,7 +710,7 @@ mod tests {
         // Manual refresh bypasses cooldown and recovers
         let recovered = manager.refresh("src_cd").await.unwrap().unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 2);
-        assert_eq!(recovered.status, SourceStatus::Active);
+        assert_eq!(recovered.status, SourceStatus::Active, "{recovered:?}");
         assert_eq!(recovered.nodes[0]["tag"], "Recovered");
 
         server.abort();

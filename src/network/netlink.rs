@@ -118,11 +118,16 @@ mod linux {
     use super::NetlinkRecvError;
     use crate::error::{CantoError, Result};
 
+    /// Bitmask for Linux `RTNLGRP_IPV6_RULE` (group 19 -> `1 << (19 - 1) = 0x40000`),
+    /// which `libc` does not expose as a `RTMGRP_IPV6_RULE` constant.
+    const RTMGRP_IPV6_RULE: u32 = 1 << (19 - 1);
+
     const SUBSCRIBE_GROUPS: u32 = (libc::RTMGRP_IPV4_IFADDR
         | libc::RTMGRP_IPV6_IFADDR
         | libc::RTMGRP_IPV4_ROUTE
         | libc::RTMGRP_IPV6_ROUTE
-        | libc::RTMGRP_IPV4_RULE) as u32;
+        | libc::RTMGRP_IPV4_RULE) as u32
+        | RTMGRP_IPV6_RULE;
 
     /// Lightweight async Linux `AF_NETLINK` (`NETLINK_ROUTE`) multicast listener.
     pub struct NetlinkWatcher {

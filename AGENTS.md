@@ -6,7 +6,7 @@ canto 是基于 Rust (Edition 2024) 的 sing-box 透明代理网关与内置 Web
 
 - **领域术语**：[CONTEXT.md](CONTEXT.md)（所有命名与文案严格对齐 Glossary，避免 `_Avoid_` 同义词）。
 - **编码与审阅规范**：[CODING_STANDARDS.md](CODING_STANDARDS.md)（Rust / Web Studio 架构边界、判断型规范与 Git/PR 约定）。
-- **架构与网络文档**：[DESIGN.md](docs/DESIGN.md)（v1 网关行为）；修改数据包劫持路径或大陆 IP 绕过前先读 [INBOUND.md](docs/INBOUND.md)；修改网关启动时序、`canto status`/`refresh` 契约、nftables 规则或信号清理前同步核对 [netns-check.sh](scripts/netns-check.sh)；按模块查阅 [ADR 索引](docs/adr/README.md)。
+- **架构与网络文档**：[DESIGN.md](docs/DESIGN.md)（v1 网关行为）；修改数据包劫持路径或大陆 IP 绕过前先读 [INBOUND.md](docs/INBOUND.md)；修改网关启动时序、`canto status`/`refresh` 契约、nftables 规则或信号清理前同步核对 [netns-check.sh](scripts/netns-check.sh)（非 root 开发机可用 [netns-in-docker.sh](scripts/netns-in-docker.sh) 本地实跑）；按模块查阅 [ADR 索引](docs/adr/README.md)。
 - **Agent 协作约定**：[Issue Tracker](docs/agents/issue-tracker.md)（查 GitHub Issue 必须用 `--json ... --jq`，禁用 `--comments`）、[Triage Labels](docs/agents/triage-labels.md)、[Domain Docs](docs/agents/domain.md)。
 
 ## Verification

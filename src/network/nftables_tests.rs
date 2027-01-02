@@ -138,7 +138,7 @@ fn test_fakeip_captured_before_reserved_cnip_and_ports() {
         cnip: vec!["1.1.8.0/24".to_string()],
         hints: RuntimeNetworkHints {
             fakeip_ipv4: vec!["198.18.0.0/16".to_string()],
-            clash_api_port: None,
+            ..RuntimeNetworkHints::default()
         },
         ..ResolvedNetworkAssets::default()
     };
@@ -196,8 +196,8 @@ fn test_dns_bypass_gids_bypass_marks_and_clash_api_protect() {
         ],
         dns_bypass_gids: vec![453],
         hints: RuntimeNetworkHints {
-            fakeip_ipv4: Vec::new(),
             clash_api_port: Some(9090),
+            ..RuntimeNetworkHints::default()
         },
         ..ResolvedNetworkAssets::default()
     };
@@ -290,8 +290,8 @@ fn test_web_port_protection_tcp_only_and_lan_false_safety() {
     let assets_with_web = ResolvedNetworkAssets {
         web_port: Some(5800),
         hints: RuntimeNetworkHints {
-            fakeip_ipv4: Vec::new(),
             clash_api_port: Some(9090),
+            ..RuntimeNetworkHints::default()
         },
         ..ResolvedNetworkAssets::default()
     };
@@ -329,4 +329,278 @@ fn test_web_port_protection_tcp_only_and_lan_false_safety() {
         .generate_ruleset();
     assert!(wan_rules.contains("tcp dport { 1053, 7890, 7893 } reject"));
     assert!(!wan_rules.contains("5800"));
+}
+
+#[test]
+fn test_ipv6_passthrough_preserves_legacy_ruleset_and_omits_ipv6_sets_and_block_chains() {
+    let assets = ResolvedNetworkAssets {
+        cnip_ipv6: vec!["2408:800::/32".to_string()],
+        hints: RuntimeNetworkHints {
+            fakeip_ipv6: vec!["fc00::/18".to_string()],
+            ..RuntimeNetworkHints::default()
+        },
+        ..ResolvedNetworkAssets::default()
+    };
+    let rules = NftablesManager::new(&NetworkSettings::default())
+        .with_assets(&assets)
+        .generate_ruleset();
+
+    assert_eq!(rules.matches("meta nfproto ipv6 return").count(), 3);
+    assert!(!rules.contains("set reserved_ipv6"));
+    assert!(!rules.contains("set fakeip_ipv6"));
+    assert!(!rules.contains("set cnip_ipv6"));
+    assert!(!rules.contains("chain ipv6_block_forward"));
+    assert!(!rules.contains("chain ipv6_block_output"));
+    assert!(!rules.contains("tproxy ip6 to"));
+}
+
+#[test]
+fn test_ipv6_tproxy_emits_sets_fakeip_priority_lan_cnip_docker_and_mark_out() {
+    let settings = NetworkSettings {
+        ipv6: Ipv6Policy::Tproxy,
+        lan: true,
+        local: true,
+        docker: true,
+        tcp: true,
+        udp: true,
+        bypass_cn: true,
+        docker_ipv6_cidrs: vec!["fd00:d0c::/64".to_string()],
+        ..NetworkSettings::default()
+    };
+    let assets = ResolvedNetworkAssets {
+        cnip: vec!["1.1.8.0/24".to_string()],
+        cnip_ipv6: vec!["2408:800::/32".to_string()],
+        hints: RuntimeNetworkHints {
+            fakeip_ipv4: vec!["198.18.0.0/16".to_string()],
+            fakeip_ipv6: vec!["fc00::/18".to_string()],
+            clash_api_port: None,
+        },
+        ..ResolvedNetworkAssets::default()
+    };
+    let rules = NftablesManager::new(&settings)
+        .with_assets(&assets)
+        .generate_ruleset();
+
+    assert!(!rules.contains("meta nfproto ipv6 return"));
+    assert!(rules.contains("set reserved_ipv6"));
+    for reserved in [
+        "::/128",
+        "::1/128",
+        "::ffff:0:0/96",
+        "64:ff9b::/96",
+        "100::/64",
+        "2001:db8::/32",
+        "fc00::/7",
+        "fe80::/10",
+        "ff00::/8",
+    ] {
+        assert!(rules.contains(reserved), "missing {reserved} in ruleset");
+    }
+    assert!(rules.contains("set docker_ipv6"));
+    assert!(rules.contains("fd00:d0c::/64"));
+    assert!(rules.contains("set fakeip_ipv6"));
+    assert!(rules.contains("fc00::/18"));
+    assert!(rules.contains("set cnip_ipv6"));
+    assert!(rules.contains("2408:800::/32"));
+
+    // Prerouting IPv6 capture ordering: :53 -> @fakeip_ipv6 -> @reserved_ipv6 -> @lan_ipv6 -> @cnip_ipv6 -> tproxy ip6
+    let cap_v6 = rules
+        .split("chain tproxy_prerouting_capture_ipv6")
+        .nth(1)
+        .unwrap()
+        .split("\n    }")
+        .next()
+        .unwrap();
+    let dns_pos = cap_v6.find("th dport 53 return").unwrap();
+    let fake_pos = cap_v6
+        .find("ip6 daddr @fakeip_ipv6 meta l4proto { tcp, udp } tproxy ip6 to :7893 meta mark set 424081 accept")
+        .unwrap();
+    let res_pos = cap_v6.find("ip6 daddr @reserved_ipv6 return").unwrap();
+    let lan_pos = cap_v6.find("ip6 daddr @lan_ipv6 return").unwrap();
+    let cn_pos = cap_v6.find("ip6 daddr @cnip_ipv6 return").unwrap();
+    let tail_pos = cap_v6
+        .find("meta l4proto { tcp, udp } th dport @proxy_ports tproxy ip6 to :7893 meta mark set 424081 accept")
+        .unwrap();
+    assert!(
+        dns_pos < fake_pos
+            && fake_pos < res_pos
+            && res_pos < lan_pos
+            && lan_pos < cn_pos
+            && cn_pos < tail_pos
+    );
+
+    // Prerouting source dispatch uses docker_ipv6 and lan_ipv6
+    let pre = rules
+        .split("chain tproxy_prerouting {")
+        .nth(1)
+        .unwrap()
+        .split("\n    }")
+        .next()
+        .unwrap();
+    assert!(pre.contains("ip6 saddr @docker_ipv6 goto tproxy_prerouting_capture_ipv6"));
+    assert!(pre.contains("ip6 saddr @lan_ipv6 goto tproxy_prerouting_capture_ipv6"));
+
+    // Output IPv6 ordering: @fakeip_ipv6 before @reserved_ipv6, @lan_ipv6, @cnip_ipv6
+    let out = rules
+        .split("chain tproxy_output {")
+        .nth(1)
+        .unwrap()
+        .split("\n    }")
+        .next()
+        .unwrap();
+    let out_fake = out
+        .find("ip6 daddr @fakeip_ipv6 meta l4proto { tcp, udp } meta mark set 424081 accept")
+        .unwrap();
+    let out_res = out.find("ip6 daddr @reserved_ipv6 return").unwrap();
+    let out_lan = out.find("ip6 daddr @lan_ipv6 return").unwrap();
+    let out_cn = out.find("ip6 daddr @cnip_ipv6 return").unwrap();
+    assert!(out_fake < out_res && out_res < out_lan && out_lan < out_cn);
+
+    // tproxy_mark_out separates IPv4 and IPv6 tproxy verbs
+    let mark_out = rules
+        .split("chain tproxy_mark_out {")
+        .nth(1)
+        .unwrap()
+        .split("\n    }")
+        .next()
+        .unwrap();
+    assert!(mark_out.contains(
+        "meta nfproto ipv4 meta mark 424081 meta l4proto { tcp, udp } tproxy ip to :7893 accept"
+    ));
+    assert!(mark_out.contains(
+        "meta nfproto ipv6 meta mark 424081 meta l4proto { tcp, udp } tproxy ip6 to :7893 accept"
+    ));
+
+    // input_protect also allows docker_ipv6
+    let input = rules.split("chain input_protect").nth(1).unwrap();
+    assert!(input.contains("ip6 saddr @docker_ipv6 accept"));
+
+    // When both docker_cidrs and docker_ipv6_cidrs are empty, docker0 is used for IPv6 too
+    let docker0_settings = NetworkSettings {
+        ipv6: Ipv6Policy::Tproxy,
+        docker: true,
+        lan: false,
+        ..NetworkSettings::default()
+    };
+    let docker0_rules = NftablesManager::new(&docker0_settings).generate_ruleset();
+    assert!(
+        docker0_rules
+            .contains(r#"meta nfproto ipv6 iifname "docker0" goto tproxy_prerouting_capture_ipv6"#)
+    );
+    assert!(docker0_rules.contains("set lan_ipv6"));
+
+    // When docker_cidrs is non-empty and docker_ipv6_cidrs is empty, docker0 is NOT used for IPv6
+    let docker_v4_only = NetworkSettings {
+        ipv6: Ipv6Policy::Tproxy,
+        docker: true,
+        lan: false,
+        docker_cidrs: vec!["172.17.0.0/16".to_string()],
+        ..NetworkSettings::default()
+    };
+    let docker_v4_only_rules = NftablesManager::new(&docker_v4_only).generate_ruleset();
+    assert!(!docker_v4_only_rules.contains("docker0"));
+    assert!(!docker_v4_only_rules.contains("tproxy_prerouting_capture_ipv6"));
+}
+
+#[test]
+fn test_ipv6_block_emits_forward_and_output_reject_chains_without_ipv6_tproxy() {
+    let settings = NetworkSettings {
+        ipv6: Ipv6Policy::Block,
+        lan: true,
+        local: true,
+        docker: true,
+        tcp: true,
+        udp: false, // Even when udp=false and common ports, block rejects ALL TCP/UDP ports
+        ports: PortsFilter::Common,
+        bypass_cn: true,
+        bypass_marks: vec![MarkMatch {
+            value: 0x80000,
+            mask: Some(0xff0000),
+        }],
+        ..NetworkSettings::default()
+    };
+    let assets = ResolvedNetworkAssets {
+        cnip_ipv6: vec!["2408:800::/32".to_string()],
+        hints: RuntimeNetworkHints {
+            fakeip_ipv6: vec!["fc00::/18".to_string()],
+            ..RuntimeNetworkHints::default()
+        },
+        ..ResolvedNetworkAssets::default()
+    };
+    let rules = NftablesManager::new(&settings)
+        .with_assets(&assets)
+        .generate_ruleset();
+
+    // tproxy chains still skip IPv6
+    assert_eq!(rules.matches("meta nfproto ipv6 return").count(), 3);
+    assert!(!rules.contains("tproxy ip6 to"));
+
+    // Forward block chain + helper
+    let fwd = rules
+        .split("chain ipv6_block_forward {")
+        .nth(1)
+        .unwrap()
+        .split("\n    }")
+        .next()
+        .unwrap();
+    assert!(fwd.contains("type filter hook forward priority filter; policy accept;"));
+    assert!(fwd.contains("meta nfproto != ipv6 return"));
+    assert!(fwd.contains("meta mark 424080 return"));
+    assert!(fwd.contains("meta mark 424081 return"));
+    assert!(fwd.contains("meta l4proto ipv6-icmp return"));
+    assert!(fwd.contains("meta l4proto { tcp, udp } th dport 53 return"));
+    assert!(fwd.contains(r#"iifname "docker0" goto ipv6_block_forward_filter"#));
+    assert!(fwd.contains("ip6 saddr @lan_ipv6 goto ipv6_block_forward_filter"));
+
+    let fwd_filter = rules
+        .split("chain ipv6_block_forward_filter {")
+        .nth(1)
+        .unwrap()
+        .split("\n    }")
+        .next()
+        .unwrap();
+    let f_fake = fwd_filter
+        .find("ip6 daddr @fakeip_ipv6 meta l4proto { tcp, udp } reject")
+        .unwrap();
+    let f_res = fwd_filter.find("ip6 daddr @reserved_ipv6 return").unwrap();
+    let f_lan = fwd_filter.find("ip6 daddr @lan_ipv6 return").unwrap();
+    let f_cn = fwd_filter.find("ip6 daddr @cnip_ipv6 return").unwrap();
+    let f_rej = fwd_filter
+        .rfind("meta l4proto { tcp, udp } reject")
+        .unwrap();
+    assert!(f_fake < f_res && f_res < f_lan && f_lan < f_cn && f_cn < f_rej);
+
+    // Output block chain
+    let out = rules
+        .split("chain ipv6_block_output {")
+        .nth(1)
+        .unwrap()
+        .split("\n    }")
+        .next()
+        .unwrap();
+    assert!(out.contains("type filter hook output priority filter; policy accept;"));
+    assert!(out.contains("meta nfproto != ipv6 return"));
+    assert!(out.contains("meta mark 424080 return"));
+    assert!(out.contains("meta mark 424081 return"));
+    assert!(out.contains("meta mark & 0xff0000 == 0x80000 return"));
+    assert!(out.contains("meta l4proto ipv6-icmp return"));
+    assert!(out.contains("meta l4proto { tcp, udp } th dport 53 return"));
+    let o_fake = out
+        .find("ip6 daddr @fakeip_ipv6 meta l4proto { tcp, udp } reject")
+        .unwrap();
+    let o_res = out.find("ip6 daddr @reserved_ipv6 return").unwrap();
+    let o_lan = out.find("ip6 daddr @lan_ipv6 return").unwrap();
+    let o_cn = out.find("ip6 daddr @cnip_ipv6 return").unwrap();
+    let o_rej = out.rfind("meta l4proto { tcp, udp } reject").unwrap();
+    assert!(o_fake < o_res && o_res < o_lan && o_lan < o_cn && o_cn < o_rej);
+
+    // When local=false, ipv6_block_output is omitted
+    let no_local = NetworkSettings {
+        ipv6: Ipv6Policy::Block,
+        local: false,
+        ..NetworkSettings::default()
+    };
+    let no_local_rules = NftablesManager::new(&no_local).generate_ruleset();
+    assert!(!no_local_rules.contains("chain ipv6_block_output"));
+    assert!(no_local_rules.contains("chain ipv6_block_forward"));
 }

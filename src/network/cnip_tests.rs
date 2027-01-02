@@ -311,7 +311,7 @@ async fn test_multi_source_failover_timeout_and_no_builtin_fallback_for_custom_u
         |_| Ok(()),
     )
     .await;
-    assert_eq!(report.status, RefreshStatus::Applied);
+    assert_eq!(report.status, RefreshStatus::Applied, "{report:?}");
     assert_eq!(
         report.active_source_url.as_deref(),
         Some(custom[2].as_str())
@@ -337,7 +337,7 @@ async fn test_multi_source_failover_timeout_and_no_builtin_fallback_for_custom_u
         |_| Ok(()),
     )
     .await;
-    assert_eq!(report_big.status, RefreshStatus::Applied);
+    assert_eq!(report_big.status, RefreshStatus::Applied, "{report_big:?}");
     assert_eq!(
         report_big.active_source_url.as_deref(),
         Some(custom[1].as_str())
@@ -382,7 +382,7 @@ async fn test_conditional_fetch_drift_protection_force_and_zero_disk_writes() {
         ),
     )]));
     let r1 = update_cn_ip(&dir, &urls, false, &f1).await.unwrap();
-    assert_eq!(r1.status, RefreshStatus::Applied);
+    assert_eq!(r1.status, RefreshStatus::Applied, "{r1:?}");
     assert_eq!(r1.cidr_count, 1);
     assert_eq!(
         fs::read_to_string(cn_ip_path(&dir)).unwrap(),
@@ -403,7 +403,7 @@ async fn test_conditional_fetch_drift_protection_force_and_zero_disk_writes() {
         Ok(())
     })
     .await;
-    assert_eq!(r2.status, RefreshStatus::NotModified);
+    assert_eq!(r2.status, RefreshStatus::NotModified, "{r2:?}");
     assert!(!nft_called);
     assert_eq!(f2.calls()[0].1, meta1.validators);
     assert_eq!(fs::metadata(cn_ip_path(&dir)).unwrap().ino(), txt_ino);
@@ -422,7 +422,7 @@ async fn test_conditional_fetch_drift_protection_force_and_zero_disk_writes() {
         Ok(())
     })
     .await;
-    assert_eq!(r3.status, RefreshStatus::Unchanged);
+    assert_eq!(r3.status, RefreshStatus::Unchanged, "{r3:?}");
     assert!(!nft_called);
     assert_eq!(f3.calls()[0].1, meta1.validators);
     assert_eq!(f3.calls()[1].1, FetchCondition::default());
@@ -451,7 +451,7 @@ async fn test_conditional_fetch_drift_protection_force_and_zero_disk_writes() {
         },
     )
     .await;
-    assert_eq!(r4.status, RefreshStatus::Unchanged);
+    assert_eq!(r4.status, RefreshStatus::Unchanged, "{r4:?}");
     assert!(!nft_called);
     assert_eq!(f4.calls()[0].1, FetchCondition::default());
     assert_eq!(fs::metadata(cn_ip_path(&dir)).unwrap().ino(), txt_ino);
@@ -474,7 +474,7 @@ async fn test_conditional_fetch_drift_protection_force_and_zero_disk_writes() {
         |_| Ok(()),
     )
     .await;
-    assert_eq!(r5.status, RefreshStatus::Applied);
+    assert_eq!(r5.status, RefreshStatus::Applied, "{r5:?}");
     assert_eq!(f5.calls()[0].1, FetchCondition::default());
     assert_ne!(
         fs::metadata(cn_ip_meta_path(&dir)).unwrap().ino(),
@@ -495,7 +495,7 @@ async fn test_conditional_fetch_drift_protection_force_and_zero_disk_writes() {
         Err(CantoError::Network("nft boom".to_string()))
     })
     .await;
-    assert_eq!(r6.status, RefreshStatus::Failed);
+    assert_eq!(r6.status, RefreshStatus::Failed, "{r6:?}");
     assert!(r6.message.contains("nft boom"), "{}", r6.message);
     assert!(r6.active_source_url.is_none());
     assert_eq!(f6.calls().len(), 1);
@@ -551,7 +551,7 @@ async fn test_review_edge_cases_startup_fallback_note_force_304_and_meta_sync() 
         |_| Err(CantoError::Network("nft failed".to_string())),
     )
     .await;
-    assert_eq!(nft_err.status, RefreshStatus::Failed);
+    assert_eq!(nft_err.status, RefreshStatus::Failed, "{nft_err:?}");
     assert!(nft_err.active_source_url.is_none());
     assert!(
         nft_err.message.contains("m1.example"),
@@ -579,7 +579,11 @@ async fn test_review_edge_cases_startup_fallback_note_force_304_and_meta_sync() 
         |_| Ok(()),
     )
     .await;
-    assert_eq!(force_304_res.status, RefreshStatus::Failed);
+    assert_eq!(
+        force_304_res.status,
+        RefreshStatus::Failed,
+        "{force_304_res:?}"
+    );
     assert_eq!(
         read_cn_ip_meta(&cn_ip_meta_path(&dir_boot)).unwrap(),
         meta_before
@@ -603,7 +607,11 @@ async fn test_review_edge_cases_startup_fallback_note_force_304_and_meta_sync() 
         |_| Ok(()),
     )
     .await;
-    assert_eq!(r_unchanged.status, RefreshStatus::Unchanged);
+    assert_eq!(
+        r_unchanged.status,
+        RefreshStatus::Unchanged,
+        "{r_unchanged:?}"
+    );
     assert!(
         !cn_ip_meta_path(&dir_sync).exists(),
         "cn_ip.meta.json must not point at [1.1.8.0/24] while disk still holds [8.8.8.0/24]"
@@ -633,7 +641,7 @@ async fn test_unexpected_304_without_local_file_fails_over_to_next_candidate() {
     ]));
 
     let report = update_cn_ip(&dir, &urls, false, &fetcher).await.unwrap();
-    assert_eq!(report.status, RefreshStatus::Applied);
+    assert_eq!(report.status, RefreshStatus::Applied, "{report:?}");
     assert_eq!(report.cidr_count, 1);
     assert_eq!(report.active_source_url.as_deref(), Some(urls[1].as_str()));
     assert!(report.message.contains("304"), "{}", report.message);
@@ -690,7 +698,7 @@ async fn test_disk_write_failure_offline_errors_and_online_reports_applied_witho
     )
     .await;
     assert!(nft_updated);
-    assert_eq!(online.status, RefreshStatus::Applied);
+    assert_eq!(online.status, RefreshStatus::Applied, "{online:?}");
     assert!(online.updated_nft);
     assert_eq!(online.cidr_count, 1);
     assert_eq!(online.applied_cidrs, Some(vec!["1.1.8.0/23".to_string()]));

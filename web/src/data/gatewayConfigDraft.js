@@ -31,6 +31,7 @@ export function createDefaultGatewayDraft() {
     },
     network: {
       enabled: false,
+      ipv6: 'passthrough',
       bypassCn: true,
       tproxyPort: 7893,
       dnsPort: 1053,
@@ -40,9 +41,11 @@ export function createDefaultGatewayDraft() {
       lanCidrsText: '',
       lanIpv6CidrsText: '',
       dockerCidrsText: '',
+      dockerIpv6CidrsText: '',
       bypassMarksText: '',
       dnsBypassGidsText: '',
       cnIpUrlsText: '',
+      cnIpv6UrlsText: '',
       cnIpRefreshIntervalSecs: 604800,
       rulePriority: 1000,
       lan: true,
@@ -153,6 +156,12 @@ function parseGidList(text) {
   return { gids, error: '' };
 }
 
+const VALID_IPV6_POLICIES = new Set(['passthrough', 'tproxy', 'block']);
+
+function isValidIpv6Policy(value) {
+  return VALID_IPV6_POLICIES.has(value);
+}
+
 export function configToDraft(apiConfig) {
   const base = createDefaultGatewayDraft();
   if (!apiConfig || typeof apiConfig !== 'object') return base;
@@ -196,6 +205,7 @@ export function configToDraft(apiConfig) {
     },
     network: {
       enabled: Boolean(net.enabled),
+      ipv6: isValidIpv6Policy(net.ipv6) ? net.ipv6 : base.network.ipv6,
       bypassCn: net.bypassCn ?? base.network.bypassCn,
       tproxyPort: Number(net.tproxyPort ?? base.network.tproxyPort),
       dnsPort: Number(net.dnsPort ?? base.network.dnsPort),
@@ -208,9 +218,11 @@ export function configToDraft(apiConfig) {
       lanCidrsText: Array.isArray(net.lanCidrs) ? net.lanCidrs.join('\n') : '',
       lanIpv6CidrsText: Array.isArray(net.lanIpv6Cidrs) ? net.lanIpv6Cidrs.join('\n') : '',
       dockerCidrsText: Array.isArray(net.dockerCidrs) ? net.dockerCidrs.join('\n') : '',
+      dockerIpv6CidrsText: Array.isArray(net.dockerIpv6Cidrs) ? net.dockerIpv6Cidrs.join('\n') : '',
       bypassMarksText: Array.isArray(net.bypassMarks) ? net.bypassMarks.join('\n') : '',
       dnsBypassGidsText: Array.isArray(net.dnsBypassGids) ? net.dnsBypassGids.join(', ') : '',
       cnIpUrlsText: Array.isArray(net.cnIpUrls) ? net.cnIpUrls.join('\n') : '',
+      cnIpv6UrlsText: Array.isArray(net.cnIpv6Urls) ? net.cnIpv6Urls.join('\n') : '',
       cnIpRefreshIntervalSecs: Number(
         net.cnIpRefreshIntervalSecs ?? base.network.cnIpRefreshIntervalSecs,
       ),
@@ -268,6 +280,7 @@ export function draftToApiConfig(draft) {
 
   const network = {
     enabled: Boolean(net.enabled),
+    ipv6: isValidIpv6Policy(net.ipv6) ? net.ipv6 : 'passthrough',
     bypassCn: Boolean(net.bypassCn),
     tproxyPort: Number(net.tproxyPort),
     dnsPort: Number(net.dnsPort),
@@ -277,9 +290,11 @@ export function draftToApiConfig(draft) {
     lanCidrs: splitLines(net.lanCidrsText),
     lanIpv6Cidrs: splitLines(net.lanIpv6CidrsText),
     dockerCidrs: splitLines(net.dockerCidrsText),
+    dockerIpv6Cidrs: splitLines(net.dockerIpv6CidrsText),
     bypassMarks: splitLines(net.bypassMarksText),
     dnsBypassGids: gids,
     cnIpUrls: splitLines(net.cnIpUrlsText),
+    cnIpv6Urls: splitLines(net.cnIpv6UrlsText),
     cnIpRefreshIntervalSecs: Math.max(0, Number(net.cnIpRefreshIntervalSecs) || 0),
     rulePriority: Number(net.rulePriority),
     lan: Boolean(net.lan),
@@ -500,6 +515,10 @@ export function validateGatewayDraft(draft, { requireSource = false } = {}) {
     if (parsed.error) errors.customPorts = parsed.error;
   }
 
+  if (net.ipv6 !== undefined && !isValidIpv6Policy(net.ipv6)) {
+    errors.ipv6 = 'IPv6 策略必须为 passthrough、tproxy 或 block';
+  }
+
   for (const cidr of splitLines(net.lanCidrsText)) {
     if (!isIpv4Cidr(cidr)) {
       errors.lanCidrs = `无效 IPv4 CIDR: ${cidr}`;
@@ -518,6 +537,12 @@ export function validateGatewayDraft(draft, { requireSource = false } = {}) {
       break;
     }
   }
+  for (const cidr of splitLines(net.dockerIpv6CidrsText)) {
+    if (!isIpv6Cidr(cidr)) {
+      errors.dockerIpv6Cidrs = `无效 Docker IPv6 CIDR: ${cidr}`;
+      break;
+    }
+  }
   for (const mark of splitLines(net.bypassMarksText)) {
     const err = validateMarkMatchEntry(mark);
     if (err) {
@@ -532,6 +557,13 @@ export function validateGatewayDraft(draft, { requireSource = false } = {}) {
     const err = validateHttpUrl(url, { allowQuery: true });
     if (err) {
       errors.cnIpUrls = `大陆 IP 列表 URL 无效（${url}）：${err}`;
+      break;
+    }
+  }
+  for (const url of splitLines(net.cnIpv6UrlsText)) {
+    const err = validateHttpUrl(url, { allowQuery: true });
+    if (err) {
+      errors.cnIpv6Urls = `大陆 IPv6 列表 URL 无效（${url}）：${err}`;
       break;
     }
   }
@@ -620,14 +652,21 @@ export function classifyGatewayConfigChange(saved, draft) {
     '劫持端口范围变更（将原子更新 nftables）',
   );
   pushNetwork(
+    prev.network.ipv6 !== next.network.ipv6,
+    'IPv6 策略变更（将原子更新 nftables 与 IPv6 策略路由）',
+  );
+  pushNetwork(
     prev.network.bypassCn !== next.network.bypassCn ||
-      JSON.stringify(prev.network.cnIpUrls) !== JSON.stringify(next.network.cnIpUrls),
+      JSON.stringify(prev.network.cnIpUrls) !== JSON.stringify(next.network.cnIpUrls) ||
+      JSON.stringify(prev.network.cnIpv6Urls) !== JSON.stringify(next.network.cnIpv6Urls),
     '大陆 IP 绕过参数变更（将原子更新 nftables）',
   );
   pushNetwork(
     JSON.stringify(prev.network.lanCidrs) !== JSON.stringify(next.network.lanCidrs) ||
       JSON.stringify(prev.network.lanIpv6Cidrs) !== JSON.stringify(next.network.lanIpv6Cidrs) ||
       JSON.stringify(prev.network.dockerCidrs) !== JSON.stringify(next.network.dockerCidrs) ||
+      JSON.stringify(prev.network.dockerIpv6Cidrs) !==
+        JSON.stringify(next.network.dockerIpv6Cidrs) ||
       JSON.stringify(prev.network.bypassMarks) !== JSON.stringify(next.network.bypassMarks) ||
       JSON.stringify(prev.network.dnsBypassGids) !== JSON.stringify(next.network.dnsBypassGids),
     '网络 CIDR / 绕过规则变更（将原子更新 nftables）',
@@ -670,6 +709,7 @@ export const ADVANCED_GATEWAY_FIELD_IDS = {
   lanCidrs: 'gw-lan-cidrs',
   lanIpv6Cidrs: 'gw-lan-ipv6-cidrs',
   dockerCidrs: 'gw-docker-cidrs',
+  dockerIpv6Cidrs: 'gw-docker-ipv6-cidrs',
   fwmark: 'gw-fwmark',
   routingMark: 'gw-routing-mark',
   rulePriority: 'gw-rule-priority',

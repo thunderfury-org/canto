@@ -235,6 +235,12 @@ pub struct CnIpRefreshTriggerResponse {
     pub cidr_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6_cidr_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6_active_source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6_status: Option<RefreshStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -371,6 +377,22 @@ pub struct SingBoxObservabilitySnapshot {
     pub last_reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CnIpv6ObservabilitySnapshot {
+    pub enabled: bool,
+    pub cidr_count: usize,
+    pub configured_sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_outcome: Option<RefreshStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_applied_at: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CnIpObservabilitySnapshot {
     pub enabled: bool,
@@ -396,6 +418,8 @@ pub struct CnIpObservabilitySnapshot {
     pub schedule_mode: ScheduleMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_refresh_at: Option<String>,
+    #[serde(default)]
+    pub ipv6: CnIpv6ObservabilitySnapshot,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

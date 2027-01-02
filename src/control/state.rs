@@ -9,6 +9,7 @@ use crate::config::{
     ConfigValidator, GatewayConfig, RefreshStatus, RuntimeConfigEngine, RuntimeNetworkHints,
     SourceFetcher, SourceLocator, StartupLoadSource,
 };
+use crate::control::cnip::{CnIpv6RefreshOutcomeRecord, InitialCnIpv6StatusConfig};
 use crate::control::lifecycle::LifecycleOpGuard;
 use crate::control::logs::{LogRingBuffer, LogSource};
 use crate::control::protocol::{
@@ -23,7 +24,7 @@ use crate::control::singbox::{
     InitialSingBoxStatusConfig, PendingSingBoxSwitch, SingBoxInflightGuard,
 };
 use crate::error::{CantoError, Result};
-use crate::network::{matched_cn_ip_source_url, read_cn_ip_file, refresh_cn_ip};
+use crate::network::{matched_cn_ip_source_url, read_cn_ip_file};
 use crate::time::{format_unix_utc, now_unix_secs};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,13 +287,15 @@ pub struct InitialCnIpStatusConfig {
     pub downloaded_on_startup: bool,
     pub startup_note: Option<String>,
     pub interval: Option<Duration>,
+    pub ipv6: InitialCnIpv6StatusConfig,
 }
 
 impl InitialCnIpStatusConfig {
     pub fn disabled(configured_sources: Vec<String>, reason: impl Into<String>) -> Self {
+        let reason_str = reason.into();
         Self {
             enabled: false,
-            disabled_reason: Some(reason.into()),
+            disabled_reason: Some(reason_str.clone()),
             configured_sources,
             active_source_url: None,
             cidr_count: 0,
@@ -300,17 +303,26 @@ impl InitialCnIpStatusConfig {
             downloaded_on_startup: false,
             startup_note: None,
             interval: None,
+            ipv6: InitialCnIpv6StatusConfig::disabled(Vec::new(), reason_str),
         }
+    }
+
+    pub fn with_ipv6_sources(mut self, configured_sources: Vec<String>) -> Self {
+        self.ipv6.configured_sources = configured_sources;
+        self
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct CnIpRefreshOutcomeRecord {
     pub status: RefreshStatus,
+    /// IPv4-specific refresh outcome (equal to `status` in IPv4-only mode; distinct during dual-stack partial failures).
+    pub ipv4_status: RefreshStatus,
     pub reason: String,
     pub cidr_count: usize,
     pub active_source_url: Option<String>,
     pub update_active_source: bool,
+    pub ipv6: Option<CnIpv6RefreshOutcomeRecord>,
 }
 
 /// Shared in-process control handle used by the supervisor, UDS server, and future
@@ -371,6 +383,7 @@ impl GatewayControlHandle {
                 consecutive_failures: sched.consecutive_failures(),
                 schedule_mode: sched.mode(),
                 next_refresh_at: sched.next_refresh_rfc3339(),
+                ipv6: cfg.cn_ip.ipv6.into_snapshot(),
             };
             (sched, None, snap)
         } else {
@@ -396,6 +409,7 @@ impl GatewayControlHandle {
                 consecutive_failures: 0,
                 schedule_mode: sched.mode(),
                 next_refresh_at: None,
+                ipv6: cfg.cn_ip.ipv6.into_snapshot(),
             };
             (sched, Some(reason), snap)
         };
@@ -617,13 +631,28 @@ impl GatewayControlHandle {
         cn.last_reason = Some(record.reason.clone());
         if record.status.is_success() {
             cn.last_success_at = Some(timestamp.clone());
+        }
+        if record.ipv4_status.is_success() {
             cn.cidr_count = record.cidr_count;
             if record.update_active_source {
                 cn.active_source_url = record.active_source_url.clone();
             }
         }
-        if record.status == RefreshStatus::Applied {
-            cn.last_applied_at = Some(timestamp);
+        if record.ipv4_status == RefreshStatus::Applied {
+            cn.last_applied_at = Some(timestamp.clone());
+        }
+        if let Some(ref v6) = record.ipv6 {
+            cn.ipv6.last_outcome = Some(v6.status);
+            cn.ipv6.last_reason = Some(v6.reason.clone());
+            if v6.status.is_success() {
+                cn.ipv6.cidr_count = v6.cidr_count;
+                if v6.update_active_source {
+                    cn.ipv6.active_source_url = v6.active_source_url.clone();
+                }
+            }
+            if v6.status == RefreshStatus::Applied {
+                cn.ipv6.last_applied_at = Some(timestamp);
+            }
         }
         cn.consecutive_failures = consecutive_failures;
         cn.schedule_mode = schedule_mode;
@@ -800,35 +829,26 @@ pub async fn execute_cn_ip_refresh<F, H>(
     F: SourceFetcher,
     H: FnOnce(&[String]) -> Result<()>,
 {
-    let report = refresh_cn_ip(
-        work_dir,
-        configured_urls,
-        current_cidrs,
+    crate::control::cnip::execute_cn_ip_dual_refresh(
+        trigger,
         force,
+        guard,
+        crate::control::cnip::DualCnIpRefreshRequest {
+            work_dir,
+            configured_v4_urls: configured_urls,
+            current_v4_cidrs: current_cidrs,
+            cn_ipv6_enabled: false,
+            configured_v6_urls: &[],
+            current_v6_cidrs: &[],
+        },
         fetcher,
-        on_before_commit,
+        control_handle,
+        |next_v4, _| match next_v4 {
+            Some(cidrs) => on_before_commit(cidrs),
+            None => Ok(()),
+        },
     )
     .await;
-    if report.status.is_success() {
-        tracing::info!("{}", report.message);
-    } else {
-        tracing::warn!("{}", report.message);
-    }
-    let record = CnIpRefreshOutcomeRecord {
-        status: report.status,
-        reason: report.message.clone(),
-        cidr_count: report.cidr_count,
-        active_source_url: report.active_source_url.clone(),
-        update_active_source: report.status.is_success(),
-    };
-    control_handle.record_cn_ip_outcome(trigger, &record, Instant::now(), now_unix_secs());
-    guard.complete(Ok(CnIpRefreshTriggerResponse {
-        status: report.status,
-        message: report.message,
-        updated_nft: report.updated_nft,
-        cidr_count: report.cidr_count,
-        active_source_url: report.active_source_url,
-    }));
 }
 
 /// Reloads `work_dir/cn_ip.txt` on `SIGHUP` without issuing network requests,
@@ -848,26 +868,32 @@ pub fn execute_cn_ip_sighup_reload<H>(
             match on_apply(cidrs) {
                 Ok(true) => CnIpRefreshOutcomeRecord {
                     status: RefreshStatus::Applied,
+                    ipv4_status: RefreshStatus::Applied,
                     reason: format!("Reloaded {next_count} CN CIDRs from cn_ip.txt on SIGHUP"),
                     cidr_count: next_count,
                     active_source_url,
                     update_active_source: true,
+                    ipv6: None,
                 },
                 Ok(false) => CnIpRefreshOutcomeRecord {
                     status: RefreshStatus::Unchanged,
+                    ipv4_status: RefreshStatus::Unchanged,
                     reason: format!("cn_ip.txt unchanged ({next_count} CIDRs) on SIGHUP"),
                     cidr_count: next_count,
                     active_source_url: None,
                     update_active_source: false,
+                    ipv6: None,
                 },
                 Err(e) => {
                     tracing::warn!("Failed to refresh nftables from cn_ip.txt on SIGHUP: {e}");
                     CnIpRefreshOutcomeRecord {
                         status: RefreshStatus::Failed,
+                        ipv4_status: RefreshStatus::Failed,
                         reason: format!("Failed to apply cn_ip.txt on SIGHUP: {e}"),
                         cidr_count: current_count,
                         active_source_url: None,
                         update_active_source: false,
+                        ipv6: None,
                     }
                 }
             }
@@ -876,23 +902,27 @@ pub fn execute_cn_ip_sighup_reload<H>(
             tracing::warn!("SIGHUP received, but cn_ip.txt is missing; keeping current @cnip");
             CnIpRefreshOutcomeRecord {
                 status: RefreshStatus::Failed,
+                ipv4_status: RefreshStatus::Failed,
                 reason: "SIGHUP received, but cn_ip.txt is missing; keeping current @cnip"
                     .to_string(),
                 cidr_count: current_count,
                 active_source_url: None,
                 update_active_source: false,
+                ipv6: None,
             }
         }
         Err(e) => {
             tracing::warn!("Failed to read cn_ip.txt on SIGHUP: {e}; keeping current @cnip");
             CnIpRefreshOutcomeRecord {
                 status: RefreshStatus::Failed,
+                ipv4_status: RefreshStatus::Failed,
                 reason: format!(
                     "SIGHUP received, but cn_ip.txt is invalid: {e}; keeping current @cnip"
                 ),
                 cidr_count: current_count,
                 active_source_url: None,
                 update_active_source: false,
+                ipv6: None,
             }
         }
     };

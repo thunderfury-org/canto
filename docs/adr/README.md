@@ -22,6 +22,7 @@
 - [0030](0030-gateway-console-and-managed-config.md)：网关控制台、引导配置与网关配置彻底分离、四态生命周期、私网首次设密与安全边界（Epic `#90`：`#94`–`#97`）
 - [0031](0031-gateway-auto-recovery-and-startup-delay.md)：网关控制台模式自动退避恢复、冷启动延迟与运行态观测契约（`#101`）
 - [0032](0032-dynamic-network-topology-netlink-refresh.md)：动态网络拓扑与 IPv6 PD 前缀变更时的 Netlink 监听与自检刷新契约（`#102`）
+- [0033](0033-ipv6-policy-tproxy-and-leak-prevention.md)：三态 IPv6 策略（直通 / `tproxy` 捕获 / `block` 防泄漏）、`cn_ipv6.txt` 治理与 IPv6 转发诊断契约（`#104`）
 
 ## Web Studio 架构、持久化与编译契约
 

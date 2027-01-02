@@ -66,6 +66,7 @@
       'source',
       'binary',
       'clashApiListen',
+      'ipv6',
       'mixedPort',
       'tproxyPort',
       'dnsPort',
@@ -76,6 +77,7 @@
       'lanCidrs',
       'lanIpv6Cidrs',
       'dockerCidrs',
+      'dockerIpv6Cidrs',
       'bypassMarks',
       'dnsBypassGids',
     ];
@@ -202,6 +204,11 @@
                 ? testResult.fakeipIpv4.join(', ')
                 : '未探测到'}
             </span>
+            {#if testResult.fakeipIpv6?.length}
+              <span class="rounded border border-emerald-200 bg-white px-1.5 py-0.5 font-mono">
+                FakeIPv6: {testResult.fakeipIpv6.join(', ')}
+              </span>
+            {/if}
             <span class="rounded border border-emerald-200 bg-white px-1.5 py-0.5 font-mono">
               clash_api: {testResult.clashApiPort ?? '未启用'}
             </span>

@@ -4,9 +4,10 @@ set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
-# Fail-fast syntax, line-budget, and formatting checks
-bash -n scripts/*.sh
+# Fail-fast syntax, line-budget, assertion, and formatting checks
+bash -n scripts/*.sh scripts/netns/*.sh
 ./scripts/check-file-lines.sh
+./scripts/check-test-assertions.sh
 cargo fmt --all -- --check
 
 # Rust lint & full test suite

@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import App from '../src/App.svelte';
 import GatewayDiagnosticsPanel from '../src/components/GatewayDiagnosticsPanel.svelte';
+import GatewayOpsCards from '../src/components/GatewayOpsCards.svelte';
 import GatewayLogsView from '../src/views/GatewayLogsView.svelte';
 import ToastContainer from '../src/components/ToastContainer.svelte';
+import { renderWithProviders } from './helpers.js';
 import { store } from '../src/data/store.svelte.js';
 import { gatewayStore } from '../src/data/gatewayStore.svelte.js';
 import { AUTH_CHECKING, AUTH_ENTERED } from '../src/data/studioAuth.js';
@@ -1125,5 +1127,75 @@ describe('GatewayDiagnosticsPanel network refresh', () => {
         calls.some((c) => c.url === '/api/gateway/refresh/network' && c.method === 'POST'),
       ).toBe(true);
     });
+  });
+
+  test('renders IPv6 policy chip, FakeIP IPv6, IPv6 forwarding warning, and CN IPv6 observability', async () => {
+    const status = makeGatewayStatus({
+      cnIp: {
+        enabled: true,
+        cidrCount: 5120,
+        configuredSources: ['https://example.com/cn.txt'],
+        activeSourceUrl: 'https://example.com/cn.txt',
+        refreshIntervalSecs: 86400,
+        inFlight: false,
+        lastOutcome: 'applied',
+        consecutiveFailures: 0,
+        scheduleMode: 'periodic',
+        ipv6: {
+          enabled: true,
+          cidrCount: 1800,
+          configuredSources: ['https://example.com/cn_ipv6.txt'],
+          activeSourceUrl: 'https://example.com/cn_ipv6.txt',
+          lastOutcome: 'applied',
+          lastAppliedAt: '2026-12-29T00:10:00Z',
+        },
+      },
+      diagnostics: {
+        nftAvailable: true,
+        ipAvailable: true,
+        ipv6ForwardingWarning: {
+          message: 'net.ipv6.conf.all.forwarding is 0 while IPv6 policy is active',
+          fixCommand: 'sysctl -w net.ipv6.conf.all.forwarding=1',
+        },
+        lanIpv4Cidrs: ['192.168.10.0/24'],
+        lanIpv6Cidrs: ['fe80::/10', 'fc00::/7'],
+        dnsBypassGids: [453],
+        fakeipIpv4: ['198.18.0.0/15'],
+        fakeipIpv6: ['fc00::/18'],
+        clashApiPort: 9090,
+        clashApiProtected: true,
+        webPortProtected: true,
+        captureIntent: {
+          enabled: true,
+          ipv6: 'block',
+          lan: true,
+          local: true,
+          docker: false,
+          tcp: true,
+          udp: false,
+          ports: 'common',
+          bypassCn: true,
+        },
+      },
+    });
+
+    render(GatewayDiagnosticsPanel, {
+      props: {
+        diagnostics: status.diagnostics,
+        network: status.network,
+        lifecycle: status.lifecycle,
+        clashApiUiUrl: '',
+      },
+    });
+    expect(await screen.findByText('IPv6: 防泄漏拦截')).toBeInTheDocument();
+    expect(screen.getByText('fc00::/18')).toBeInTheDocument();
+    expect(screen.getByText('IPv6 转发未开启')).toBeInTheDocument();
+    expect(screen.getByText('sysctl -w net.ipv6.conf.all.forwarding=1')).toBeInTheDocument();
+
+    cleanup();
+    renderWithProviders(GatewayOpsCards, { status });
+    expect(await screen.findByText('大陆 IPv6 列表')).toBeInTheDocument();
+    expect(screen.getByText('1,800')).toBeInTheDocument();
+    expect(screen.getByText('https://example.com/cn_ipv6.txt')).toBeInTheDocument();
   });
 });
