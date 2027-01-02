@@ -20,8 +20,8 @@ use crate::network::lan::{
 };
 use crate::network::nftables::{NftablesManager, ResolvedNetworkAssets};
 use crate::network::route::{
-    check_policy_routing, remove_policy_rules, setup_policy_routing, teardown_ipv6_policy_routing,
-    teardown_policy_routing,
+    check_policy_routing, remove_policy_rules, setup_ipv6_policy_routing, setup_policy_routing,
+    teardown_ipv6_policy_routing, teardown_policy_routing,
 };
 use crate::time::now_unix_secs;
 
@@ -417,12 +417,26 @@ impl NetworkGuard {
         let ipv6_tproxy_enabled = !old_ipv6_tproxy && next_ipv6_tproxy;
         let ipv6_tproxy_disabled = old_ipv6_tproxy && !next_ipv6_tproxy;
 
-        if fwmark_changed || priority_changed || ipv6_tproxy_enabled {
-            setup_policy_routing(
+        if fwmark_changed || priority_changed {
+            if let Err(err) = setup_policy_routing(
                 input.settings.fwmark,
                 input.settings.rule_priority,
                 next_ipv6_tproxy,
-            )?;
+            ) {
+                if !fwmark_changed {
+                    if ipv6_tproxy_enabled {
+                        teardown_ipv6_policy_routing(old_fwmark);
+                    }
+                    let _ = setup_policy_routing(old_fwmark, old_priority, old_ipv6_tproxy);
+                } else if ipv6_tproxy_enabled {
+                    teardown_ipv6_policy_routing(input.settings.fwmark);
+                }
+                return Err(err);
+            }
+        } else if ipv6_tproxy_enabled {
+            // Only install IPv6 table 167 routing so live IPv4 rules are never disturbed
+            // even if IPv6 setup fails on an IPv6-disabled host.
+            setup_ipv6_policy_routing(input.settings.fwmark, input.settings.rule_priority)?;
         }
 
         if let Err(err) = NftablesManager::new(&input.settings)
@@ -434,11 +448,13 @@ impl NetworkGuard {
                 if ipv6_tproxy_enabled {
                     teardown_ipv6_policy_routing(input.settings.fwmark);
                 }
-            } else if priority_changed || ipv6_tproxy_enabled {
+            } else if priority_changed {
                 if ipv6_tproxy_enabled {
-                    teardown_ipv6_policy_routing(input.settings.fwmark);
+                    teardown_ipv6_policy_routing(old_fwmark);
                 }
                 let _ = setup_policy_routing(old_fwmark, old_priority, old_ipv6_tproxy);
+            } else if ipv6_tproxy_enabled {
+                teardown_ipv6_policy_routing(old_fwmark);
             }
             return Err(err);
         }

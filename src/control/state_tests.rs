@@ -244,6 +244,7 @@ fn test_sighup_outcome_updates_observability_without_touching_schedule() {
         RefreshTrigger::Periodic,
         &CnIpRefreshOutcomeRecord {
             status: RefreshStatus::Failed,
+            ipv4_status: RefreshStatus::Failed,
             reason: "mirror down".to_string(),
             cidr_count: 10,
             active_source_url: None,
@@ -264,6 +265,7 @@ fn test_sighup_outcome_updates_observability_without_touching_schedule() {
         RefreshTrigger::Sighup,
         &CnIpRefreshOutcomeRecord {
             status: RefreshStatus::Applied,
+            ipv4_status: RefreshStatus::Applied,
             reason: "reloaded from disk".to_string(),
             cidr_count: 42,
             active_source_url: None,
@@ -286,6 +288,76 @@ fn test_sighup_outcome_updates_observability_without_touching_schedule() {
     assert_eq!(after.consecutive_failures, 1);
     assert_eq!(after.next_refresh_at, before.next_refresh_at);
     assert_eq!(handle.next_cn_ip_deadline(), deadline_before);
+}
+
+#[test]
+fn test_dual_stack_partial_outcome_tracks_v4_and_v6_applied_timestamps_independently() {
+    let (handle, _cmd_rx) = make_handle();
+    let t0 = Instant::now();
+
+    // Case 1: IPv4 Applied while IPv6 Failed -> IPv4 last_applied_at updates, IPv6 stays None
+    handle.record_cn_ip_outcome(
+        RefreshTrigger::Manual,
+        &CnIpRefreshOutcomeRecord {
+            status: RefreshStatus::Failed,
+            ipv4_status: RefreshStatus::Applied,
+            reason: "IPv4: applied; IPv6: upstream 503".to_string(),
+            cidr_count: 25,
+            active_source_url: Some("https://v4.example/cn.txt".to_string()),
+            update_active_source: true,
+            ipv6: Some(crate::control::state::CnIpv6RefreshOutcomeRecord {
+                status: RefreshStatus::Failed,
+                reason: "upstream 503".to_string(),
+                cidr_count: 0,
+                active_source_url: None,
+                update_active_source: false,
+            }),
+        },
+        t0,
+        1_767_225_600,
+    );
+    let snap1 = handle.snapshot().cn_ip;
+    assert_eq!(snap1.last_outcome, Some(RefreshStatus::Failed));
+    assert_eq!(snap1.cidr_count, 25);
+    assert_eq!(
+        snap1.last_applied_at.as_deref(),
+        Some("2026-01-01T00:00:00Z")
+    );
+    assert_eq!(snap1.ipv6.last_outcome, Some(RefreshStatus::Failed));
+    assert_eq!(snap1.ipv6.last_applied_at, None);
+
+    // Case 2: IPv4 Unchanged while IPv6 Applied -> IPv6 last_applied_at updates, IPv4 stays t0
+    handle.record_cn_ip_outcome(
+        RefreshTrigger::Manual,
+        &CnIpRefreshOutcomeRecord {
+            status: RefreshStatus::Applied,
+            ipv4_status: RefreshStatus::Unchanged,
+            reason: "IPv4: unchanged; IPv6: applied".to_string(),
+            cidr_count: 25,
+            active_source_url: Some("https://v4.example/cn.txt".to_string()),
+            update_active_source: false,
+            ipv6: Some(crate::control::state::CnIpv6RefreshOutcomeRecord {
+                status: RefreshStatus::Applied,
+                reason: "applied".to_string(),
+                cidr_count: 12,
+                active_source_url: Some("https://v6.example/cn6.txt".to_string()),
+                update_active_source: true,
+            }),
+        },
+        t0 + Duration::from_secs(30),
+        1_767_225_630,
+    );
+    let snap2 = handle.snapshot().cn_ip;
+    assert_eq!(snap2.last_outcome, Some(RefreshStatus::Applied));
+    assert_eq!(
+        snap2.last_applied_at.as_deref(),
+        Some("2026-01-01T00:00:00Z")
+    );
+    assert_eq!(snap2.ipv6.cidr_count, 12);
+    assert_eq!(
+        snap2.ipv6.last_applied_at.as_deref(),
+        Some("2026-01-01T00:00:30Z")
+    );
 }
 
 #[tokio::test]

@@ -24,7 +24,7 @@ use crate::control::singbox::{
     InitialSingBoxStatusConfig, PendingSingBoxSwitch, SingBoxInflightGuard,
 };
 use crate::error::{CantoError, Result};
-use crate::network::{matched_cn_ip_source_url, read_cn_ip_file, refresh_cn_ip};
+use crate::network::{matched_cn_ip_source_url, read_cn_ip_file};
 use crate::time::{format_unix_utc, now_unix_secs};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -306,11 +306,18 @@ impl InitialCnIpStatusConfig {
             ipv6: InitialCnIpv6StatusConfig::disabled(Vec::new(), reason_str),
         }
     }
+
+    pub fn with_ipv6_sources(mut self, configured_sources: Vec<String>) -> Self {
+        self.ipv6.configured_sources = configured_sources;
+        self
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct CnIpRefreshOutcomeRecord {
     pub status: RefreshStatus,
+    /// IPv4-specific refresh outcome (equal to `status` in IPv4-only mode; distinct during dual-stack partial failures).
+    pub ipv4_status: RefreshStatus,
     pub reason: String,
     pub cidr_count: usize,
     pub active_source_url: Option<String>,
@@ -624,16 +631,14 @@ impl GatewayControlHandle {
         cn.last_reason = Some(record.reason.clone());
         if record.status.is_success() {
             cn.last_success_at = Some(timestamp.clone());
+        }
+        if record.ipv4_status.is_success() {
             cn.cidr_count = record.cidr_count;
             if record.update_active_source {
                 cn.active_source_url = record.active_source_url.clone();
             }
-        } else if record.update_active_source {
-            // Partial dual-stack refresh: IPv4 succeeded while IPv6 failed.
-            cn.cidr_count = record.cidr_count;
-            cn.active_source_url = record.active_source_url.clone();
         }
-        if record.status == RefreshStatus::Applied {
+        if record.ipv4_status == RefreshStatus::Applied {
             cn.last_applied_at = Some(timestamp.clone());
         }
         if let Some(ref v6) = record.ipv6 {
@@ -824,39 +829,26 @@ pub async fn execute_cn_ip_refresh<F, H>(
     F: SourceFetcher,
     H: FnOnce(&[String]) -> Result<()>,
 {
-    let report = refresh_cn_ip(
-        work_dir,
-        configured_urls,
-        current_cidrs,
+    crate::control::cnip::execute_cn_ip_dual_refresh(
+        trigger,
         force,
+        guard,
+        crate::control::cnip::DualCnIpRefreshRequest {
+            work_dir,
+            configured_v4_urls: configured_urls,
+            current_v4_cidrs: current_cidrs,
+            cn_ipv6_enabled: false,
+            configured_v6_urls: &[],
+            current_v6_cidrs: &[],
+        },
         fetcher,
-        on_before_commit,
+        control_handle,
+        |next_v4, _| match next_v4 {
+            Some(cidrs) => on_before_commit(cidrs),
+            None => Ok(()),
+        },
     )
     .await;
-    if report.status.is_success() {
-        tracing::info!("{}", report.message);
-    } else {
-        tracing::warn!("{}", report.message);
-    }
-    let record = CnIpRefreshOutcomeRecord {
-        status: report.status,
-        reason: report.message.clone(),
-        cidr_count: report.cidr_count,
-        active_source_url: report.active_source_url.clone(),
-        update_active_source: report.status.is_success(),
-        ipv6: None,
-    };
-    control_handle.record_cn_ip_outcome(trigger, &record, Instant::now(), now_unix_secs());
-    guard.complete(Ok(CnIpRefreshTriggerResponse {
-        status: report.status,
-        message: report.message,
-        updated_nft: report.updated_nft,
-        cidr_count: report.cidr_count,
-        active_source_url: report.active_source_url,
-        ipv6_cidr_count: None,
-        ipv6_active_source_url: None,
-        ipv6_status: None,
-    }));
 }
 
 /// Reloads `work_dir/cn_ip.txt` on `SIGHUP` without issuing network requests,
@@ -876,6 +868,7 @@ pub fn execute_cn_ip_sighup_reload<H>(
             match on_apply(cidrs) {
                 Ok(true) => CnIpRefreshOutcomeRecord {
                     status: RefreshStatus::Applied,
+                    ipv4_status: RefreshStatus::Applied,
                     reason: format!("Reloaded {next_count} CN CIDRs from cn_ip.txt on SIGHUP"),
                     cidr_count: next_count,
                     active_source_url,
@@ -884,6 +877,7 @@ pub fn execute_cn_ip_sighup_reload<H>(
                 },
                 Ok(false) => CnIpRefreshOutcomeRecord {
                     status: RefreshStatus::Unchanged,
+                    ipv4_status: RefreshStatus::Unchanged,
                     reason: format!("cn_ip.txt unchanged ({next_count} CIDRs) on SIGHUP"),
                     cidr_count: next_count,
                     active_source_url: None,
@@ -894,6 +888,7 @@ pub fn execute_cn_ip_sighup_reload<H>(
                     tracing::warn!("Failed to refresh nftables from cn_ip.txt on SIGHUP: {e}");
                     CnIpRefreshOutcomeRecord {
                         status: RefreshStatus::Failed,
+                        ipv4_status: RefreshStatus::Failed,
                         reason: format!("Failed to apply cn_ip.txt on SIGHUP: {e}"),
                         cidr_count: current_count,
                         active_source_url: None,
@@ -907,6 +902,7 @@ pub fn execute_cn_ip_sighup_reload<H>(
             tracing::warn!("SIGHUP received, but cn_ip.txt is missing; keeping current @cnip");
             CnIpRefreshOutcomeRecord {
                 status: RefreshStatus::Failed,
+                ipv4_status: RefreshStatus::Failed,
                 reason: "SIGHUP received, but cn_ip.txt is missing; keeping current @cnip"
                     .to_string(),
                 cidr_count: current_count,
@@ -919,6 +915,7 @@ pub fn execute_cn_ip_sighup_reload<H>(
             tracing::warn!("Failed to read cn_ip.txt on SIGHUP: {e}; keeping current @cnip");
             CnIpRefreshOutcomeRecord {
                 status: RefreshStatus::Failed,
+                ipv4_status: RefreshStatus::Failed,
                 reason: format!(
                     "SIGHUP received, but cn_ip.txt is invalid: {e}; keeping current @cnip"
                 ),

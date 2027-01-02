@@ -957,7 +957,8 @@ pub(super) fn build_initial_status_parts(
         installed_ver,
     );
     let cn_ip =
-        InitialCnIpStatusConfig::disabled(cfg.network.cn_ip_urls.clone(), "gateway is not running");
+        InitialCnIpStatusConfig::disabled(cfg.network.cn_ip_urls.clone(), "gateway is not running")
+            .with_ipv6_sources(cfg.network.cn_ipv6_urls.clone());
     (
         locator,
         source_interval,

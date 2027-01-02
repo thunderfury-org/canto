@@ -478,7 +478,7 @@ not-valid
             |_| panic!("304 must not invoke nft callback"),
         )
         .await;
-        assert_eq!(report.status, RefreshStatus::NotModified);
+        assert_eq!(report.status, RefreshStatus::NotModified, "{report:?}");
         assert!(!report.updated_nft);
         assert_eq!(fs::metadata(&txt_path).unwrap().ino(), before_ino);
         let calls = fetcher_304.calls.lock().unwrap();

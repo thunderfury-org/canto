@@ -385,7 +385,7 @@ impl<'a> NftablesManager<'a> {
         }
         let ipv6_tproxy = self.settings.ipv6 == Ipv6Policy::Tproxy;
         let has_ipv6_sources =
-            ipv6_tproxy && (self.settings.lan || self.docker_ipv6_match().is_some());
+            ipv6_tproxy && (self.settings.lan || self.docker_ipv6_match(true).is_some());
 
         let mut helper_chain = format!(
             r#"    chain tproxy_prerouting_capture {{
@@ -424,7 +424,7 @@ impl<'a> NftablesManager<'a> {
                     "        {} goto tproxy_prerouting_capture",
                     self.docker_ipv4_match(true)
                 ));
-                if let Some(v6_match) = self.docker_ipv6_match() {
+                if let Some(v6_match) = self.docker_ipv6_match(true) {
                     lines.push(format!(
                         "        {v6_match} goto tproxy_prerouting_capture_ipv6"
                     ));
@@ -529,7 +529,7 @@ impl<'a> NftablesManager<'a> {
             "\n        ip6 daddr @cnip_ipv6 return".to_string()
         };
 
-        let docker_v6 = self.docker_ipv6_match_in_ipv6_chain();
+        let docker_v6 = self.docker_ipv6_match(false);
         let has_forward_sources = self.settings.lan || docker_v6.is_some();
         if self.settings.lan || self.settings.docker {
             if has_forward_sources {
@@ -696,27 +696,18 @@ impl<'a> NftablesManager<'a> {
         }
     }
 
-    fn docker_ipv6_match(&self) -> Option<String> {
+    fn docker_ipv6_match(&self, explicit_nfproto: bool) -> Option<String> {
         if !self.settings.docker {
             return None;
         }
         if !self.settings.docker_ipv6_cidrs.is_empty() {
             Some("ip6 saddr @docker_ipv6".to_string())
         } else if self.settings.docker_cidrs.is_empty() {
-            Some(format!("meta nfproto ipv6 iifname \"{DOCKER_IIFNAME}\""))
-        } else {
-            None
-        }
-    }
-
-    fn docker_ipv6_match_in_ipv6_chain(&self) -> Option<String> {
-        if !self.settings.docker {
-            return None;
-        }
-        if !self.settings.docker_ipv6_cidrs.is_empty() {
-            Some("ip6 saddr @docker_ipv6".to_string())
-        } else if self.settings.docker_cidrs.is_empty() {
-            Some(format!("iifname \"{DOCKER_IIFNAME}\""))
+            if explicit_nfproto {
+                Some(format!("meta nfproto ipv6 iifname \"{DOCKER_IIFNAME}\""))
+            } else {
+                Some(format!("iifname \"{DOCKER_IIFNAME}\""))
+            }
         } else {
             None
         }

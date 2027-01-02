@@ -156,6 +156,12 @@ function parseGidList(text) {
   return { gids, error: '' };
 }
 
+const VALID_IPV6_POLICIES = new Set(['passthrough', 'tproxy', 'block']);
+
+function isValidIpv6Policy(value) {
+  return VALID_IPV6_POLICIES.has(value);
+}
+
 export function configToDraft(apiConfig) {
   const base = createDefaultGatewayDraft();
   if (!apiConfig || typeof apiConfig !== 'object') return base;
@@ -199,10 +205,7 @@ export function configToDraft(apiConfig) {
     },
     network: {
       enabled: Boolean(net.enabled),
-      ipv6:
-        net.ipv6 === 'tproxy' || net.ipv6 === 'block' || net.ipv6 === 'passthrough'
-          ? net.ipv6
-          : base.network.ipv6,
+      ipv6: isValidIpv6Policy(net.ipv6) ? net.ipv6 : base.network.ipv6,
       bypassCn: net.bypassCn ?? base.network.bypassCn,
       tproxyPort: Number(net.tproxyPort ?? base.network.tproxyPort),
       dnsPort: Number(net.dnsPort ?? base.network.dnsPort),
@@ -277,10 +280,7 @@ export function draftToApiConfig(draft) {
 
   const network = {
     enabled: Boolean(net.enabled),
-    ipv6:
-      net.ipv6 === 'tproxy' || net.ipv6 === 'block' || net.ipv6 === 'passthrough'
-        ? net.ipv6
-        : 'passthrough',
+    ipv6: isValidIpv6Policy(net.ipv6) ? net.ipv6 : 'passthrough',
     bypassCn: Boolean(net.bypassCn),
     tproxyPort: Number(net.tproxyPort),
     dnsPort: Number(net.dnsPort),
@@ -515,12 +515,7 @@ export function validateGatewayDraft(draft, { requireSource = false } = {}) {
     if (parsed.error) errors.customPorts = parsed.error;
   }
 
-  if (
-    net.ipv6 !== undefined &&
-    net.ipv6 !== 'passthrough' &&
-    net.ipv6 !== 'tproxy' &&
-    net.ipv6 !== 'block'
-  ) {
+  if (net.ipv6 !== undefined && !isValidIpv6Policy(net.ipv6)) {
     errors.ipv6 = 'IPv6 策略必须为 passthrough、tproxy 或 block';
   }
 

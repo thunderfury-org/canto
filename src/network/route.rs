@@ -45,6 +45,75 @@ fn delete_ip_rules(args: &[&str]) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn setup_family_policy_routing(family: &str, fwmark: u32, priority: u32) -> Result<()> {
+    let mark_hex = format!("{fwmark:#x}");
+    let suppress_pref = priority.saturating_sub(1).to_string();
+    let pref = priority.to_string();
+    let table = ROUTING_TABLE_ID.to_string();
+
+    // Remove any prior rules for this family + fwmark without flushing table 167,
+    // so live traffic on an old fwmark keeps routing during atomic reconfigure.
+    remove_family_policy_rules(family, fwmark);
+
+    run_ip_command(&[
+        family,
+        "rule",
+        "add",
+        "fwmark",
+        &mark_hex,
+        "pref",
+        &suppress_pref,
+        "lookup",
+        "main",
+        "suppress_prefixlength",
+        "0",
+    ])?;
+
+    if let Err(e) = run_ip_command(&[
+        family, "rule", "add", "fwmark", &mark_hex, "pref", &pref, "table", &table,
+    ]) {
+        remove_family_policy_rules(family, fwmark);
+        return Err(e);
+    }
+
+    if let Err(e) = run_ip_command(&[
+        family, "route", "replace", "local", "default", "dev", "lo", "table", &table,
+    ]) {
+        remove_family_policy_rules(family, fwmark);
+        return Err(e);
+    }
+
+    Ok(())
+}
+
+/// Installs only the IPv6 `table 167` policy rules and loopback route for `fwmark`.
+/// On error, rolls back only IPv6 rules so live IPv4 policy routing stays intact.
+pub(crate) fn setup_ipv6_policy_routing(fwmark: u32, priority: u32) -> Result<()> {
+    let mark_hex = format!("{fwmark:#x}");
+    let suppress_pref = priority.saturating_sub(1).to_string();
+    let pref = priority.to_string();
+    let table = ROUTING_TABLE_ID.to_string();
+
+    #[cfg(target_os = "linux")]
+    {
+        info!(
+            "Configuring IPv6 policy routing: fwmark {mark_hex} pref {suppress_pref} main suppress_prefixlength 0, pref {pref} -> table {table}"
+        );
+        setup_family_policy_routing("-6", fwmark, priority)?;
+        info!("IPv6 policy routing configured successfully");
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        tracing::debug!(
+            "Skipping IPv6 policy routing configuration (mark {mark_hex}, suppress_pref {suppress_pref}, pref {pref}, table {table}) on non-Linux OS"
+        );
+        Ok(())
+    }
+}
+
 pub(crate) fn setup_policy_routing(fwmark: u32, priority: u32, ipv6_tproxy: bool) -> Result<()> {
     let mark_hex = format!("{fwmark:#x}");
     let suppress_pref = priority.saturating_sub(1).to_string();
@@ -56,68 +125,11 @@ pub(crate) fn setup_policy_routing(fwmark: u32, priority: u32, ipv6_tproxy: bool
         info!(
             "Configuring policy routing (ipv6_tproxy={ipv6_tproxy}): fwmark {mark_hex} pref {suppress_pref} main suppress_prefixlength 0, pref {pref} -> table {table}"
         );
-        // Remove any prior IPv4 rules for this specific fwmark without flushing table 167,
-        // so live traffic on an old fwmark keeps routing during atomic reconfigure.
-        remove_ipv4_policy_rules(fwmark);
+        setup_family_policy_routing("-4", fwmark, priority)?;
 
-        run_ip_command(&[
-            "-4",
-            "rule",
-            "add",
-            "fwmark",
-            &mark_hex,
-            "pref",
-            &suppress_pref,
-            "lookup",
-            "main",
-            "suppress_prefixlength",
-            "0",
-        ])?;
-
-        if let Err(e) = run_ip_command(&[
-            "-4", "rule", "add", "fwmark", &mark_hex, "pref", &pref, "table", &table,
-        ]) {
-            remove_ipv4_policy_rules(fwmark);
+        if ipv6_tproxy && let Err(e) = setup_family_policy_routing("-6", fwmark, priority) {
+            remove_family_policy_rules("-4", fwmark);
             return Err(e);
-        }
-
-        if let Err(e) = run_ip_command(&[
-            "-4", "route", "replace", "local", "default", "dev", "lo", "table", &table,
-        ]) {
-            remove_ipv4_policy_rules(fwmark);
-            return Err(e);
-        }
-
-        if ipv6_tproxy {
-            remove_ipv6_policy_rules(fwmark);
-            if let Err(e) = run_ip_command(&[
-                "-6",
-                "rule",
-                "add",
-                "fwmark",
-                &mark_hex,
-                "pref",
-                &suppress_pref,
-                "lookup",
-                "main",
-                "suppress_prefixlength",
-                "0",
-            ]) {
-                remove_policy_rules(fwmark);
-                return Err(e);
-            }
-            if let Err(e) = run_ip_command(&[
-                "-6", "rule", "add", "fwmark", &mark_hex, "pref", &pref, "table", &table,
-            ]) {
-                remove_policy_rules(fwmark);
-                return Err(e);
-            }
-            if let Err(e) = run_ip_command(&[
-                "-6", "route", "replace", "local", "default", "dev", "lo", "table", &table,
-            ]) {
-                remove_policy_rules(fwmark);
-                return Err(e);
-            }
         }
 
         info!("Policy routing configured successfully");
@@ -134,11 +146,11 @@ pub(crate) fn setup_policy_routing(fwmark: u32, priority: u32, ipv6_tproxy: bool
 }
 
 #[cfg(target_os = "linux")]
-fn remove_ipv4_policy_rules(fwmark: u32) {
+fn remove_family_policy_rules(family: &str, fwmark: u32) {
     let mark_hex = format!("{fwmark:#x}");
     let table = ROUTING_TABLE_ID.to_string();
     delete_ip_rules(&[
-        "-4",
+        family,
         "rule",
         "del",
         "fwmark",
@@ -148,34 +160,22 @@ fn remove_ipv4_policy_rules(fwmark: u32) {
         "suppress_prefixlength",
         "0",
     ]);
-    delete_ip_rules(&["-4", "rule", "del", "fwmark", &mark_hex, "table", &table]);
+    delete_ip_rules(&[family, "rule", "del", "fwmark", &mark_hex, "table", &table]);
 }
 
 pub(crate) fn remove_ipv6_policy_rules(fwmark: u32) {
     let mark_hex = format!("{fwmark:#x}");
-    let table = ROUTING_TABLE_ID.to_string();
 
     #[cfg(target_os = "linux")]
     {
         tracing::debug!("Removing IPv6 policy routing rules for fwmark {mark_hex}");
-        delete_ip_rules(&[
-            "-6",
-            "rule",
-            "del",
-            "fwmark",
-            &mark_hex,
-            "lookup",
-            "main",
-            "suppress_prefixlength",
-            "0",
-        ]);
-        delete_ip_rules(&["-6", "rule", "del", "fwmark", &mark_hex, "table", &table]);
+        remove_family_policy_rules("-6", fwmark);
     }
 
     #[cfg(not(target_os = "linux"))]
     {
         tracing::debug!(
-            "Skipping IPv6 policy rule removal (mark {mark_hex}, table {table}) on non-Linux OS"
+            "Skipping IPv6 policy rule removal (mark {mark_hex}, table {ROUTING_TABLE_ID}) on non-Linux OS"
         );
     }
 }
@@ -207,8 +207,8 @@ pub(crate) fn remove_policy_rules(fwmark: u32) {
     #[cfg(target_os = "linux")]
     {
         tracing::debug!("Removing policy routing rules for fwmark {fwmark:#x}");
-        remove_ipv4_policy_rules(fwmark);
-        remove_ipv6_policy_rules(fwmark);
+        remove_family_policy_rules("-4", fwmark);
+        remove_family_policy_rules("-6", fwmark);
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -330,32 +330,28 @@ pub fn policy_rules_intact(rule_show_output: &str, fwmark: u32, priority: u32) -
     has_suppress && has_table
 }
 
-/// Checks whether `ip -4 route show table 167` contains `local default dev lo`
-/// or `local 0.0.0.0/0 dev lo`.
-pub fn policy_route_table_intact(route_show_output: &str) -> bool {
+fn policy_route_table_intact_for_default(route_show_output: &str, default_cidr: &str) -> bool {
     route_show_output.lines().any(|line| {
         let tokens: Vec<&str> = line.split_whitespace().collect();
         tokens.len() >= 4
             && tokens[0] == "local"
-            && (tokens[1] == "default" || tokens[1] == "0.0.0.0/0")
+            && (tokens[1] == "default" || tokens[1] == default_cidr)
             && tokens
                 .windows(2)
                 .any(|pair| pair[0] == "dev" && pair[1] == "lo")
     })
 }
 
+/// Checks whether `ip -4 route show table 167` contains `local default dev lo`
+/// or `local 0.0.0.0/0 dev lo`.
+pub fn policy_route_table_intact(route_show_output: &str) -> bool {
+    policy_route_table_intact_for_default(route_show_output, "0.0.0.0/0")
+}
+
 /// Checks whether `ip -6 route show table 167` contains `local default dev lo`
 /// or `local ::/0 dev lo`.
 pub fn policy_route_table_ipv6_intact(route_show_output: &str) -> bool {
-    route_show_output.lines().any(|line| {
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        tokens.len() >= 4
-            && tokens[0] == "local"
-            && (tokens[1] == "default" || tokens[1] == "::/0")
-            && tokens
-                .windows(2)
-                .any(|pair| pair[0] == "dev" && pair[1] == "lo")
-    })
+    policy_route_table_intact_for_default(route_show_output, "::/0")
 }
 
 /// Read-only check verifying `table 167` policy rules and local loopback route

@@ -127,6 +127,7 @@ test('buildDiagnosticWarnings preserves fixCommand and orders host/runtime warni
 test('buildCaptureIntentChips summarizes enabled/disabled targets, protocols, ports, and bypassCn', () => {
   const active = buildCaptureIntentChips({
     enabled: true,
+    ipv6: 'tproxy',
     lan: true,
     local: false,
     docker: true,
@@ -137,8 +138,44 @@ test('buildCaptureIntentChips summarizes enabled/disabled targets, protocols, po
   });
   assert.deepEqual(
     active.map((c) => c.label),
-    ['已启用捕获', 'LAN', 'Docker', 'TCP', 'UDP', '端口: 80, 443', '绕过大陆 IP'],
+    [
+      '已启用捕获',
+      'IPv6: tproxy 捕获',
+      'LAN',
+      'Docker',
+      'TCP',
+      'UDP',
+      '端口: 80, 443',
+      '绕过大陆 IP',
+    ],
   );
+  assert.deepEqual(active[1], { key: 'ipv6', label: 'IPv6: tproxy 捕获', tone: 'brand' });
+
+  const blockV6 = buildCaptureIntentChips({
+    enabled: true,
+    ipv6: 'block',
+    lan: true,
+    local: false,
+    docker: false,
+    tcp: true,
+    udp: true,
+    ports: 'common',
+    bypassCn: true,
+  });
+  assert.deepEqual(blockV6[1], { key: 'ipv6', label: 'IPv6: 防泄漏拦截', tone: 'amber' });
+
+  const passthroughV6 = buildCaptureIntentChips({
+    enabled: true,
+    ipv6: 'passthrough',
+    lan: true,
+    local: false,
+    docker: false,
+    tcp: true,
+    udp: true,
+    ports: 'common',
+    bypassCn: true,
+  });
+  assert.deepEqual(passthroughV6[1], { key: 'ipv6', label: 'IPv6: 直通', tone: 'slate' });
 
   const proxyOnly = buildCaptureIntentChips({
     enabled: false,

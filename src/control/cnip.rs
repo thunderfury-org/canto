@@ -127,6 +127,7 @@ pub async fn execute_cn_ip_dual_refresh<F, H>(
         }
         let record = CnIpRefreshOutcomeRecord {
             status: report.status,
+            ipv4_status: report.status,
             reason: report.message.clone(),
             cidr_count: report.cidr_count,
             active_source_url: report.active_source_url.clone(),
@@ -171,6 +172,7 @@ pub async fn execute_cn_ip_dual_refresh<F, H>(
 
     let record = CnIpRefreshOutcomeRecord {
         status: combined_status,
+        ipv4_status: v4_report.status,
         reason: combined_message.clone(),
         cidr_count: v4_report.cidr_count,
         active_source_url: v4_report.active_source_url.clone(),
@@ -371,6 +373,7 @@ pub fn execute_cn_ip_sighup_dual_reload<H>(
     let combined_reason = format!("IPv4: {v4_reason}; IPv6: {v6_reason}");
     let record = CnIpRefreshOutcomeRecord {
         status: combined_status,
+        ipv4_status: v4_status,
         reason: combined_reason,
         cidr_count: v4_count,
         active_source_url: v4_source,
@@ -541,11 +544,11 @@ mod tests {
         });
         let resp = handle.refresh_cn_ip(false).await.unwrap();
         let mut cmd_rx = worker.await.unwrap();
-        assert_eq!(resp.status, RefreshStatus::Applied);
-        assert!(resp.updated_nft);
-        assert_eq!(resp.cidr_count, 2);
-        assert_eq!(resp.ipv6_cidr_count, Some(2));
-        assert_eq!(resp.ipv6_status, Some(RefreshStatus::Applied));
+        assert_eq!(resp.status, RefreshStatus::Applied, "{resp:?}");
+        assert!(resp.updated_nft, "{resp:?}");
+        assert_eq!(resp.cidr_count, 2, "{resp:?}");
+        assert_eq!(resp.ipv6_cidr_count, Some(2), "{resp:?}");
+        assert_eq!(resp.ipv6_status, Some(RefreshStatus::Applied), "{resp:?}");
         assert_eq!(nft_calls.load(Ordering::SeqCst), 1);
 
         let snap = handle.snapshot();
@@ -595,11 +598,11 @@ mod tests {
         });
         let resp2 = handle.refresh_cn_ip(false).await.unwrap();
         worker2.await.unwrap();
-        assert_eq!(resp2.status, RefreshStatus::Failed);
-        assert!(resp2.updated_nft);
-        assert_eq!(resp2.cidr_count, 1);
-        assert_eq!(resp2.ipv6_cidr_count, Some(2));
-        assert_eq!(resp2.ipv6_status, Some(RefreshStatus::Failed));
+        assert_eq!(resp2.status, RefreshStatus::Failed, "{resp2:?}");
+        assert!(resp2.updated_nft, "{resp2:?}");
+        assert_eq!(resp2.cidr_count, 1, "{resp2:?}");
+        assert_eq!(resp2.ipv6_cidr_count, Some(2), "{resp2:?}");
+        assert_eq!(resp2.ipv6_status, Some(RefreshStatus::Failed), "{resp2:?}");
         assert_eq!(
             *applied_v4.lock().unwrap(),
             Some(vec!["9.9.9.0/24".to_string()])
