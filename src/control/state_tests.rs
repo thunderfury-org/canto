@@ -64,8 +64,8 @@ async fn test_singleflight_coalesces_manual_and_auto_refreshes() {
 
     let r1 = t1.await.unwrap().unwrap();
     let r2 = t2.await.unwrap().unwrap();
-    assert_eq!(r1.status, RefreshStatus::NotModified);
-    assert_eq!(r2.status, RefreshStatus::NotModified);
+    assert_eq!(r1.status, RefreshStatus::NotModified, "{r1:?}");
+    assert_eq!(r2.status, RefreshStatus::NotModified, "{r2:?}");
     assert!(!handle.snapshot().source.in_flight);
     assert!(handle.next_source_deadline().is_some());
 }
@@ -124,7 +124,7 @@ async fn test_force_waits_for_non_force_then_dispatches() {
     }));
 
     let res = waiter.await.unwrap().unwrap();
-    assert_eq!(res.status, RefreshStatus::Applied);
+    assert_eq!(res.status, RefreshStatus::Applied, "{res:?}");
     assert_eq!(res.sing_box_pid, Some(20));
 
     handle.record_refresh_outcome(
@@ -182,14 +182,10 @@ async fn test_cn_ip_singleflight_is_independent_and_supports_force() {
         ipv6_active_source_url: None,
         ipv6_status: None,
     }));
-    assert_eq!(
-        t1.await.unwrap().unwrap().status,
-        RefreshStatus::NotModified
-    );
-    assert_eq!(
-        t2.await.unwrap().unwrap().status,
-        RefreshStatus::NotModified
-    );
+    let cn_r1 = t1.await.unwrap().unwrap();
+    let cn_r2 = t2.await.unwrap().unwrap();
+    assert_eq!(cn_r1.status, RefreshStatus::NotModified, "{cn_r1:?}");
+    assert_eq!(cn_r2.status, RefreshStatus::NotModified, "{cn_r2:?}");
 
     // Forced call re-dispatches after non-force finishes.
     let GatewayCommand::RefreshCnIp {
@@ -419,7 +415,11 @@ async fn test_sing_box_singleflight_conflict_and_independence() {
         sing_box_pid: Some(42),
     }));
     let res = t2.await.unwrap().unwrap();
-    assert_eq!(res.status, crate::control::SingBoxUpdateStatus::Applied);
+    assert_eq!(
+        res.status,
+        crate::control::SingBoxUpdateStatus::Applied,
+        "{res:?}"
+    );
     assert!(!handle.snapshot().sing_box.in_flight);
 
     drop(src_guard);

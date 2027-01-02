@@ -4,9 +4,10 @@ set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
-bash -n scripts/*.sh
+bash -n scripts/*.sh scripts/netns/*.sh
 cargo fmt --all -- --check
 npm --prefix web run format:check
 npm --prefix web run check
 ./scripts/check-file-lines.sh
+./scripts/check-test-assertions.sh
 node --test web/test/codingStandards.test.js web/test/consoleSurface.test.js

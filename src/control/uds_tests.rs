@@ -99,7 +99,7 @@ async fn test_uds_permissions_conflict_stale_cleanup_and_drop() {
         source: "https://example.com/sub".to_string(),
     }));
     let res = refresh_task.await.unwrap().unwrap();
-    assert_eq!(res.status, RefreshStatus::Unchanged);
+    assert_eq!(res.status, RefreshStatus::Unchanged, "{res:?}");
 
     let cn_task = {
         let client = client.clone();
@@ -125,7 +125,7 @@ async fn test_uds_permissions_conflict_stale_cleanup_and_drop() {
         ipv6_status: None,
     }));
     let cn_res = cn_task.await.unwrap().unwrap();
-    assert_eq!(cn_res.status, RefreshStatus::Applied);
+    assert_eq!(cn_res.status, RefreshStatus::Applied, "{cn_res:?}");
     assert_eq!(cn_res.cidr_count, 8);
 
     let _ = tx.send(());
@@ -221,9 +221,11 @@ async fn test_uds_sing_box_conflict_and_offline_hint() {
         restarted_sing_box: false,
         sing_box_pid: None,
     }));
+    let sb_res = t1.await.unwrap().unwrap();
     assert_eq!(
-        t1.await.unwrap().unwrap().status,
-        crate::control::SingBoxUpdateStatus::UpToDate
+        sb_res.status,
+        crate::control::SingBoxUpdateStatus::UpToDate,
+        "{sb_res:?}"
     );
 
     let _ = tx.send(());

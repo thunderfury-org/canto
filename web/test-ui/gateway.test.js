@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import App from '../src/App.svelte';
 import GatewayDiagnosticsPanel from '../src/components/GatewayDiagnosticsPanel.svelte';
+import GatewayOpsCards from '../src/components/GatewayOpsCards.svelte';
 import GatewayLogsView from '../src/views/GatewayLogsView.svelte';
 import ToastContainer from '../src/components/ToastContainer.svelte';
+import { renderWithProviders } from './helpers.js';
 import { store } from '../src/data/store.svelte.js';
 import { gatewayStore } from '../src/data/gatewayStore.svelte.js';
 import { AUTH_CHECKING, AUTH_ENTERED } from '../src/data/studioAuth.js';
@@ -1191,37 +1193,7 @@ describe('GatewayDiagnosticsPanel network refresh', () => {
     expect(screen.getByText('sysctl -w net.ipv6.conf.all.forwarding=1')).toBeInTheDocument();
 
     cleanup();
-    globalThis.fetch = vi.fn(async (url) => {
-      if (url === '/api/auth/capabilities') {
-        return jsonResponse({
-          studioEnabled: false,
-          gatewayEnabled: true,
-          setupRequired: false,
-          passwordEnvLocked: false,
-          wanAccess: false,
-        });
-      }
-      if (url === '/api/auth/verify') {
-        return jsonResponse({ authenticated: true, message: 'ok' });
-      }
-      if (url === '/api/gateway/status') {
-        return jsonResponse(status);
-      }
-      return jsonResponse({}, 404);
-    });
-    store.authPhase = AUTH_ENTERED;
-    store.isAuthenticated = true;
-    gatewayStore.capabilities = {
-      studioEnabled: false,
-      gatewayEnabled: true,
-      setupRequired: false,
-      passwordEnvLocked: false,
-      wanAccess: false,
-    };
-    window.location.hash = '#/gateway';
-    store.currentTab = 'gateway';
-    gatewayStore.section = 'overview';
-    render(App);
+    renderWithProviders(GatewayOpsCards, { status });
     expect(await screen.findByText('大陆 IPv6 列表')).toBeInTheDocument();
     expect(screen.getByText('1,800')).toBeInTheDocument();
     expect(screen.getByText('https://example.com/cn_ipv6.txt')).toBeInTheDocument();

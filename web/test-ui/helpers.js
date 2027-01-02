@@ -1,5 +1,15 @@
-import { fireEvent, screen } from '@testing-library/svelte';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import { adoptTemplate, createTemplateSession } from '../src/data/templateDraft.js';
+import TooltipWrapper from './TooltipWrapper.svelte';
+
+export function renderWithProviders(Component, props = {}) {
+  return render(TooltipWrapper, {
+    props: {
+      Component,
+      componentProps: props,
+    },
+  });
+}
 
 export function seedStoreTemplates(
   store,

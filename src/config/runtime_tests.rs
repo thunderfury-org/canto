@@ -300,7 +300,7 @@ async fn test_refresh_304_unchanged_force_and_url_change() {
     let initial_cfg_ino = file_inode(&runtime_path);
 
     let not_mod = engine.refresh_detailed(false, |_| Ok(())).await;
-    assert_eq!(not_mod.status, RefreshStatus::NotModified);
+    assert_eq!(not_mod.status, RefreshStatus::NotModified, "{not_mod:?}");
     assert_eq!(file_inode(engine.meta_path()), initial_meta_ino);
     assert_eq!(file_inode(engine.cache_path()), initial_cache_ino);
     assert_eq!(file_inode(&runtime_path), initial_cfg_ino);
@@ -313,7 +313,7 @@ async fn test_refresh_304_unchanged_force_and_url_change() {
     );
 
     let forced = engine.refresh_detailed(true, |_| Ok(())).await;
-    assert_eq!(forced.status, RefreshStatus::Unchanged);
+    assert_eq!(forced.status, RefreshStatus::Unchanged, "{forced:?}");
     assert!(fetcher.taken_conditions()[2].1.is_empty());
     let updated_meta = read_source_cache_meta(engine.meta_path()).unwrap();
     assert_eq!(
@@ -339,7 +339,7 @@ async fn test_refresh_304_unchanged_force_and_url_change() {
         crate::config::validator::NoopValidator,
     );
     let other_res = engine_other.refresh_detailed(false, |_| Ok(())).await;
-    assert_eq!(other_res.status, RefreshStatus::Unchanged);
+    assert_eq!(other_res.status, RefreshStatus::Unchanged, "{other_res:?}");
     assert!(other_fetcher.taken_conditions()[0].1.is_empty());
     assert_eq!(
         read_source_cache_meta(engine_other.meta_path())
@@ -376,7 +376,7 @@ async fn test_unchanged_overlaid_diff_syncs_cache_and_meta_for_startup_304() {
 
     // Only overlaid `inbounds` changed: runtime config is unchanged, yet cache & meta must advance together.
     let res = engine.refresh_detailed(false, |_| Ok(())).await;
-    assert_eq!(res.status, RefreshStatus::Unchanged);
+    assert_eq!(res.status, RefreshStatus::Unchanged, "{res:?}");
     assert_eq!(file_inode(&runtime_path), cfg_ino);
     let cached = read_source_cache(engine.cache_path()).unwrap();
     assert_eq!(cached["inbounds"][0]["tag"], "tun-2");
@@ -422,7 +422,7 @@ async fn test_unchanged_restores_missing_source_cache_file() {
     fs::remove_file(engine.cache_path()).unwrap();
 
     let res = engine.refresh_detailed(false, |_| Ok(())).await;
-    assert_eq!(res.status, RefreshStatus::Unchanged);
+    assert_eq!(res.status, RefreshStatus::Unchanged, "{res:?}");
     assert!(engine.cache_path().exists());
     assert_eq!(
         read_source_cache(engine.cache_path()).unwrap()["outbounds"][0]["tag"],
@@ -458,7 +458,7 @@ async fn test_cache_write_failure_does_not_advance_meta() {
     fs::create_dir(engine.cache_path()).unwrap();
 
     let res = engine.refresh_detailed(false, |_| Ok(())).await;
-    assert_eq!(res.status, RefreshStatus::Applied);
+    assert_eq!(res.status, RefreshStatus::Applied, "{res:?}");
     assert_eq!(
         read_source_cache_meta(engine.meta_path())
             .unwrap()
@@ -645,7 +645,7 @@ async fn test_refresh_local_file_source_applies_skips_and_preserves_on_error() {
     assert!(!engine.meta_path().exists());
 
     let unchanged = engine.refresh_detailed(false, |_| Ok(())).await;
-    assert_eq!(unchanged.status, RefreshStatus::Unchanged);
+    assert_eq!(unchanged.status, RefreshStatus::Unchanged, "{unchanged:?}");
 
     fs::write(
         &source_path,
@@ -653,7 +653,7 @@ async fn test_refresh_local_file_source_applies_skips_and_preserves_on_error() {
     )
     .unwrap();
     let applied = engine.refresh_detailed(false, |_| Ok(())).await;
-    assert_eq!(applied.status, RefreshStatus::Applied);
+    assert_eq!(applied.status, RefreshStatus::Applied, "{applied:?}");
     assert!(!engine.cache_path().exists());
     assert!(!engine.meta_path().exists());
     let current: Value = serde_json::from_str(&fs::read_to_string(&runtime_path).unwrap()).unwrap();
@@ -661,7 +661,7 @@ async fn test_refresh_local_file_source_applies_skips_and_preserves_on_error() {
 
     fs::write(&source_path, "{broken json").unwrap();
     let failed = engine.refresh_detailed(false, |_| Ok(())).await;
-    assert_eq!(failed.status, RefreshStatus::Failed);
+    assert_eq!(failed.status, RefreshStatus::Failed, "{failed:?}");
     let still_v2: Value =
         serde_json::from_str(&fs::read_to_string(&runtime_path).unwrap()).unwrap();
     assert_eq!(still_v2["outbounds"][0]["tag"], "local-v2");

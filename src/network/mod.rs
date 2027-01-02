@@ -1,4 +1,5 @@
 pub mod cnip;
+pub mod cnip_v4;
 pub mod cnip_v6;
 pub mod diagnostics;
 pub mod guard;
